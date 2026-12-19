@@ -1,5 +1,6 @@
 //! Independent register model for the Tegra124 calibration engine and DSI hosts.
 //! Use byte offsets throughout. DSI register numbers in the TRM are word offsets.
+use super::{Event, Timeline};
 use core::cell::{Cell, RefCell};
 use k0::drivers::Registers;
 use std::collections::BTreeMap;
@@ -21,29 +22,56 @@ impl RegisterFile {
 
 #[derive(Default)]
 pub struct MipiCalibration {
+    pub starts: Cell<usize>,
     regs: RegisterFile,
     pub writes: Cell<usize>,
 }
 
+fn check_calibration_offset(offset: usize) {
+    // MIPI_CAL control/status, CSI and DSI data, bias, then clock pads.
+    const DATA_PADS: [usize; 7] = [0x14, 0x18, 0x1c, 0x20, 0x24, 0x38, 0x3c];
+    const BIAS: [usize; 3] = [0x58, 0x5c, 0x60];
+    const CLOCK_PADS: [usize; 5] = [0x64, 0x68, 0x6c, 0x70, 0x74];
+    assert!(matches!(offset, CAL_CONTROL | CAL_STATUS)
+        || DATA_PADS.contains(&offset) || BIAS.contains(&offset)
+        || CLOCK_PADS.contains(&offset), "unexpected MIPI_CAL register {offset:#x}");
+}
+
+const CAL_CONTROL: usize = 0;
+const CAL_STATUS: usize = 0x08;
+
 impl Registers for MipiCalibration {
     fn read(&self, offset: usize) -> u32 {
+        check_calibration_offset(offset);
         self.regs.read(offset)
     }
 
     fn write(&self, offset: usize, value: u32) {
-        const CONTROL: usize = 0;
-        const STATUS: usize = 0x08;
+        check_calibration_offset(offset);
         const START: u32 = 1;
         const DONE: u32 = 1 << 16;
         self.writes.set(self.writes.get() + 1);
         match offset {
-            CONTROL if value & START != 0 => self.regs.set(STATUS, DONE),
-            STATUS => self.regs.set(STATUS, self.read(STATUS) & !value),
+            CAL_CONTROL if value & START != 0 => {
+                assert_eq!(self.read(CAL_STATUS), 0, "stale calibration result");
+                self.starts.set(self.starts.get() + 1);
+                self.regs.set(CAL_STATUS, DONE);
+            }
+            CAL_STATUS => self.regs.set(CAL_STATUS, self.read(CAL_STATUS) & !value),
             _ => self.regs.set(offset, value),
         }
     }
 }
 
+const SOL_DELAY: usize = 4 * 0x11;
+const THRESHOLD: usize = 4 * 0x12;
+const PACKET_SEQUENCE: std::ops::Range<usize> = (4 * 0x23)..(4 * 0x2f);
+const PACKET_LENGTH: std::ops::Range<usize> = (4 * 0x34)..(4 * 0x38);
+const TIMEOUT_TALLY: usize = 4 * 0x46;
+const PAD_CONTROL_1: usize = 4 * 0x4f;
+const PAD_CONTROL_4: usize = 4 * 0x52;
+const GANGED_CONTROL: usize = 4 * 0x53;
+const GANGED_SIZE: usize = 4 * 0x55;
 pub const WR_DATA: usize = 4 * 0x0a;
 pub const POWER: usize = 4 * 0x0b;
 pub const HOST_CONTROL: usize = 4 * 0x0f;
@@ -69,12 +97,12 @@ pub const RGB888_VIDEO: u32 = 0x3032; // Four lanes, RGB888, video enabled.
 // Exact short packets on the wire, independent of the command encoder.
 // Low byte is the packet type, followed by the opcode and optional parameter.
 pub const EXIT_SLEEP: u32 = 0x1105;
-const FULL_BRIGHTNESS: u32 = 0xff5115;
-const CABC_UI: u32 = 0x015515;
-const DISPLAY_CONTROL: u32 = 0x2c5315;
-const DISPLAY_ON: u32 = 0x2905;
-const DISPLAY_OFF: u32 = 0x2805;
-const ENTER_SLEEP: u32 = 0x1005;
+pub const FULL_BRIGHTNESS: u32 = 0xff5115;
+pub const CABC_UI: u32 = 0x015515;
+pub const DISPLAY_CONTROL: u32 = 0x2c5315;
+pub const DISPLAY_ON: u32 = 0x2905;
+pub const DISPLAY_OFF: u32 = 0x2805;
+pub const ENTER_SLEEP: u32 = 0x1005;
 pub const PANEL_CYCLE: [u32; 7] = [
     EXIT_SLEEP,
     FULL_BRIGHTNESS,
@@ -97,7 +125,10 @@ pub enum HostFault {
 pub struct DsiHost {
     regs: RegisterFile,
     pub writes: Cell<usize>,
-    pub packets: RefCell<Vec<u32>>,
+    packets: RefCell<Vec<u32>>,
+    staged: Cell<Option<u32>>,
+    pub events: Timeline,
+    video_access: Cell<bool>,
     fault: HostFault,
 }
 
@@ -124,6 +155,24 @@ impl DsiHost {
         host
     }
 
+    fn check_offset(&self, offset: usize) {
+        let common = matches!(offset, WR_DATA | POWER | HOST_CONTROL | CONTROL | TRIGGER
+            | STATUS | PHY_TIMING_0..=BTA_TIMING | TIMEOUT_0..=TIMEOUT_TALLY | PAD_CONTROL_0
+            | PAD_CONTROL_1..=PAD_CONTROL_4 | GANGED_CONTROL);
+        let video = matches!(offset, SOL_DELAY | THRESHOLD | GANGED_START | GANGED_SIZE)
+            || PACKET_SEQUENCE.contains(&offset) || PACKET_LENGTH.contains(&offset);
+        assert!(common || (video && self.video_access.get()), "unexpected DSI register {offset:#x}");
+    }
+
+    pub fn allow_video(&self) {
+        self.video_access.set(true);
+    }
+
+    pub fn expect_packets(&self, expected: &[u32]) {
+        assert_eq!(*self.packets.borrow(), expected);
+        assert_eq!(self.staged.get(), None, "payload without a trigger");
+    }
+
     pub fn first_column(&self) -> u32 {
         self.read(GANGED_START)
     }
@@ -131,6 +180,7 @@ impl DsiHost {
 
 impl Registers for DsiHost {
     fn read(&self, offset: usize) -> u32 {
+        self.check_offset(offset);
         let value = self.regs.read(offset);
         if offset == TRIGGER && value != 0 {
             self.regs.set(TRIGGER, 0);
@@ -140,6 +190,7 @@ impl Registers for DsiHost {
 
     fn write(&self, offset: usize, value: u32) {
         self.writes.set(self.writes.get() + 1);
+        self.check_offset(offset);
         if self.fault == HostFault::DropWrite(offset) {
             return;
         }
@@ -152,10 +203,15 @@ impl Registers for DsiHost {
                 let idle = value & VIDEO_ENABLE == 0 && self.fault != HostFault::Busy;
                 self.regs.set(STATUS, if idle { IDLE } else { 0 });
             }
+            WR_DATA => {
+                assert_eq!(self.staged.replace(Some(value)), None, "overwritten payload");
+            }
             TRIGGER => {
                 assert_eq!(value, HOST_TRIGGER);
                 assert_eq!(self.read(CONTROL), HOST_ENABLE);
-                self.packets.borrow_mut().push(self.read(WR_DATA));
+                let payload = self.staged.take().expect("trigger without a payload");
+                self.packets.borrow_mut().push(payload);
+                self.events.push(Event::Packet(payload));
             }
             _ => {}
         }

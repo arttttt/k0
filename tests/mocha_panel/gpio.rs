@@ -1,4 +1,5 @@
 //! Physical Tegra GPIO expectations independent of the board descriptor.
+use super::{Event, Timeline};
 use core::cell::RefCell;
 use k0::drivers::Registers;
 use std::collections::BTreeSet;
@@ -56,7 +57,7 @@ pub enum Level {
 #[derive(Default)]
 pub struct Gpio {
     pub high: RefCell<BTreeSet<Pad>>,
-    pub writes: RefCell<Vec<(Pad, Level)>>,
+    pub events: Timeline,
 }
 
 impl Registers for Gpio {
@@ -82,13 +83,13 @@ impl Registers for Gpio {
             self.high.borrow_mut().insert(pad);
             Level::High
         };
-        self.writes.borrow_mut().push((pad, level));
+        self.events.push(Event::Pin(pad, level));
     }
 }
 
 pub enum Mux {
     Driven,
-    Tristate,
+    Tristate(Pad),
 }
 
 impl Registers for Mux {
@@ -99,10 +100,16 @@ impl Registers for Mux {
         const PI4: usize = 0x24c;
         const PS2: usize = 0x2e4;
         const PBB4: usize = 0x29c;
-        assert!(matches!(offset, PH3 | PI4 | PS2 | PBB4));
+        let pin = match offset {
+            PH3 => Ph3,
+            PI4 => Pi4,
+            PS2 => Ps2,
+            PBB4 => Pbb4,
+            _ => panic!("unknown pinmux register {offset:#x}"),
+        };
         match self {
-            Self::Driven => 0,
-            Self::Tristate => TRISTATE,
+            Self::Tristate(selected) if *selected == pin => TRISTATE,
+            _ => 0,
         }
     }
 

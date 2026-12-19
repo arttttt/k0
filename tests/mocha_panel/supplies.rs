@@ -1,5 +1,6 @@
 //! TPS65913 model for the board test. Keep the wire values independent
 //! of the driver, including the two different I²C pages (Linux mfd/palmas.h).
+use super::{Event, Timeline};
 use k0::drivers::{
     i2c::Bus,
     pmic::palmas::{Grant, Grants},
@@ -40,9 +41,7 @@ pub struct Supplies {
     pub writes: Vec<Write>,
     pub ldo2_on: bool,
     pub gpio4_high: bool,
-    /// Inject an ACK loss after applying this operation. This mock models
-    /// a bus that accepts subsequent reads, unlike a failed Tegra controller.
-    pub lose_ack_on: Option<Write>,
+    pub events: Timeline,
     pub gpio4_stuck_high: bool,
 }
 
@@ -68,13 +67,25 @@ impl Bus for Supplies {
 
     fn read(&mut self, device: u8, register: u8) -> Result<u8, ()> {
         Ok(match (device, register) {
-            (PMIC_PAGE, LDO2_CTRL) => if self.ldo2_on { ON } else { 0 },
+            (PMIC_PAGE, LDO2_CTRL) => {
+                if self.ldo2_on {
+                    ON
+                } else {
+                    0
+                }
+            }
             (PMIC_PAGE, LDO2_VOLTAGE) => LDO_1V8,
             (PMIC_PAGE, LDO5_CTRL) => ON,
             (PMIC_PAGE, LDO5_VOLTAGE) => LDO_1V2,
             (PMIC_PAGE, NSLEEP_ASSIGN | ENABLE1_ASSIGN | ENABLE2_ASSIGN | PAD2) => 0,
             (GPIO_PAGE, DATA_DIR) => GPIO4,
-            (GPIO_PAGE, DATA_OUT) => if self.gpio4_high { GPIO4 } else { 0 },
+            (GPIO_PAGE, DATA_OUT) => {
+                if self.gpio4_high {
+                    GPIO4
+                } else {
+                    0
+                }
+            }
             _ => panic!("unexpected PMIC read {device:#x}/{register:#x}"),
         })
     }
@@ -97,7 +108,54 @@ impl Bus for Supplies {
             ClearGpio4 => self.gpio4_high = self.gpio4_stuck_high,
         }
         self.writes.push(operation);
-        if self.lose_ack_on == Some(operation) {
+        self.events.push(Event::Supply(operation));
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AfterLoss {
+    AcceptTransfers,
+    RejectTransfers,
+}
+
+/// Apply one write and lose its ACK. Recovery is a property of the bus,
+/// independent of the PMIC latch and the selected failure point.
+pub struct FaultBus {
+    pub chip: Supplies,
+    pub lose_ack_on: Option<Write>,
+    pub after_loss: AfterLoss,
+}
+
+impl FaultBus {
+    pub fn new(operation: Write, after_loss: AfterLoss) -> Self {
+        Self {
+            chip: Supplies::default(),
+            lose_ack_on: Some(operation),
+            after_loss,
+        }
+    }
+
+    fn ready(&self) -> Result<(), ()> {
+        if self.lose_ack_on.is_none() && self.after_loss == AfterLoss::RejectTransfers {
+            return Err(());
+        }
+        Ok(())
+    }
+}
+
+impl Bus for FaultBus {
+    type Error = ();
+
+    fn read(&mut self, device: u8, register: u8) -> Result<u8, ()> {
+        self.ready()?;
+        self.chip.read(device, register)
+    }
+
+    fn write(&mut self, device: u8, register: u8, value: u8) -> Result<(), ()> {
+        self.ready()?;
+        self.chip.write(device, register, value)?;
+        if self.lose_ack_on.is_some() && self.lose_ack_on.as_ref() == self.chip.writes.last() {
             self.lose_ack_on = None;
             return Err(());
         }
