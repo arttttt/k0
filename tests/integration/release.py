@@ -200,8 +200,6 @@ class Card:
 def check_control(directory, image, initrd):
     """Compare the optional standalone USB control with the signed fixture."""
     path = directory / "release-control.img"
-    if not path.exists():
-        return
     original, public_ramdisk, tree = unpack(image)
     data = path.read_bytes()
     kernel, ramdisk, edited = unpack(data)
@@ -332,14 +330,17 @@ def main(args):
     payload, other_initrd, other_tree = sections(args.directory / "k0.img")
     assert USB_INITRD + len(initrd) <= IN_TREE
     assert tree == other_tree and initrd == other_initrd and payload.endswith(kernel)
-    assert (b"k0,handoff\0" in tree) == args.handoff
     manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
     archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
     assert len(archive) == 10_743_146 and hashlib.sha256(archive).hexdigest() == SHA256
     assert json.loads(json.loads(manifest)["payload"])["sha256"] == SHA256
     with zipfile.ZipFile(io.BytesIO(archive)) as package:
         image = package.read("boot.img")
-    check_control(args.directory, image, initrd)
+    if args.control_only or (args.directory / "release-control.img").exists():
+        check_control(args.directory, image, initrd)
+    if args.control_only:
+        return
+    assert (b"k0,handoff\0" in tree) == args.handoff
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
 
@@ -380,5 +381,8 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--handoff", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--handoff", action="store_true")
+    mode.add_argument("--control-only", action="store_true",
+                      help="require the standalone release control and skip ARM emulation")
     main(parser.parse_args())

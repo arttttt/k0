@@ -441,7 +441,9 @@ the entire local ZIP, kernel version and built-in initramfs and USB drivers.
 The third image, `release-control.img`, contains the release zImage, its
 command line and its DTB with just a `0-<nonce>` marker added. It shares the
 temporary USB initramfs with both other images. It has no k0 loader, APP
-request or Debian initramfs. Run the same offline tests. They check the
+request or Debian initramfs. Require the extra image explicitly with
+`python3 -B tests/integration/release.py "out/probe/$NONCE" --control-only`.
+Then run the same offline tests as above. Together they check the
 CPIO file list, the ACM helper with simulated controllers, the release
 sections and the decompiled control tree.
 
