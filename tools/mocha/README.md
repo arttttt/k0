@@ -195,6 +195,48 @@ requiring journal recovery. It does not validate ext4 checksums or
 authenticate file contents. The returned bytes are diagnostic data.
 Linux always starts from the embedded image.
 
+### Archive member verification
+
+This is a separate check from the small-file comparison. Use the same
+trusted archive on the host and the tablet. For the sample below, set
+`ARCHIVE` to the host copy of `kernel.zip`.
+
+```sh
+make MODULES="ext4 zip display" host-test
+make MODULES="ext4 zip display" ZIMAGE="$BUILD/zImage"
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
+    --read-app --file /kernels/kernel-1/kernel.zip --member boot.img
+# Set NONCE to the printed directory name.
+python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/emmc.py "out/probe/$NONCE"
+python3 - "$ARCHIVE" <<'PY'
+import hashlib, pathlib, sys, zipfile
+path = pathlib.Path(sys.argv[1])
+print("archive", path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
+with zipfile.ZipFile(path) as archive:
+    data = archive.read("boot.img")[:4096]
+    print("member prefix", len(data), hashlib.sha256(data).hexdigest())
+PY
+```
+
+- First verify the partition and handoff markers. Both Linux reference
+  reads must match the **archive** size and digest above and report
+  `linux.file.unmounted=1`. The reference hashes archives up to 32 MiB.
+- Require `k0.member=boot.img` and `k0.file.result=0` on the control.
+  Compare the candidate's `k0.file.result` and `k0.file.sha256` to the
+  **member prefix** length and digest. Linux hashes the returned DTB
+  bytes. Do not compare this digest to the archive digest.
+
+The packager places the flat member name in `/chosen/k0,member`. The
+reader supports up to 16 consecutive stored entries in directory order
+with 1–64 byte ASCII names, no flags, extras or comments. It requires
+matching local and central headers and exactly one requested name.
+A missing ZIP module with ext4 enabled reports 65539. The same 256
+sector budget covers path resolution, index lookup and data. k0 checks
+neither the payload CRC nor the release signature in this diagnostic.
+The test exercises the first 4096 bytes at most. It does not boot the
+archive member.
+
 ### Trace fields
 
 The `k0.trace` line contains zero-based hexadecimal fields. Dashes mean

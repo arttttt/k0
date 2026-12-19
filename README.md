@@ -8,7 +8,7 @@ The first port is the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
 loads k0, a standalone zImage, an initramfs and a device tree into RAM.
 k0 validates the image and tree, updates a handoff marker and enters
 Linux in place. Optional checks read eMMC, locate a named GPT partition,
-read a small file and exercise the running display.
+read a small file or a stored ZIP member prefix and exercise the running display.
 
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
@@ -31,6 +31,7 @@ to select it explicitly. The default modules are `storage` and `display`.
 Use a space-separated list to change the selection without editing code.
 
 ```sh
+make MODULES="ext4 zip display" ZIMAGE=/path/to/zImage
 make MODULES="ext4 display" ZIMAGE=/path/to/zImage
 make MODULES=storage ZIMAGE=/path/to/zImage
 make MODULES=display ZIMAGE=/path/to/zImage
@@ -40,7 +41,9 @@ make MODULES= ZIMAGE=/path/to/zImage
 The optional `ext4` reader pulls in `storage`. Its tests require
 `mkfs.ext4` on a Linux host. Run `make MODULES=ext4 host-test`.
 See [file verification](tools/mocha/README.md#file-verification)
-for the supported subset and how to select a path.
+for the supported subset and how to select a path. Add the separate
+[ZIP module](tools/mocha/README.md#archive-member-verification) to
+inspect a stored member without buffering the archive.
 
 Each build produces one image in `out/<board>/`. The directory contains
 `k0.bin` (including the zImage), `k0.elf` and `k0.map`. Without `ZIMAGE`

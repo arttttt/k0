@@ -19,11 +19,12 @@ binary
   hardware/soc      → hardware/entry, driver interfaces
 
 library
-  probe             → drivers, storage, fs, linux
+  probe             → drivers, storage, fs, zip, linux
   drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
   drivers/display   → drivers::{Registers, Timer}
   linux             → boot, fs::valid_path (when enabled)
-  fs                → storage::ReadBlocks
+  fs                → storage::{ReadBlocks, ReadAt}
+  zip               → storage::ReadAt
   boot, storage     → core
 ```
 
@@ -56,7 +57,8 @@ library
 | Validate Linux images and expose bounded DTB fields | [linux](../src/linux/) | Disk reads, controller state |
 | Implement a controller or card protocol | [drivers](../src/drivers/) | GPT, paths, trace encoding |
 | Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
-| Resolve a path and fill a caller's buffer | [fs](../src/fs/) | Partition selection, executable selection |
+| Resolve a path and map file offsets to sectors | [fs](../src/fs/) | Partition selection, executable selection |
+| Resolve a stored archive member and translate byte offsets | [zip](../src/zip.rs) | Filesystem paths, boot image formats |
 | Request optional measurements and encode results | [probe](../src/probe/) | Required boot validation, hardware cleanup |
 
 The compiler enforces the library/binary split. Dependencies between
@@ -97,6 +99,19 @@ to reuse card identification. A new sector device can implement
 `ReadBlocks` directly. In both cases GPT and filesystem code stay
 unchanged. A test can substitute an in-memory disk and verify that an
 invalid offset never reaches the parent.
+
+### Byte access above the filesystem
+
+[`ReadAt`](../src/storage/mod.rs) exposes a fixed size and exact byte
+reads. Opening a file borrows its partition and one caller-owned cache
+sector. Opening a ZIP member borrows that file and returns another
+`ReadAt`. The member checks the requested range before adding its
+start offset. A consumer of image bytes can use the same interface
+for a standalone file and a stored archive member.
+
+The file lookup and all member reads share the same I/O budget. A read
+error invalidates the entire destination, including bytes copied before
+the failure. The diagnostic caller clears its output on error.
 
 ## Early initialization
 
@@ -142,7 +157,7 @@ Use register models and hardware tests for those assumptions.
 - **Build time** selects one port, a set of compiled capabilities and the
   embedded kernel. An omitted capability cannot be enabled at runtime.
 - **Packaging** supplies the DTB and initramfs. Optional diagnostic
-  inputs select a partition and path. Changing them requires repackaging
+  inputs select a partition, path and optional archive member. Changing them requires repackaging
   only. There is no filesystem type field.
 - **Runtime** validates mandatory inputs before handoff. An invalid image
   or malformed required tree stops the handoff. Once the tree is valid,
