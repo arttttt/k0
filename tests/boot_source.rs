@@ -278,3 +278,37 @@ fn split_requires_both_pins_and_rejects_a_kit_pin_on_other_requests() {
     pinned[3] = ("k0,manifest", b"/trial/latest.json\0");
     reject(&pinned);
 }
+
+#[cfg(feature = "display")]
+#[test]
+fn standalone_display_requests_require_their_own_trace() {
+    use k0::linux::DisplayRequest;
+    let trace = ("k0,trace", [0; 361].as_slice());
+    for (code, expected) in [(2u32, DisplayRequest::Inspect), (3, DisplayRequest::Logo)] {
+        let value = code.to_be_bytes();
+        let request = ("k0,display", value.as_slice());
+        let mut blob = tree(&[MARKER, trace, request]);
+        let result = mark_handoff(&mut blob);
+        if code == 3 && !cfg!(feature = "logo") {
+            assert!(result.is_err());
+        } else {
+            assert!(result.unwrap().probe.display == expected);
+        }
+        for mut invalid in [
+            tree(&[MARKER, request]),
+            tree(&[MARKER, trace, request, request]),
+            tree(&[MARKER, trace, request, (SOURCE, b"APP\0/file\0")]),
+        ] {
+            let original = invalid.clone();
+            assert!(mark_handoff(&mut invalid).is_err());
+            assert_eq!(invalid, original);
+        }
+        #[cfg(feature = "storage")]
+        {
+            let mut mixed = tree(&[MARKER, trace, request, ("k0,sector", &[0; 512])]);
+            assert!(mark_handoff(&mut mixed).is_err());
+        }
+    }
+    let mut invalid = tree(&[MARKER, trace, ("k0,display", &4u32.to_be_bytes())]);
+    assert!(mark_handoff(&mut invalid).is_err());
+}

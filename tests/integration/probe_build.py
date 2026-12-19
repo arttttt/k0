@@ -86,6 +86,11 @@ def main(zimage):
             subprocess.run(["make", "-s", f"MODULES={modules}", f"ZIMAGE={zimage}"], check=True)
             for name in ("k0.bin", "k0.json"):
                 (output / name).write_bytes((ROOT / "out/mocha" / name).read_bytes())
+            if not modules:
+                check(work, ["--logo"], "missing features: logo")
+                check(work, ["--display-info"], "missing features: display")
+                for extra in (["--display-info"], ["--display"], ["--read-emmc"], plain):
+                    check(work, ["--logo", *extra], "standalone display probe")
             if missing:
                 check(work, request, "missing features: " + missing)
             else:
