@@ -18,7 +18,7 @@ exercise the running display.
 ## Build
 
 Use GNU Make, stable Rust with Cargo (tested with Rust 1.100.1) and
-`llvm-objcopy`. Rust supplies the linker.
+`llvm-objcopy` and Python 3 for the build record. Rust supplies the linker.
 
 ```sh
 rustup target add armv7a-none-eabi
@@ -53,7 +53,8 @@ The optional `fast-emmc` module changes the host divider after card
 identification when the inherited source and card permit it.
 
 Each build produces one image in `out/<board>/`. The directory contains
-`k0.bin` (including the zImage), `k0.elf` and `k0.map`. Without `ZIMAGE`
+`k0.bin` (including the zImage), `k0.elf` and `k0.map`. The `k0.json` build record
+pairs the binary's SHA-256 with the enabled Cargo features. Without `ZIMAGE`
 the result stops before handoff. The raw binary needs packaging before
 a temporary RAM boot.
 
@@ -75,7 +76,8 @@ The current port expects trusted firmware inputs and a dedicated
 can inspect a partition sector or file. Staging from APP has been
 tested on hardware. Direct entry into a verified release has been
 tested in the ARM model only. The first hardware verification probe
-did not return over USB. Keep a way to return to fastboot.
+was inconclusive. The tablet ran out of charge and the USB connection
+was lost. Keep a way to return to fastboot.
 
 The release path accepts the original kernel-1 format and retains the
 trusted USB initramfs. There is no persistent installation or rollback

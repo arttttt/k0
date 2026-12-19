@@ -34,11 +34,12 @@ MAP := $(RELEASE)/k0-$(subst $(space),-,$(strip $(BOARD) $(FEATURES))).map
 
 all:
 	@mkdir -p $(OUT)
-	$(CARGO) rustc --locked --release --target $(TARGET) --no-default-features --features "$(BOARD) $(FEATURES)" --bin k0 -- \
-		-C link-arg=-Map=$(MAP)
+	$(CARGO) rustc --message-format=json-render-diagnostics --locked --release --target $(TARGET) --no-default-features --features "$(BOARD) $(FEATURES)" --bin k0 -- \
+		-C link-arg=-Map=$(MAP) > $(OUT)/cargo.jsonl
 	cp $(RELEASE)/k0 $(OUT)/k0.elf
 	cp $(MAP) $(OUT)/k0.map
 	$(OBJCOPY) -O binary $(OUT)/k0.elf $(OUT)/k0.bin
+	python3 tools/build_info.py $(OUT)
 endif
 
 host-test:

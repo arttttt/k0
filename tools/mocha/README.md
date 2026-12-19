@@ -2,8 +2,9 @@
 
 See the [build options](../../README.md#build) and
 [architecture](../../docs/architecture.md). Use the default build except for
-[file verification](#file-verification). A build with a module omitted skips the corresponding
-hardware checks even if the packaged DTB requests them.
+[file verification](#file-verification). Peripheral diagnostics can request checks that a
+minimal build skips. A boot source, staging, verification or direct entry
+requires the corresponding modules in the binary.
 
 Use an ARM32 Linux test build with a standalone initramfs and USB CDC ACM
 control. The probe expects a trusted firmware entry in privileged ARM state
@@ -29,6 +30,10 @@ make ZIMAGE="$BUILD/zImage"
 python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG"
 ```
 
+The helper checks the image against `out/mocha/k0.json` before packaging.
+Cargo reports the features including dependencies, so `handoff` also
+allows `--verify` and `--stage`. Rebuild if the record is missing or stale.
+This catches mismatched local outputs. It provides no authentication.
 The helper checks the input hashes and validates the original boot image.
 It adds a probe property under `/chosen` and extends the test initramfs
 status reply. Both images in `out/probe/<nonce>/` share the same DTB,

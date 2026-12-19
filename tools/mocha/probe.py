@@ -212,6 +212,29 @@ file /init init 0755 0 0
                              cwd=work, input=manifest), mtime=0)
 
 
+def load_payload(directory, args):
+    # Only gate requests that the firmware would reject before marking the
+    # handoff. Peripheral diagnostics can still exercise omitted modules.
+    try:
+        info = json.loads((directory / "k0.json").read_text())
+        payload = checked((directory / "k0.bin").read_bytes(), info["sha256"])
+        features = set(info["features"])
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Rebuild k0 to refresh the image and build record ({error})") from error
+    required = {"mocha"}
+    if args.boot_source:
+        required.add("ext4")
+        if len(args.boot_source) == 3:
+            required.add("zip")
+    for mode in ("stage", "verify", "handoff"):
+        if getattr(args, mode):
+            required.add(mode)
+    missing = required - features
+    if missing:
+        raise ValueError("Rebuild k0 with missing features: " + ", ".join(sorted(missing)))
+    return payload
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="SmokeMainline output directory")
@@ -278,6 +301,10 @@ def main():
     if member is not None and (not path or member in (".", "..")
                                or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", member)):
         parser.error("expected a file and a flat archive name")
+    try:
+        payload = load_payload(Path("out/mocha"), args)
+    except ValueError as error:
+        parser.error(str(error))
     build = args.build.resolve()
     recipe = build.parent.parent
     obj = recipe / ".smoke/obj"
@@ -295,7 +322,6 @@ def main():
         return checked((build / name).read_bytes(), info["sha256"][name])
 
     kernel = read("zImage")
-    payload = Path("out/mocha/k0.bin").read_bytes()
     if len(payload) <= len(kernel) or not payload.endswith(kernel):
         raise ValueError("Rebuild k0 with the matching ZIMAGE")
     tree = "tegra124-xiaomi-mocha.dtb"
