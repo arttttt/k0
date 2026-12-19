@@ -30,7 +30,10 @@ fn rejects_aliases_even_outside_the_staging_window() {
         (IMAGE, TREE, 0xad01_1fff..0xad01_2001),
         (IMAGE, 0xae83_1fff..0xae83_2001, INITRD),
     ] {
-        assert_eq!(memory::plan(image, tree, initrd, SIZES), Err(Error::Overlap));
+        assert_eq!(
+            memory::plan(image, tree, initrd, SIZES),
+            Err(Error::Overlap)
+        );
     }
 }
 
@@ -47,7 +50,10 @@ fn rejects_missing_inputs_and_ranges_outside_ram() {
 #[test]
 fn protects_the_full_staged_span_and_limits_its_size() {
     for range in [0x8400_0000..0x8400_0001, 0x8496_0af6..0x8496_0af7] {
-        assert_eq!(memory::plan(IMAGE, range, INITRD, SIZES), Err(Error::Overlap));
+        assert_eq!(
+            memory::plan(IMAGE, range, INITRD, SIZES),
+            Err(Error::Overlap)
+        );
     }
     let oversized = [0x0400_0000, 4096, 4096];
     let result = memory::plan(IMAGE, TREE, INITRD, oversized);

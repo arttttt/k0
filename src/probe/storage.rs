@@ -238,6 +238,9 @@ pub fn inspect<R: Port, T: Timer>(
     trace.record_many(26, controller.final_state());
     // An active color test owns slots 30–34. Preserve its measurements.
     if trace.0[30 * 9] == b'-' {
-        trace.record_many(30, [status.csd_speed.into(), status.fast.into(), status.reads]);
+        trace.record_many(
+            30,
+            [status.csd_speed.into(), status.fast.into(), status.reads],
+        );
     }
 }

@@ -131,8 +131,9 @@ pub fn open<'a, R: ReadAt>(
             return Err(Corrupt);
         }
         let start = take(&mut local, size, directory)?;
-        if central_name == name.as_bytes() &&
-            found.replace((start, size, word(&entry, 16))).is_some() {
+        if central_name == name.as_bytes()
+            && found.replace((start, size, word(&entry, 16))).is_some()
+        {
             return Err(Corrupt);
         }
     }

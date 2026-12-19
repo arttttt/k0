@@ -99,7 +99,10 @@ mod tests {
         for start in [1, 2] {
             let region = start..1;
             let reserved = slice::from_ref(&region);
-            assert_eq!(plan(0..0x4000, [1; 3], reserved, 0), Err(Error::InvalidRange));
+            assert_eq!(
+                plan(0..0x4000, [1; 3], reserved, 0),
+                Err(Error::InvalidRange)
+            );
             assert_eq!(plan(region, [1; 3], &[], 0), Err(Error::InvalidRange));
         }
         for sizes in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
@@ -112,6 +115,9 @@ mod tests {
         let high = 0xffff_f000..u32::MAX;
         assert_eq!(plan(high.clone(), [1; 3], &[], 0), Err(Error::Overflow));
         assert_eq!(plan(high, [4096, 1, 1], &[], 0), Err(Error::Overflow));
-        assert_eq!(plan(0..u32::MAX, [1; 3], &[], u32::MAX), Err(Error::Overflow));
+        assert_eq!(
+            plan(0..u32::MAX, [1; 3], &[], u32::MAX),
+            Err(Error::Overflow)
+        );
     }
 }
