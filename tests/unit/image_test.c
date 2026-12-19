@@ -19,7 +19,7 @@ static void test_marker(void)
 {
     /* Header, empty reservation list, root, chosen and one string property. */
     uint8_t tree[121] = {
-        0xd0, 0x0d, 0xfe, 0xed, [7] = 121, [11] = 56, [15] = 116,
+        0xd0, 0x0d, 0xfe, 0xed, [7] = 121, [11] = 56, [15] = 112,
         [19] = 40, [23] = 17, [27] = 16, [35] = 9, [39] = 56,
         [59] = 1, [67] = 1, [79] = 3, [83] = 11,
         [103] = 2, [107] = 2, [111] = 9
