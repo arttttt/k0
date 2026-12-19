@@ -34,6 +34,7 @@ sha256 = "{'bb' * 32}"
     config.write_text(template)
     kits = ["--kits", config]
     request = [*kits, "--select", "working"]
+    check(work, ["--split"], "must be used together")
     check(work, kits, "must be used together")
     check(work, ["--select", "trial"], "must be used together")
     check(work, [*kits, "--select", "latest"], "invalid choice")
@@ -46,7 +47,10 @@ sha256 = "{'bb' * 32}"
                      ("[trial]", "[other]"), ("[working]", "extra = 1\n[working]")):
         config.write_text(template.replace(old, new))
         check(work, request, "invalid kit configuration")
+    config.write_text(template.replace("/next", "/" + "x" * 239))
+    check(work, [*request, "--split"], "invalid kit configuration")
     config.write_text(template)
+    check(work, [*request, "--split"], "missing features: split")
     check(work, request)
     check(work, [*kits, "--select", "trial", "--handoff"])
 

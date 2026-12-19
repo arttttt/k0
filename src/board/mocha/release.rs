@@ -33,11 +33,7 @@ pub(super) struct Job<'a, 'b> {
     pub initrd: Range<u32>,
 }
 
-fn reserve(
-    ram: EntryMemory<'_>,
-    initrd: Range<u32>,
-    mut sizes: [u32; 3],
-) -> Option<Buffers<'_>> {
+fn reserve(ram: EntryMemory<'_>, initrd: Range<u32>, mut sizes: [u32; 3]) -> Option<Buffers<'_>> {
     let plan = memory::plan(ram.image(), ram.tree(), initrd, sizes).ok()?;
     sizes[2] = plan.tree.end - plan.tree.start;
     ram.reserve(plan, sizes)

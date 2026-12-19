@@ -204,7 +204,7 @@ def load_payload(directory, args):
         required.add("ext4")
         if len(args.boot_source) == 3:
             required.add("zip")
-    for mode in ("stage", "verify", "handoff"):
+    for mode in ("stage", "verify", "handoff", "split"):
         if getattr(args, mode):
             required.add(mode)
     missing = required - features
@@ -248,7 +248,7 @@ def valid_path(path):
                     for c in parts[1:]))
 
 
-def select_kit(path, role):
+def select_kit(path, role, split=False):
     if sys.version_info < (3, 11):
         raise ValueError("--kits requires Python 3.11 or later")
     import tomllib
@@ -258,12 +258,13 @@ def select_kit(path, role):
     roles = ("working", "trial")
     if set(config) != {"partition", *roles} or not isinstance(config["partition"], str):
         raise ValueError("expected partition and both working and trial tables")
+    longest = "/initramfs.cpio.gz" if split else "/latest.json"
     for name in roles:
         entry = config[name]
         if not isinstance(entry, dict) or set(entry) != {"directory", "sha256"}:
             raise ValueError(f"{name} requires directory and sha256")
         directory, digest = entry["directory"], entry["sha256"]
-        if not isinstance(directory, str) or not valid_path(directory + "/latest.json"):
+        if not isinstance(directory, str) or not valid_path(directory + longest):
             raise ValueError(f"invalid {name} directory")
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError(f"invalid {name} archive SHA-256")
@@ -272,6 +273,8 @@ def select_kit(path, role):
             raise ValueError(f"working and trial must differ in {field}")
     selected = config[role]
     base = selected["directory"]
+    if split:
+        return [config["partition"], base + "/zImage"], base + "/kit.bin", bytes.fromhex(selected["sha256"])
     source = [config["partition"], base + "/kernel.zip", "boot.img"]
     return source, base + "/latest.json", bytes.fromhex(selected["sha256"])
 
@@ -294,6 +297,7 @@ def main():
                         help="validate a boot source: PARTITION PATH [MEMBER]")
     parser.add_argument("--kits", type=Path, help="trusted TOML file describing a pair of signed kits")
     parser.add_argument("--select", choices=("working", "trial"), help="select one kit from --kits")
+    parser.add_argument("--split", action="store_true", help="use a signed kit.bin and three sibling files")
     parser.add_argument("--handoff", action="store_true", help="enter the verified kernel with the USB test initramfs")
     parser.add_argument("--release-control", type=Path, metavar="DIRECTORY",
                         help="also package the signed kernel-1 with the same temporary ACM initramfs")
@@ -306,13 +310,13 @@ def main():
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
     pin = None
-    if args.kits is not None or args.select is not None:
+    if args.kits is not None or args.select is not None or args.split:
         if not args.kits or not args.select:
             parser.error("--kits and --select must be used together")
         if args.boot_source or args.verify is not None or args.release_control:
             parser.error("--kits conflicts with --boot-source, --verify and --release-control")
         try:
-            args.boot_source, args.verify, pin = select_kit(args.kits, args.select)
+            args.boot_source, args.verify, pin = select_kit(args.kits, args.select, args.split)
         except (OSError, ValueError) as error:
             parser.error(f"invalid kit configuration: {error}")
     if args.release_control:
@@ -322,9 +326,10 @@ def main():
             parser.error("--handoff requires --verify or --kits with --select")
         args.acm = True
     if args.verify is not None:
-        if (not args.boot_source or len(args.boot_source) != 3 or args.boot_source[2] != "boot.img"
-                or args.display or args.stage or not valid_path(args.verify)):
-            parser.error("--verify needs an absolute manifest path, --boot-source with boot.img and no other probe")
+        if args.display or args.stage or not valid_path(args.verify):
+            parser.error("verification needs an absolute manifest path and excludes --display and --stage")
+        if not args.split and (not args.boot_source or args.boot_source[2:] != ["boot.img"]):
+            parser.error("--verify needs --boot-source with boot.img")
         args.trace = True
     if args.stage and (not args.boot_source or args.display):
         parser.error("--stage requires --boot-source and excludes --display")

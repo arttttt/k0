@@ -22,7 +22,7 @@ import release
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(tmp, zimage):
+def build(tmp, zimage, modules="handoff display fast-emmc"):
     """Keep the one-off signing identity and every build artifact under tmp."""
     key = tmp / "test.pem"
     subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
@@ -41,7 +41,7 @@ def build(tmp, zimage):
     if (cargo / "bin/rustup").exists():
         env.update(CARGO_HOME=str(cargo), RUSTUP_HOME=str(ROOT / "out/rustup"),
                    PATH=f"{cargo}/bin:{env['PATH']}")
-    subprocess.run(["make", "-s", "MODULES=handoff display fast-emmc", f"ZIMAGE={zimage}"],
+    subprocess.run(["make", "-s", f"MODULES={modules}", f"ZIMAGE={zimage}"],
                    cwd=tmp, env=env, check=True)
     return key
 
@@ -67,12 +67,16 @@ def trial_archive(original):
     return result.getvalue()
 
 
+def sign(key, message):
+    path = key.with_suffix(".payload")
+    path.write_bytes(message)
+    return subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin",
+                                    "-inkey", key, "-in", path])
+
+
 def signed(key, fields):
     text = json.dumps(fields, sort_keys=True, separators=(",", ":"))
-    path = key.with_suffix(".payload")
-    path.write_text(text)
-    signature = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin",
-                                         "-inkey", key, "-in", path])
+    signature = sign(key, text.encode())
     envelope = {"payload": text, "signature": base64.b64encode(signature).decode()}
     return (json.dumps(envelope) + "\n").encode()
 
@@ -104,21 +108,26 @@ class Kit:
         (folder / "latest.json").write_bytes(manifest)
         (folder / "kernel.zip").write_bytes(archive)
 
-    def probe(self, tmp, args, pinned=True):
+    def probe(self, tmp, args, pinned=True, *, split=False, handoff=True):
         out = tmp / (self.role if pinned else "unpinned")
         choice = (["--kits", tmp / "kits.toml", "--select", self.role] if pinned else
                   ["--verify", self.path + "/latest.json", "--boot-source", "APP",
                    self.path + "/kernel.zip", "boot.img"])
+        if split:
+            out /= "direct" if handoff else "inspect"
+            choice.append("--split")
+        else:
+            out /= "zip"
         subprocess.run([sys.executable, "-B", "tools/mocha/probe.py", args.build, args.mkbootimg,
-                        *choice, "--handoff", "--out", out], cwd=tmp, check=True)
+                        *choice, "--handoff" if handoff else "--acm", "--out", out], cwd=tmp, check=True)
         directory, = out.iterdir()
         kernel, initrd, tree = sections(directory / "control.img")
         payload, other_initrd, other_tree = sections(directory / "k0.img")
         assert tree == other_tree and initrd == other_initrd and payload.endswith(kernel)
-        assert b"k0,handoff\0" in tree and (b"k0,archive-sha256\0" in tree) == pinned
+        assert (b"k0,handoff\0" in tree) == handoff and (b"k0,archive-sha256\0" in tree) == pinned
         if pinned:
             assert bytes.fromhex(self.digest) in tree
-        return argparse.Namespace(directory=directory, handoff=True), kernel, payload, tree, initrd
+        return argparse.Namespace(directory=directory, handoff=handoff), kernel, payload, tree, initrd
 
 
 def extents(tmp, path):

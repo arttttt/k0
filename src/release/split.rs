@@ -52,7 +52,7 @@ fn parse<'a>(data: &'a [u8; 448], policy: &Policy<'_>) -> Option<Header<'a>> {
     let mut sizes = [0; 3];
     let mut hashes = [[0; 32]; 3];
     let mut remaining = stage::LIMIT;
-    for (i, section) in data[340..].chunks_exact(36).enumerate() {
+    for (i, section) in data[340..].as_chunks::<36>().0.iter().enumerate() {
         sizes[i] = u32::from_le_bytes(section[..4].try_into().ok()?);
         remaining = remaining.checked_sub(sizes[i])?;
         hashes[i].copy_from_slice(&section[4..]);

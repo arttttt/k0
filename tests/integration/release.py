@@ -58,11 +58,13 @@ def chosen_overlay(tmp, tree, initrd, raw, duplicate=False, *, children=""):
     return tree
 
 
-def firmware(tmp, tree, initrd, raw, duplicate, kit=KIT):
+def firmware(tmp, tree, initrd, raw, duplicate, kit=KIT, *, split=False):
     tree = chosen_overlay(tmp, tree, initrd, raw, duplicate)
     assert b"k0,boot-source\0" in tree and b"k0,manifest\0" in tree
-    assert b"APP\0" + kit.encode() + b"/kernel.zip\0boot.img\0" in tree
-    assert kit.encode() + b"/latest.json\0" in tree
+    source = b"/zImage\0" if split else b"/kernel.zip\0boot.img\0"
+    manifest = b"/kit.bin\0" if split else b"/latest.json\0"
+    assert b"APP\0" + kit.encode() + source in tree
+    assert kit.encode() + manifest in tree
     assert b"k0,trace\0" in tree and b"-------- " * 40 in tree
     return tree
 
@@ -102,18 +104,26 @@ def tables():
 class Card:
     """Single-block PIO. Only MMIO accesses cross into Python."""
 
-    def __init__(self, disk, fault):
+    def __init__(self, disk, fault, fault_block=None):
         self.disk, self.fault = disk, fault
+        self.fault_block = fault_block
         self.blocks = tables()
         self.commands, self.clocks, self.resets = [], [], []
-        self.opens = 0
-        self.app_blocks = set()
+        self.reads_by_open = []
         self.fifo = ()
         self.irq = 0
         self.now = 0xfffffc00
         self.reg = bytearray(512)
         struct.pack_into("<II", self.reg, 0x28, 0xf20, 0xe0103)
         struct.pack_into("<I", self.reg, 0x3c, 4 << 16)
+
+    @property
+    def opens(self):
+        return len(self.reads_by_open)
+
+    @property
+    def app_blocks(self):
+        return set().union(*self.reads_by_open)
 
     def timer(self, cpu, off, size, data):
         assert off == 0x10 and size == 4
@@ -181,13 +191,14 @@ class Card:
             block = self.blocks[lba]
         else:
             assert APP <= lba < APP + SECTORS
-            if self.fault:
+            block_no = (lba - APP) // 8  # 4 KiB ext4 blocks
+            if self.fault and self.fault_block in (None, block_no):
                 self.irq = 0x00608021
                 return
             # Each ext4 open starts by reading the superblock at byte 1024.
             if lba == APP + 2:
-                self.opens += 1
-            self.app_blocks.add((lba - APP) // 8)  # 4 KiB ext4 blocks
+                self.reads_by_open.append(set())
+            self.reads_by_open[-1].add(block_no)
             start = (lba - APP) * 512
             block = self.disk[start:start + 512]
         self.fifo = struct.unpack("<128I", block)
@@ -278,18 +289,22 @@ def check_firmware(tree, incoming, nonce, embedded, payload_size):
 
 
 def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status,
-        *, kit=KIT, digest=SHA256, platform=PLATFORM):
-    tree = firmware(tmp, tree, initrd, raw, status == 2, kit)
+        *, kit=KIT, digest=SHA256, platform=PLATFORM, split=False, fault_block=None):
+    tree = firmware(tmp, tree, initrd, raw, status == 2, kit, split=split)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
-    card = Card(disk, case == "io")
+    card = Card(disk, case == "io", fault_block)
     if status == 1:
         # Leave SDMMC unmapped for bootargs rejected before controller access.
         cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
     cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
     for addr, length in ((BASE, len(payload)), (IN_TREE, len(tree)), (0x60006000, 4096),
-                         (0x7000e000, 4096), (KERNEL, 0x84961000 - KERNEL),
-                         (SCRATCH, 0x88000000 - SCRATCH)):
+                         (0x7000e000, 4096), (KERNEL, 0x84961000 - KERNEL)):
         cpu.mem_map(addr, (length + 4095) & ~4095)
+    if split:
+        # Distinguish an early refusal (untouched) from cleanup after a partial load.
+        cpu.mem_write(KERNEL, b"\xa5" * (0x84961000 - KERNEL))
+    else:
+        cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
     size = (len(initrd) + 4095) & ~4095
     cpu.mem_map(USB_INITRD, size)
     cpu.mem_write(USB_INITRD, initrd)
@@ -321,7 +336,12 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
     assert cpu.mem_read(USB_INITRD, len(initrd)) == initrd
     info = [status, len(raw), len(raw.split(b"\0", 1)[0])]
     assert [int(t, 16) for t in trace[35:38]] == info, (case, trace)
-    assert int(trace[39], 16) == (4 if success else 2 if case == "archive" else 1)
+    phase = 4 if success else 1
+    if case == "archive" or case.startswith("corrupt-"):
+        phase = 2
+    if case == "rejected-args":
+        phase = 3
+    assert int(trace[39], 16) == phase, (case, trace)
     if success:
         check_release(cpu, tmp, image, report, args.directory.name, direct, initrd, digest, platform)
     else:
@@ -331,14 +351,22 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         print(f"{case}: PC {pc:#x}, bootargs status {status}, no SDMMC access", flush=True)
         return
     reads = card.check(trace)
-    # A missing archive is discovered only after a successful signature check.
-    opens = {"io": 0, "missing-manifest": 1, "signature": 1,
-             "incompatible": 1, "substitute": 1, "unpinned": 1}
-    assert card.opens == opens.get(case, 2), (case, card.opens)
+    early = case in ("missing-manifest", "signature", "incompatible", "substitute", "unpinned")
+    opens = 4 if split else 2
+    if early:
+        opens = 1
+    if case == "io" and fault_block is None:
+        opens = 0
+    assert card.opens == opens, (case, card.opens)
+    if split and not success:
+        k, _, r, _, _, _, _, _, d = struct.unpack_from("<9I", image, 8)
+        fill = b"\xa5" if early else b"\0"
+        for address, length in ((KERNEL, k), (RAMDISK, r), (TREE, d + 16384)):
+            assert cpu.mem_read(address, length) == fill * length, (case, hex(address))
     depth = int(trace[33], 16)
     assert 0 < depth <= STACK - 64
     print(f"{case}: PC {pc:#x}, {reads} CMD17, stack watermark {depth}/{STACK}", flush=True)
-    return card.app_blocks
+    return card.reads_by_open if split else card.app_blocks
 
 
 def main(args):
