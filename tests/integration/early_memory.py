@@ -86,6 +86,15 @@ def measure(image, initrd, tree, address, arg_size):
     cpu.emu_start(pc, 0, timeout=10_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == STOP
     assert copies == [arg_size, arg_size], copies
+    # Trace the downstream effect on the per-CPU boundary bitmap and
+    # the dentry and inode hash tables in the two measured profiles.
+    if arg_size in (146, 937):
+        allocations = {length: base for _, base, length in additions}
+        starts = tuple(allocations[size] for size in (772, 512 << 10, 256 << 10))
+        if arg_size == 146:
+            assert starts == (0xaf0104c0, 0xaef46000, 0xaef06000)
+        else:
+            assert starts == (0xaefc5cc0, 0xaef45cc0, 0xaef05cc0)
 
     # The first addition is the RAM bank. The next memblock_type is reserved.
     memory = additions[0][0] - 0x40000000
@@ -150,9 +159,13 @@ def compare(tmp, pair):
     large = check(padded(long, expanded), release.IN_TREE, long, 39432)
     assert large == small | {0xaef05000 // PAGE} and len(large) == len(small) + 1
     assert check(padded(long, 21 * PAGE), release.IN_TREE, long, 39428) == large
+    assert check(padded(long, 21 * PAGE + 4), release.IN_TREE, long, 39432) == large
+    extra = release.BOOTARGS[release.BOOTARGS.index(b" tegra_fbmem="):-1]
+    varied = (short[:-1] + extra).ljust(937, b" ")
+    assert check(padded(varied, expanded), release.IN_TREE, varied, 39432) == large
     assert check(padded(long, expanded), release.TREE, long, 39432) == large
     for length, expected, layout in [(704, 39428, small), (705, 39432, large)]:
-        raw = short[:-1].ljust(length, b" ")
+        raw = short[:-1].ljust(length - 1, b" ") + b"\0"
         assert check(padded(raw, expanded), release.IN_TREE, raw, expected) == layout
 
 
