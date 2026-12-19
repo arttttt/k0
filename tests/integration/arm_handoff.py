@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import sys
 
+import probe_image
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
@@ -15,10 +16,8 @@ def check_alignment(cpu, access, addr, size, value, data):
 
 
 def sections(path):
-    img = path.read_bytes()
-    size, _, rd, _, _, _, _, page, dt = struct.unpack_from("<9I", img, 8)
-    offset = page + sum((n + page - 1) // page * page for n in (size, rd))
-    return img[page:page + size], img[offset:offset + dt]
+    kernel, _, tree = probe_image.sections(path)
+    return kernel, tree
 
 
 def exercise(payload, prefix, tree, expected, base, dtb, *, peripherals=True):

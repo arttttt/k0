@@ -15,26 +15,32 @@ from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
-from arm_handoff import sections
+from probe_image import sections
 from emmc import ARCHIVE, FILE, gpt, output_offset
 
 
 BASE, IN_TREE = 0x80a00000, 0x83400000
-USB_INITRD = (0x82000000, 0x820bb424)
+USB_INITRD = 0x82000000
 KERNEL, RAMDISK, TREE = 0x84000000, 0x84794000, 0x84948000
 SCRATCH = 0x86000000
 APP, SECTORS = 2048, 65536
 STACK = 32 * 1024
 PLATFORM = "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST"
+BOOTARGS = (PLATFORM.encode() + b" root=/ignore tegra_fbmem=25296896@0xad012000"
+            b" tsec=32M@4064M tzram=4M@4058M nvdumper_reserved=0xfd700000\0")
 SHA256 = "c48fd1adc97a6ad92af7e352379b171f0d79a7cbb89aeab96a01a6eb78c24023"
 
 
-def firmware(tmp, tree):
+def firmware(tmp, tree, initrd, raw, duplicate):
+    # A byte array keeps missing terminators and padding visible to the parser.
+    prop = f"bootargs = [{raw.hex(' ')}];" if raw else ""
+    if duplicate:
+        prop += f" twinargs = [{raw.hex(' ')}];"
     source = f"""/dts-v1/; /plugin/;
     &{{/chosen}} {{
-        bootargs = "{PLATFORM} root=/ignore tegra_fbmem=25296896@0xad012000 tsec=32M@4064M tzram=4M@4058M nvdumper_reserved=0xfd700000";
-        linux,initrd-start = <{USB_INITRD[0]:#x}>;
-        linux,initrd-end = <{USB_INITRD[1]:#x}>;
+        {prop}
+        linux,initrd-start = <{USB_INITRD:#x}>;
+        linux,initrd-end = <{USB_INITRD + len(initrd):#x}>;
     }};
     """
     base, overlay, result = (tmp / name for name in ("base.dtb", "ebt.dtbo", "in.dtb"))
@@ -43,6 +49,10 @@ def firmware(tmp, tree):
                    input=source.encode(), check=True)
     subprocess.run(["fdtoverlay", "-i", base, "-o", result, overlay], check=True)
     tree = result.read_bytes()
+    if duplicate:
+        # fdtoverlay would merge equal names. Rename the second one afterwards.
+        assert tree.count(b"twinargs\0") == 1
+        tree = tree.replace(b"twinargs\0", b"bootargs\0")
     assert b"k0,boot-source\0" in tree and b"k0,manifest\0" in tree
     assert b"APP\0/" + ARCHIVE.encode() + b"\0boot.img\0" in tree
     assert b"/" + FILE.encode() + b"\0" in tree
@@ -53,8 +63,10 @@ def firmware(tmp, tree):
 def volume(tmp, manifest, archive):
     root = tmp / "root"
     (root / FILE).parent.mkdir(parents=True)
-    (root / FILE).write_bytes(manifest)
-    (root / ARCHIVE).write_bytes(archive)
+    if manifest is not None:
+        (root / FILE).write_bytes(manifest)
+    if archive is not None:
+        (root / ARCHIVE).write_bytes(archive)
     path = tmp / "volume"
     with path.open("wb") as disk:
         disk.truncate(SECTORS * 512)
@@ -83,6 +95,7 @@ class Card:
         self.disk, self.fault = disk, fault
         self.blocks = tables()
         self.commands, self.clocks, self.resets = [], [], []
+        self.opens = 0
         self.fifo = ()
         self.irq = 0
         self.now = 0xfffffc00
@@ -159,6 +172,9 @@ class Card:
             if self.fault:
                 self.irq = 0x00608021
                 return
+            # Each ext4 open starts by reading the superblock at byte 1024.
+            if lba == APP + 2:
+                self.opens += 1
             start = (lba - APP) * 512
             block = self.disk[start:start + 512]
         self.fifo = struct.unpack("<128I", block)
@@ -181,7 +197,7 @@ class Card:
         return reads
 
 
-def check_release(cpu, tmp, image, report, nonce, handoff):
+def check_release(cpu, tmp, image, report, nonce, handoff, initrd):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
     assert (k, r, d) == (7944712, 1784193, 84727)
@@ -202,7 +218,7 @@ def check_release(cpu, tmp, image, report, nonce, handoff):
                                   text=True)
     chosen = dts.split("\n\tchosen {", 1)[1].split("\n\t};", 1)[0].strip().splitlines()
     args = image[64:576].split(b"\0", 1)[0].decode() + " " + PLATFORM
-    start, end = USB_INITRD if handoff else (RAMDISK, 0x84947981)
+    start, end = (USB_INITRD, USB_INITRD + len(initrd)) if handoff else (RAMDISK, 0x84947981)
     assert [line.strip() for line in chosen] == [
         f'bootargs = "{args}";',
         f'linux,initrd-start = <{start:#x}>;',
@@ -211,16 +227,40 @@ def check_release(cpu, tmp, image, report, nonce, handoff):
     ], chosen
 
 
-def run(tmp, args, kernel, payload, tree, image, disk, case):
+def check_firmware(tree, incoming, nonce, embedded, payload_size):
+    """Only the marker and diagnostic outputs may change in the EBT tree."""
+    expected = bytearray(tree)
+    expected[tree.index(b"0-" + nonce.encode() + b"\0")] = ord("1")
+    if b"k0,entry-map\0" in tree:
+        pos = output_offset(tree, b"k0,entry-map", 20)
+        struct.pack_into(">5I", expected, pos, BASE, embedded, BASE + payload_size,
+                         IN_TREE, len(tree))
+    pos = tree.index(b"-------- " * 40)
+    trace = incoming[pos:pos + 360]
+    expected[pos:pos + 360] = trace
+    pos = output_offset(tree, b"k0,verify", 40)
+    report = incoming[pos:pos + 40]
+    expected[pos:pos + 40] = report
+    assert incoming == expected
+    return trace.split(), report
+
+
+def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status):
+    tree = firmware(tmp, tree, initrd, raw, status == 2)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     card = Card(disk, case == "io")
-    cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
+    if status == 1:
+        # Leave SDMMC unmapped for bootargs rejected before controller access.
+        cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
     cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
     for addr, length in ((BASE, len(payload)), (IN_TREE, len(tree)), (0x60006000, 4096),
                          (0x7000e000, 4096), (KERNEL, 0x84961000 - KERNEL),
                          (SCRATCH, 0x88000000 - SCRATCH)):
         cpu.mem_map(addr, (length + 4095) & ~4095)
-    cpu.mem_map(USB_INITRD[0], 0xbc000, UC_PROT_READ)
+    size = (len(initrd) + 4095) & ~4095
+    cpu.mem_map(USB_INITRD, size)
+    cpu.mem_write(USB_INITRD, initrd)
+    cpu.mem_protect(USB_INITRD, size, UC_PROT_READ)
     cpu.mem_write(0x60006010, struct.pack("<I", 1 << 15))
     cpu.mem_write(0x60006164, struct.pack("<I", 14))
     cpu.mem_write(BASE, payload)
@@ -236,33 +276,41 @@ def run(tmp, args, kernel, payload, tree, image, disk, case):
     cpu.ctl_set_exits([embedded, KERNEL])
     cpu.emu_start(BASE, 0, timeout=180_000_000)
     incoming = cpu.mem_read(IN_TREE, len(tree))
-    pos = tree.index(b"-------- " * 40)
-    trace = incoming[pos:pos + 360].split()
-    pos = output_offset(tree, b"k0,verify", 40)
-    report = incoming[pos:pos + 40]
-    direct = case == "valid" and args.handoff
+    trace, report = check_firmware(tree, incoming, args.directory.name, embedded, len(payload))
+    success = case in ("valid", "zero-padding")
+    direct = success and args.handoff
     pc = cpu.reg_read(UC_ARM_REG_PC)
     assert pc == (KERNEL if direct else embedded), (case, hex(pc), trace, report.hex())
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
     assert cpu.reg_read(UC_ARM_REG_R2) == (TREE if direct else IN_TREE)
     assert cpu.mem_read(embedded, len(kernel)) == kernel
     assert cpu.mem_read(BASE, prefix - STACK + 64) == payload[:prefix - STACK + 64]
-    reads = card.check(trace)
-    depth = int(trace[33], 16)
-    assert 0 < depth <= STACK - 64
-    assert int(trace[35], 16) == 1
-    assert int(trace[39], 16) == {"io": 1, "signature": 1, "archive": 2, "valid": 4}[case]
-    if case == "valid":
-        check_release(cpu, tmp, image, report, args.directory.name, direct)
+    assert cpu.mem_read(USB_INITRD, len(initrd)) == initrd
+    info = [status, len(raw), len(raw.split(b"\0", 1)[0])]
+    assert [int(t, 16) for t in trace[35:38]] == info, (case, trace)
+    assert int(trace[39], 16) == (4 if success else 2 if case == "archive" else 1)
+    if success:
+        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd)
     else:
         assert report == bytes(40)
+    if status != 1:
+        assert trace[21:35] == [b"--------"] * 14
+        print(f"{case}: PC {pc:#x}, bootargs status {status}, no SDMMC access", flush=True)
+        return
+    reads = card.check(trace)
+    # A missing archive is discovered only after a successful signature check.
+    opens = {"io": 0, "missing-manifest": 1, "signature": 1}
+    assert card.opens == opens.get(case, 2), (case, card.opens)
+    depth = int(trace[33], 16)
+    assert 0 < depth <= STACK - 64
     print(f"{case}: PC {pc:#x}, {reads} CMD17, stack watermark {depth}/{STACK}", flush=True)
 
 
 def main(args):
-    kernel, tree = sections(args.directory / "control.img")
-    payload, other_tree = sections(args.directory / "k0.img")
-    assert tree == other_tree and payload.endswith(kernel)
+    kernel, initrd, tree = sections(args.directory / "control.img")
+    payload, other_initrd, other_tree = sections(args.directory / "k0.img")
+    assert USB_INITRD + len(initrd) <= IN_TREE
+    assert tree == other_tree and initrd == other_initrd and payload.endswith(kernel)
     assert (b"k0,handoff\0" in tree) == args.handoff
     manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
     archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
@@ -272,8 +320,23 @@ def main(args):
         image = package.read("boot.img")
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
-        tree = firmware(tmp, tree)
+
+        def exercise(case, disk, raw=BOOTARGS, status=1):
+            run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status)
+
+        exercise("missing-manifest", volume(tmp / "no-manifest", None, archive))
+        exercise("missing-archive", volume(tmp / "no-archive", manifest, None))
         disk = volume(tmp, manifest, archive)
+        for case, raw, status in (
+            ("no-bootargs", b"", 0),
+            ("duplicate", BOOTARGS, 2),
+            ("unterminated", BOOTARGS[:-1], 3),
+            ("nonzero-tail", BOOTARGS + b"extra\0", 4),
+            ("empty", b"\0", 5),
+            ("bad-utf8", b"\xff\0", 5),
+            ("zero-padding", BOOTARGS.ljust(1024, b"\0"), 1),
+        ):
+            exercise(case, disk, raw, status)
         for case in ("io", "valid", "archive", "signature"):
             if case == "archive":
                 # Keep the header and first image intact, change the package.
@@ -287,7 +350,7 @@ def main(args):
                 key = b'"signature": "'
                 i = disk.index(manifest) + manifest.index(key) + len(key)
                 disk[i] = ord("B") if disk[i] == ord("A") else ord("A")
-            run(tmp, args, kernel, payload, tree, image, disk, case)
+            exercise(case, disk)
             if case == "archive":
                 disk[pos] ^= 1
 
