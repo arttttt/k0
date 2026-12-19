@@ -202,7 +202,11 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
     if file:
         code = (0x10005 if missing else len(DATA)) if check_file else 0
         data = DATA if check_file and not missing else b""
-        assert struct.pack("<I", code) + data.ljust(4096, b"\0") in result, reads
+        slot = struct.pack(">II", 3, 4100)
+        assert tree.count(slot) == 1
+        start = tree.index(slot) + 12
+        expected_file = struct.pack("<I", code) + data.ljust(4096, b"\0")
+        assert result[start:start + 4100] == expected_file, reads
     return depth
 
 

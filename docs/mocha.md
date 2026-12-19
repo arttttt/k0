@@ -9,12 +9,12 @@ For packaging and verification see the [RAM boot procedure](../tools/mocha/READM
 ```text
 ARM _start
   ├─ board_main                         constructs Firmware once
-      └─ board::start(entry)            selects the board's MemoryMap
-          └─ entry.prepare(...)         validates RAM, zImage and DTB
-              └─ inspect(fields, access)
-                  ├─ acquire(access)    → Clocks, Counter
-                  ├─ with_display       → Display  → display probe
-                  └─ with_sdmmc4        → Controller → storage probe
+  │   └─ board::start(entry)            selects the board's MemoryMap
+  │       └─ entry.prepare(...)         validates RAM, zImage and DTB
+  │           └─ inspect(fields, access)
+  │               ├─ acquire(access)    → Clocks, Counter
+  │               ├─ with_display       → Display  → display probe
+  │               └─ with_sdmmc4        → Controller → storage probe
   └─ back in _start
       ├─ status == 0                    → jump to the embedded zImage
       └─ status != 0                    → wait

@@ -62,6 +62,17 @@ def main(directory):
         exercise(payload, prefix, updated, updated, base, dtb)
         missing = tree.replace(b"k0,probe", b"no,probe")
         exercise(payload, prefix, missing, missing, base, dtb)
+        if b"k0,file-data\0" in tree:
+            for name in (b"k0,file\0", b"k0,file-data\0", b"k0,partition\0"):
+                incomplete = tree.replace(name, b"no" + name[2:])
+                assert incomplete != tree
+                exercise(payload, prefix, incomplete, incomplete, base, dtb)
+            # A stale output buffer must never be reported as a successful read.
+            slot = struct.pack(">II", 3, 4100)
+            assert tree.count(slot) == 1
+            offset = tree.index(slot) + 12
+            dirty = tree[:offset] + b"\x01" + tree[offset + 1:]
+            exercise(payload, prefix, dirty, dirty, base, dtb)
         bad = payload[:prefix + 36] + bytes(4) + payload[prefix + 40:]
         exercise(bad, prefix, tree, tree, base, dtb)
     print(f"ARM handoff verified at two load addresses, prefix {prefix} bytes")
