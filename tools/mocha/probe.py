@@ -73,6 +73,17 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         [ "$type" = MMC ] && field linux.csd "$dev/device/csd"
                     done
                 fi
+                if [ -r "$chosen/k0,stage" ]; then
+                    buf="$chosen/k0,stage"
+                    ranges=$("$bb" hexdump -n 24 -v -e '1/1 "%02x"' "$buf")
+                    reply "data k0.stage=$ranges"
+                    offset=24
+                    for part in kernel ramdisk tree; do
+                        digest=$("$bb" hexdump -s "$offset" -n 32 -v -e '1/1 "%02x"' "$buf")
+                        reply "data k0.$part.sha256=$digest"
+                        offset=$((offset + 32))
+                    done
+                fi
                 if [ -r "$chosen/k0,trace" ]; then
                     trace=$("$bb" cat "$chosen/k0,trace")
                     reply "data k0.trace=$trace"
@@ -206,11 +217,14 @@ def main():
     parser.add_argument("--member", help="read the first 4096 bytes of a stored ZIP member")
     parser.add_argument("--boot-source", nargs="+", metavar="FIELD",
                         help="validate a boot source: PARTITION PATH [MEMBER]")
+    parser.add_argument("--stage", action="store_true", help="copy the selected image to RAM without executing it")
     parser.add_argument("--stream", action="store_true", help="read and checksum a complete ZIP member")
     parser.add_argument("--plan", action="store_true", help="report proposed RAM ranges for --sections")
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    if args.stage and (not args.boot_source or args.display):
+        parser.error("--stage requires --boot-source and excludes --display")
     if args.boot_source:
         if len(args.boot_source) not in (2, 3):
             parser.error("--boot-source needs PARTITION PATH [MEMBER]")
@@ -276,7 +290,9 @@ def main():
         if args.boot_source:
             values = b'", "'.join(field.encode("ascii") for field in args.boot_source)
             extra += b'k0,boot-source = "' + values + b'";'
-        if args.trace or args.read_emmc or args.display or args.partition:
+        if args.stage:
+            extra += b'k0,stage = [' + b'00 ' * 120 + b'];'
+        if args.trace or args.stage or args.read_emmc or args.display or args.partition:
             extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
         if args.display:
             extra += b'k0,display = <1>;'

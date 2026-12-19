@@ -27,6 +27,7 @@ pub struct Handoff<'a> {
 
 pub struct Probe<'a> {
     pub plan: Option<&'a mut [u8; 24]>,
+    pub stage: Option<&'a mut [u8; 120]>,
     pub entry_map: Option<&'a mut [u8; 20]>,
     pub trace: Option<&'a mut [u8; 360]>,
     pub sector: Option<&'a mut [u8; 512]>,
@@ -62,6 +63,7 @@ struct Fields {
     initrd_end: Option<u32>,
     invalid_initrd: bool,
     plan: Option<Range<usize>>,
+    stage: Option<Range<usize>>,
     entry_map: Option<Range<usize>>,
     source: Option<Range<usize>>,
     storage_probe: bool,
@@ -113,6 +115,12 @@ impl Fields {
                     return None;
                 }
                 self.plan = Some(offset..offset + data.len());
+            }
+            b"k0,stage" => {
+                if !cfg!(feature = "stage") || self.stage.is_some() || data != [0; 120] {
+                    return None;
+                }
+                self.stage = Some(offset..offset + data.len());
             }
             b"k0,entry-map" => {
                 if self.entry_map.is_some() || data != [0; 20] {
@@ -286,6 +294,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     if (fields.source.is_some() && fields.storage_probe)
+        || (fields.stage.is_some() && (fields.source.is_none() || fields.trace.is_none() || fields.display))
         || (fields.plan.is_some() && !fields.sections)
         || (fields.stream && (fields.member.is_none() || fields.sections))
         || fields.path.is_some() != fields.result.is_some()
@@ -296,6 +305,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     }
     let [
         flag,
+        stage,
         plan,
         entry_map,
         trace,
@@ -309,6 +319,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     ] = blob
         .get_disjoint_mut([
             marker..marker + 1,
+            fields.stage.unwrap_or(0..0),
             fields.plan.unwrap_or(0..0),
             fields.entry_map.unwrap_or(0..0),
             fields.trace.unwrap_or(0..0),
@@ -361,6 +372,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         source,
         probe: Probe {
             plan: plan.try_into().ok(),
+            stage: stage.try_into().ok(),
             entry_map: entry_map.try_into().ok(),
             trace: trace.try_into().ok(),
             sector: sector.try_into().ok(),

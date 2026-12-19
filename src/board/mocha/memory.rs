@@ -5,7 +5,7 @@ use k0::boot::placement::{self, Error, Placement};
 const RAM: Range<u32> = 0x8000_0000..0xfd00_0000;
 const FRAMEBUFFER: Range<u32> = 0xad01_2000..0xad01_2000 + 25_296_896;
 // Keep the low 64 MiB free of staged payloads for kernel decompression.
-const STAGING: Range<u32> = 0x8400_0000..0x8800_0000;
+pub(crate) const STAGING: Range<u32> = 0x8400_0000..0x8800_0000;
 const TREE_EXTRA: u32 = 16 * 1024;
 
 /// The incoming image covers k0, its stack and the embedded kernel.

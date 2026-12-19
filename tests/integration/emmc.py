@@ -1,6 +1,7 @@
 """Run the ARM image against a single-block SDMMC4 register model."""
 
 import argparse
+import hashlib
 import struct
 import subprocess
 import tempfile
@@ -9,8 +10,8 @@ import zlib
 from pathlib import Path
 
 from unicorn import (Uc, UC_ARCH_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE,
-                     UC_MEM_READ, UC_MODE_ARM)
-from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R2
+                     UC_MEM_READ, UC_MODE_ARM, UC_PROT_READ)
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 from arm_handoff import check_alignment, sections
 
@@ -48,9 +49,10 @@ FILE = "kernels/kernel-1/latest.json"
 ARCHIVE = "kernels/kernel-1/kernel.zip"
 IMAGE = "kernels/kernel-1/boot.img"
 
-def boot_image():
+
+def boot_image(kernel_repeats=120):
     image = bytearray(2048)
-    kernel = bytearray(DATA * 120)
+    kernel = bytearray(DATA * kernel_repeats)
     struct.pack_into("<III", kernel, 36, 0x016f2818, 0, len(kernel))
     ramdisk = b"\x1f\x8b\x08" + DATA * 4
     tree = struct.pack(">II", 0xd00dfeed, 8 + len(DATA)) + DATA
@@ -66,6 +68,10 @@ def boot_image():
 
 
 MEMBER, REPORT = boot_image()
+STAGE_MEMBER, STAGE_REPORT = boot_image(3)
+STAGE_NAMES = ("kernel", "ramdisk", "tree")
+STAGE_PARTS = tuple(STAGE_MEMBER[pos:pos + size]
+                    for pos, size in struct.iter_unpack("<II", STAGE_REPORT[:24]))
 # Mark the payload sectors independently of the ext4 allocation and ZIP index.
 MIDDLE, LAST = b"k0-stream-middle", b"k0-stream-end"
 STREAM = DATA * 38 + MIDDLE + DATA * 38 + LAST
@@ -90,26 +96,65 @@ def with_initrd(tree, start):
         return result.read_bytes()
 
 
-def expected_plan():
-    _, kernel, _, ramdisk, _, tree = struct.unpack_from("<6I", REPORT)
+def expected_plan(report=REPORT, tree_extra=16 * 1024):
+    _, kernel, _, ramdisk, _, tree = struct.unpack_from("<6I", report)
     end = 0x84000000
     ranges = []
-    for size in (kernel, ramdisk, tree + 16 * 1024):
+    for size in (kernel, ramdisk, tree + tree_extra):
         start = (end + 4095) & ~4095
         end = start + size
         ranges.extend((start, end))
     return struct.pack(">6I", *ranges)
 
 
-def volume(path, missing, archived, inspect, broken, stream):
+STAGE_PLAN = expected_plan(STAGE_REPORT, tree_extra=0)
+STAGE_RANGES = tuple(struct.iter_unpack(">II", STAGE_PLAN))
+STAGE_RECORD = STAGE_PLAN + b"".join(hashlib.sha256(part).digest() for part in STAGE_PARTS)
+
+
+def output_offset(tree, name, size):
+    strings = struct.unpack_from(">I", tree, 12)[0]
+    key = tree.index(name + b"\0", strings) - strings
+    prop = struct.pack(">III", 3, size, key) + bytes(size)
+    assert tree.count(prop) == 1
+    return tree.index(prop) + 12
+
+
+def stage_memory(cpu, initrd):
+    # Include the 16 KiB reserved for later DT edits and a guard page at
+    # each end. Even temporary writes to alignment gaps are out of bounds.
+    low = STAGE_RANGES[0][0] - 4096
+    high = ((STAGE_RANGES[-1][1] + 4095) & ~4095) + 16 * 1024 + 4096
+    if initrd == 0x82000000:
+        cpu.mem_map(initrd, 0xbc000, UC_PROT_READ)
+    elif initrd is not None:
+        high = max(high, initrd + 0xbc000)
+    guard = bytearray(b"\xa5" * (high - low))
+    cpu.mem_map(low, len(guard))
+    cpu.mem_write(low, bytes(guard))
+
+    def write(cpu, access, addr, size, value, data):
+        assert initrd == 0x82000000
+        assert any(start <= addr and addr + size <= end for start, end in STAGE_RANGES)
+
+    cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=low, end=high - 1)
+    return low, guard
+
+
+def volume(path, missing, archived, inspect, broken, stream, stage):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "root"
         item = root / path
         item.parent.mkdir(parents=True)
-        image_bytes = bytearray(STREAM if stream else MEMBER)
+        image_bytes = bytearray(STAGE_MEMBER if stage else STREAM if stream else MEMBER)
         if broken and not stream:
-            # Damage the last prefix after two successful reads.
-            image_bytes[struct.unpack_from("<I", REPORT, 16)[0]] ^= 1
+            # Damage only the selected header, before the ZIP CRC is computed.
+            if stage:
+                i = STAGE_NAMES.index(broken)
+                pos = struct.unpack_from("<I", STAGE_REPORT, i * 8)[0]
+                image_bytes[pos + (36 if i == 0 else 0)] ^= 1
+            else:
+                image_bytes[struct.unpack_from("<I", REPORT, 16)[0]] ^= 1
         if archived:
             # Exercise lookup beyond the first local record. Reading the
             # whole file would exhaust the per-file sector budget.
@@ -146,9 +191,17 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     plan = b"k0,plan\0" in tree
-    dt = 0x83400000 if plan else 0x82000000
+    stage = b"k0,stage\0" in tree
+    dt = 0x83400000 if plan or stage else 0x82000000
     if plan:
         assert b"k0,sections\0" in tree and b"k0,file-data\0" in tree
+    if stage:
+        assert b"k0,boot-source\0" in tree
+        assert args.label.encode() + b"\0/" + ARCHIVE.encode() + b"\0boot.img\0" in tree
+        for key in ("partition", "app", "sector", "file", "file-data", "sections",
+                    "plan", "member", "stream"):
+            assert f"k0,{key}\0".encode() not in tree
+    if plan or stage:
         assert b"linux,initrd-start\0" not in tree and b"linux,initrd-end\0" not in tree
         if initrd is not None:
             tree = with_initrd(tree, initrd)
@@ -162,6 +215,9 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     cpu.mem_write(base, payload)
     cpu.mem_write(dt, tree)
     cpu.reg_write(UC_ARM_REG_R2, dt)
+    if stage:
+        cpu.reg_write(UC_ARM_REG_R1, 0x1234)
+        low, guard = stage_memory(cpu, initrd)
 
     def put(addr, value):
         cpu.mem_write(addr, struct.pack("<I", value))
@@ -183,29 +239,36 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     app = b"k0,app\0" in tree
     sector = bytearray(bytes(range(256)) * 2)
     struct.pack_into("<H", sector, 56, 0xef53)
-    blocks = gpt(count, corrupt, mismatch, args.label) if app else {1: sector}
+    blocks = gpt(count, corrupt, mismatch, args.label) if app or stage else {1: sector}
     expected = list(blocks)
     if app and b"k0,sector\0" in tree:
         expected.insert(0, 1)
     file = b"k0,file-data\0" in tree
-    archived = b"k0,member\0" in tree
+    archived = stage or b"k0,member\0" in tree
     inspect = b"k0,sections\0" in tree
     stream = b"k0,stream\0" in tree
     late = fault in ("middle", "last", "timeout")
+    stage_fault = fault in STAGE_NAMES
     assert not stream or (file and archived and not inspect)
     assert not late or stream
-    check_file = file and (not fault or late) and not (corrupt or mismatch)
+    assert not stage_fault or stage
+    check_file = (file or stage) and (not fault or late or stage_fault) and not (corrupt or mismatch)
     if check_file:
         path = ARCHIVE if archived else (IMAGE if inspect else FILE)
-        assert app and b"/" + path.encode() + b"\0" in tree
+        assert (app or stage) and b"/" + path.encode() + b"\0" in tree
         if archived:
             assert b"boot.img\0" in tree
-        image = volume(path, missing, archived, inspect, broken, stream)
+        image = volume(path, missing, archived, inspect, broken, stream, stage)
         blocks.update({2048 + i: image[i * 512:(i + 1) * 512] for i in range(4096)})
         sector = blocks[2050]
         if stream and not missing:
             middle = 2048 + image.index(MIDDLE) // 512
             last = 2048 + image.index(LAST) // 512
+        if stage_fault:
+            i = STAGE_NAMES.index(fault)
+            part = STAGE_PARTS[i]
+            stage_target = 2048 + (image.index(part) + len(part) - 1) // 512
+            destination = STAGE_RANGES[i][0]
     if app and not corrupt and not mismatch:
         blocks[2050] = sector
         expected.append(2050)
@@ -244,6 +307,12 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
                 fifo = fifo[4:]
                 if not fifo:
                     irq |= 2
+                    if stage_fault and commands[-1] == 17 and reads[-1] == stage_target:
+                        # The ZIP directory can share this sector. Require a
+                        # partly written destination before failing the read.
+                        if injected is None and cpu.mem_read(destination, 64) == part[:64]:
+                            injected = len(reads)
+                            irq |= 0x00208000
                     if late and commands[-1] == 17 and injected is None:
                         # The directory may share the last payload sector.
                         # Wait for the stream to reach its midpoint first.
@@ -303,7 +372,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     cpu.hook_add(UC_HOOK_MEM_WRITE, stack, begin=base, end=base + len(payload) - 1)
     for start, end in ((mmc, mmc + 511), (timer, timer + 3)):
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, io, begin=start, end=end)
-    cpu.emu_start(base, entry, count=32_000_000 if stream else 6_000_000)
+    cpu.emu_start(base, entry, count=32_000_000 if stream or stage else 6_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == entry
     if fault == "read":
         assert reads == expected[:1]
@@ -311,7 +380,15 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         assert reads[:len(expected)] == expected
         extra = reads[len(expected):]
         assert extra and all(2048 <= lba <= 6143 for lba in extra)
-        if stream and not missing:
+        if stage:
+            assert extra[0] == 2050 and extra.count(2050) == 1
+            if not missing:
+                # The last byte of the Android header is beyond the local
+                # ZIP header, even when both headers start in one sector.
+                assert 2048 + (image.index(b"ANDROID!") + 47) // 512 in extra
+            if stage_fault:
+                assert injected == len(reads)
+        elif stream and not missing:
             if late:
                 assert injected == len(reads)
             if fault != "middle":
@@ -332,25 +409,45 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     assert reg(0x2c) & 0xffff == 0x103
     assert reg(0x34) == reg(0x38) == 0
     result = cpu.mem_read(dt, len(tree))
-    if stream:
+    if stream or stage:
         start = tree.index(b"-------- " * 40)
         trace = result[start:start + 360].split()
         assert int(trace[32], 16) == len(reads)
+    if stage:
+        assert cpu.reg_read(UC_ARM_REG_R0) == 0
+        assert cpu.reg_read(UC_ARM_REG_R1) == 0x1234
+        assert cpu.reg_read(UC_ARM_REG_R2) == dt
+        assert cpu.mem_read(entry, len(kernel)) == kernel
+        assert int(trace[21], 16) == int(not fault)
+        assert int(trace[30], 16) == speed
+        assert int(trace[31], 16) == int(switch and fault != "clock")
+        assert trace[35:40] == [b"--------"] * 5
+        valid = check_file and not (fault or missing or broken) and initrd == 0x82000000
+        start = output_offset(tree, b"k0,stage", 120)
+        expected = STAGE_RECORD if valid else bytes(120)
+        actual = result[start:start + 120]
+        assert actual == expected, (fault, broken, initrd, actual.hex(), expected.hex())
+        if valid or stage_fault or broken:
+            for (start, end), part in zip(STAGE_RANGES, STAGE_PARTS):
+                guard[start - low:end - low] = part if valid else bytes(len(part))
+        assert cpu.mem_read(low, len(guard)) == guard, (fault, broken, initrd)
     if fault in ("clock", "area"):
         assert sector not in result and b"00000000 00000008 00000002" in result
     elif fault == "read":
         assert sector not in result and b"00000000 00000011 00608021" in result
     elif fault == "ext":
         assert sector not in result and b"00000000 00000008 00608021" in result
+    elif stage_fault:
+        assert trace[22:24] == [b"00000011", b"00208002"]
     elif late:
         assert sector in result and trace[21:23] == [b"00000000", b"00000011"]
         assert trace[23] == (b"00000002" if fault == "timeout" else b"00208002")
-    elif corrupt or mismatch:
+    elif (corrupt or mismatch) and not stage:
         assert sector not in result
         code = 9 if mismatch else 4
         assert f"00000000 -------- -------- {code:08x} --------".encode() in result
     else:
-        assert sector in result
+        assert stage or sector in result
         assert b"00000001 00000011 00000002 00000900 0747c000" in result
         if app:
             assert b"00000001 00000800 00001000 00000000 0000ef53" in result
@@ -372,11 +469,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         expected_file = struct.pack("<I", code) + data.ljust(4096, b"\0")
         assert result[start:start + 4100] == expected_file, (result[start:start+32].hex(), expected_file[:32].hex())
     if plan:
-        strings = struct.unpack_from(">I", tree, 12)[0]
-        key = tree.index(b"k0,plan\0", strings) - strings
-        prop = struct.pack(">III", 3, 24, key) + bytes(24)
-        assert tree.count(prop) == 1
-        start = tree.index(prop) + 12
+        start = output_offset(tree, b"k0,plan", 24)
         valid = check_file and not (missing or broken) and initrd == 0x82000000
         expected = expected_plan() if valid else bytes(24)
         actual = result[start:start + 24]
@@ -412,6 +505,13 @@ if __name__ == "__main__":
         depth = max(depth, check(args, base=0x81000000))
         depth = max(depth, check(args, initrd=0x84000000), check(args, initrd=None))
         print("Placement at two load addresses, overlapping and missing initrd verified")
+    if b"k0,stage\0" in tree:
+        depth = max(depth, check(args, base=0x81000000), check(args, missing=True))
+        depth = max(depth, check(args, initrd=0x84000000), check(args, initrd=None))
+        depth = max(depth, check(args, corrupt=True), check(args, count=29, mismatch=True))
+        for name in STAGE_NAMES:
+            depth = max(depth, check(args, fault=name), check(args, broken=name))
+        print("Staged ranges, SHA-256, guards, initrd conflicts and failure cleanup verified")
     if b"k0,stream\0" in tree:
         depth = max(depth, check(args, broken=True))
         for fault in ("middle", "last", "timeout"):
