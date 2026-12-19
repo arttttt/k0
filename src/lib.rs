@@ -1,11 +1,14 @@
-//! Hardware-independent boot checks. No allocator or runtime initialization.
+//! Safe components for the firmware and host tests.
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod boot;
 pub mod linux;
-#[path = "drivers/mmc/emmc.rs"]
-pub mod mmc;
+#[cfg(any(feature = "storage", feature = "display"))]
+pub mod drivers;
+#[cfg(any(feature = "storage", feature = "display"))]
+pub mod probe;
+#[cfg(feature = "storage")]
 pub mod storage;
 
 #[cfg(test)]

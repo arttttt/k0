@@ -1,7 +1,12 @@
 //! SDMMC4 PIO transport for the firmware's powered, idle controller.
-use crate::soc::tegra124::{Sdmmc4, Timer};
-use k0::mmc::{Command, Error, Host, UserArea};
-use k0::storage::{Block, ReadBlocks};
+use super::{Command, Error, Host};
+use crate::drivers::{Registers, Timer};
+use crate::storage::Block;
+
+pub trait Port: Registers {
+    fn write8(&self, offset: usize, value: u8);
+    fn write16(&self, offset: usize, value: u16);
+}
 
 const BLOCK: usize = 0x04;
 const ARG: usize = 0x08;
@@ -22,12 +27,11 @@ pub struct Status {
     pub command: u32,
     pub irq: u32,
     pub response: u32,
-    pub sectors: u32,
 }
 
-pub(crate) struct Session<'a> {
-    io: &'a Sdmmc4,
-    timer: &'a Timer,
+pub struct Session<'a, R: Port, T: Timer> {
+    io: &'a R,
+    timer: &'a T,
     status: &'a mut Status,
     control: u32,
     clock: u16,
@@ -35,7 +39,7 @@ pub(crate) struct Session<'a> {
     complete: bool,
 }
 
-impl Session<'_> {
+impl<R: Port, T: Timer> Session<'_, R, T> {
     fn wait(&self, reg: usize, mask: u32, expected: u32) -> Result<(), Error> {
         if self.timer.wait(|| self.io.read(reg) & mask == expected) {
             Ok(())
@@ -58,7 +62,7 @@ impl Session<'_> {
     }
 }
 
-impl Host for Session<'_> {
+impl<R: Port, T: Timer> Host for Session<'_, R, T> {
     fn delay(&self, us: u32) -> Result<(), Error> {
         self.timer.delay(us).then_some(()).ok_or(Error::Timeout)
     }
@@ -104,7 +108,7 @@ impl Host for Session<'_> {
     }
 }
 
-impl Drop for Session<'_> {
+impl<R: Port, T: Timer> Drop for Session<'_, R, T> {
     fn drop(&mut self) {
         if !self.complete {
             self.io.write8(CLOCK + 3, 6);
@@ -119,12 +123,35 @@ impl Drop for Session<'_> {
     }
 }
 
-pub fn with_card(
-    io: &Sdmmc4,
-    timer: &Timer,
-    status: &mut Status,
-    read: impl FnOnce(&mut UserArea<'_, Session<'_>>) -> Result<(), Error>,
-) -> Result<(), Error> {
+pub struct Controller<'a, R, T> {
+    io: R,
+    timer: &'a T,
+}
+
+impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
+    pub fn new(io: R, timer: &'a T) -> Self {
+        Self { io, timer }
+    }
+
+    pub fn snapshot(&self) -> [u32; 5] {
+        [PRESENT, CONTROL, CLOCK, IRQ, 0x100].map(|reg| self.io.read(reg))
+    }
+
+    pub fn timing(&self) -> u32 {
+        self.io.read(0x3c)
+    }
+
+    pub fn final_state(&self) -> [u32; 2] {
+        [self.io.read(PRESENT), self.io.read(CLOCK)]
+    }
+
+    pub fn with_host(
+        &mut self,
+        status: &mut Status,
+        run: impl FnOnce(&mut Session<'_, R, T>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let io = &self.io;
+        let timer = self.timer;
     let control = io.read(CONTROL);
     let clock = io.read(CLOCK);
     if io.read(PRESENT) & 3 != 0
@@ -156,10 +183,8 @@ pub fn with_card(
     session.wait(CLOCK, 2, 2)?;
     io.write16(CLOCK, 0x4005);
     session.delay(1000)?;
-    let mut card = UserArea::identify(&mut session)?;
-    let sectors = card.sectors();
-    let result = read(&mut card);
-    session.status.sectors = sectors;
-    session.complete = result.is_ok();
-    result
+        let result = run(&mut session);
+        session.complete = result.is_ok();
+        result
+    }
 }

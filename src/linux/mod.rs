@@ -1,6 +1,6 @@
 mod fdt;
 
-pub use fdt::{Probe, mark_handoff, tree_size};
+pub use fdt::{PartitionProbe, Probe, mark_handoff, tree_size};
 
 pub fn valid_zimage(image: &[u8]) -> bool {
     let Some(header) = image.get(36..48) else {

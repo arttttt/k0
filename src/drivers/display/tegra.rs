@@ -1,5 +1,5 @@
 //! Exercise the active DSI head without using the firmware framebuffer address.
-use crate::soc::tegra124::{DisplayA, Timer};
+use crate::drivers::{Registers, Timer};
 
 // Display register indices are in words.
 const ACCESS: usize = 4 * 0x040;
@@ -18,27 +18,45 @@ pub struct Report {
     pub stage: u32,
 }
 
-fn active(dc: &DisplayA, offset: usize) -> u32 {
+fn active(dc: &impl Registers, offset: usize) -> u32 {
     dc.write(ACCESS, 1);
     let value = dc.read(offset);
     dc.write(ACCESS, 0);
     value
 }
 
-fn commit(dc: &DisplayA, timer: &Timer, mask: u32) -> bool {
+fn commit(dc: &impl Registers, timer: &impl Timer, mask: u32) -> bool {
     dc.write(ACTIVATE, mask << 8);
     dc.read(ACTIVATE);
     dc.write(ACTIVATE, mask);
     timer.wait(|| dc.read(ACTIVATE) & mask == 0)
 }
 
-pub fn show_colors(dc: &DisplayA, timer: &Timer) -> Report {
+pub struct Display<'a, R, T> {
+    io: R,
+    timer: &'a T,
+    mode: u32,
+}
+
+impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
+    pub fn new(io: R, timer: &'a T, width: u16, height: u16) -> Self {
+        Self { io, timer, mode: u32::from(height) << 16 | u32::from(width) }
+    }
+
+    pub fn snapshot(&self) -> [u32; 8] {
+        [4 * 0x032, 4 * 0x036, ACCESS, ACTIVATE, HEADER, 4 * 0x402, 4 * 0x409, BACKGROUND]
+            .map(|reg| self.io.read(reg))
+    }
+
+    pub fn show_colors(&mut self) -> Report {
+    let dc = &self.io;
+    let timer = self.timer;
     let mut report = Report::default();
     if dc.read(ACCESS) != 0
         || dc.read(ACTIVATE) != 0
         || active(dc, 4 * 0x032) & 0x60 != 0x20
         || active(dc, 4 * 0x402) & (1 << 29) == 0
-        || active(dc, 4 * 0x409) != 0x0800_0600
+        || active(dc, 4 * 0x409) != self.mode
     {
         return report;
     }
@@ -100,4 +118,6 @@ pub fn show_colors(dc: &DisplayA, timer: &Timer) -> Report {
     }
     dc.write(HEADER, header);
     report
+}
+
 }

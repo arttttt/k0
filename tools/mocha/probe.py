@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -56,9 +57,11 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         reply "data linux.lba1=${ref%% *}"
                         [ -r "$chosen/k0,app" ] || continue
                         field mmc.block_size "$dev/queue/logical_block_size"
+                        label=$("$bb" cat "$chosen/k0,partition") || continue
+                        reply "data linux.app.name=$label"
                         matches=0
                         for part in "$dev"/mmcblk*p*; do
-                            "$bb" grep -qx 'PARTNAME=APP' "$part/uevent" || continue
+                            "$bb" grep -Fqx "PARTNAME=$label" "$part/uevent" || continue
                             matches=$((matches + 1))
                             app=$part
                         done
@@ -110,9 +113,14 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("out/probe"))
     parser.add_argument("--trace", action="store_true", help="capture firmware hardware state")
     parser.add_argument("--read-emmc", action="store_true", help="PIO read user LBA 1")
-    parser.add_argument("--read-app", action="store_true", help="compare APP sector 2 with Linux")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--read-app", dest="partition", action="store_const", const="APP",
+                        help="shorthand for --partition APP")
+    target.add_argument("--partition", metavar="NAME", help="compare GPT sector +2 with Linux")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    if args.partition is not None and not re.fullmatch(r"[a-zA-Z0-9._-]{1,36}", args.partition):
+        parser.error("invalid GPT partition name")
     build = args.build.resolve()
     recipe = build.parent.parent
     obj = recipe / ".smoke/obj"
@@ -147,13 +155,14 @@ def main():
         initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
         (work / "init.gz").write_bytes(initrd)
         extra = b''
-        if args.trace or args.read_emmc or args.display or args.read_app:
+        if args.trace or args.read_emmc or args.display or args.partition:
             extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
         if args.display:
             extra += b'k0,display = <1>;'
         if args.read_emmc:
             extra += b'k0,sector = [' + b'00 ' * 512 + b'];'
-        if args.read_app:
+        if args.partition:
+            extra += b'k0,partition = "' + args.partition.encode("ascii") + b'";'
             extra += b'k0,app = [' + b'00 ' * 512 + b'];'
         overlay = b'''/dts-v1/; /plugin/;
         / { fragment@0 { target-path = "/chosen";

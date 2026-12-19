@@ -1,4 +1,5 @@
 BOARD ?= $(notdir $(patsubst %/board.mk,%,$(wildcard src/board/*/board.mk)))
+MODULES ?= storage display
 OBJCOPY ?= llvm-objcopy
 CARGO ?= cargo
 export ZIMAGE
@@ -25,7 +26,7 @@ RELEASE := $(CARGO_TARGET_DIR)/$(TARGET)/release
 
 all:
 	@mkdir -p $(OUT)
-	$(CARGO) rustc --locked --release --target $(TARGET) --features $(BOARD) --bin k0 -- \
+	$(CARGO) rustc --locked --release --target $(TARGET) --no-default-features --features "$(BOARD) $(MODULES)" --bin k0 -- \
 		-C link-arg=-Map=$(RELEASE)/k0.map
 	cp $(RELEASE)/k0 $(OUT)/k0.elf
 	cp $(RELEASE)/k0.map $(OUT)/k0.map

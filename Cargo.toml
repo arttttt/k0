@@ -9,10 +9,14 @@ path = "src/main.rs"
 name = "k0"
 test = false
 bench = false
-required-features = ["mocha"]
+required-features = ["firmware"]
 
 [features]
-mocha = []
+default = ["storage", "display"]
+firmware = []
+mocha = ["firmware"]
+storage = []
+display = []
 
 [profile.release]
 opt-level = "z"

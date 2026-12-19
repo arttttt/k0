@@ -12,11 +12,11 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R2
 from arm_handoff import check_alignment, sections
 
 
-def gpt(count, corrupt, mismatch):
+def gpt(count, corrupt, mismatch, label):
     entries = bytearray(count * 128)
     # Put APP last so a reader that only inspects the first block fails.
     struct.pack_into("<16s16sQQQ72s", entries, len(entries) - 128, b"type",
-                     b"id", 2048, 6143, 0, "APP".encode("utf-16le"))
+                     b"id", 2048, 6143, 0, label.encode("utf-16le"))
     header = bytearray(512)
     struct.pack_into("<8sIIIIQQQQ16sQIII", header, 0, b"EFI PART", 0x10000,
                      92, 0, 0, 1, 0x0747bfff, 34, 0x0747bfde, b"disk", 2, count,
@@ -73,7 +73,8 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False):
     app = b"k0,app\0" in tree
     sector = bytearray(bytes(range(256)) * 2)
     struct.pack_into("<H", sector, 56, 0xef53)
-    blocks = gpt(count, corrupt, mismatch) if app else {1: sector}
+    label = sys.argv[2] if len(sys.argv) > 2 else "APP"
+    blocks = gpt(count, corrupt, mismatch, label) if app else {1: sector}
     expected = list(blocks)
     if app and b"k0,sector\0" in tree:
         expected.insert(0, 1)
@@ -175,5 +176,5 @@ if __name__ == "__main__":
         depth = max(depth, check(directory, False, corrupt=True))
         depth = max(depth, check(directory, False, count=29))
         depth = max(depth, check(directory, False, count=29, mismatch=True))
-        print("APP sector 2, partial tables, CRC and copy disagreement verified")
+        print("Partition sector 2, partial tables, CRC and copy disagreement verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")

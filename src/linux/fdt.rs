@@ -2,10 +2,15 @@
 use crate::boot::Error;
 use core::ops::Range;
 
+pub struct PartitionProbe<'a> {
+    pub name: &'a str,
+    pub block: &'a mut [u8; 512],
+}
+
 pub struct Probe<'a> {
     pub trace: Option<&'a mut [u8; 360]>,
     pub sector: Option<&'a mut [u8; 512]>,
-    pub app: Option<&'a mut [u8; 512]>,
+    pub partition: Option<PartitionProbe<'a>>,
     pub display: bool,
 }
 
@@ -36,6 +41,7 @@ struct Fields {
     trace: Option<Range<usize>>,
     sector: Option<Range<usize>>,
     app: Option<Range<usize>>,
+    label: Option<Range<usize>>,
     display: bool,
 }
 
@@ -67,6 +73,14 @@ impl Fields {
                     return None;
                 }
                 self.sector = Some(offset..offset + 512);
+            }
+            b"k0,partition" => {
+                let name = data.strip_suffix(&[0])?;
+                if self.label.is_some() || !(1..=36).contains(&name.len())
+                    || !name.iter().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c)) {
+                    return None;
+                }
+                self.label = Some(offset..offset + name.len());
             }
             b"k0,app" => {
                 if self.app.is_some() || data.len() != 512 {
@@ -137,19 +151,29 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
     let blob = &mut blob[..size];
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
-    let [flag, trace, sector, app] = blob
+    let [flag, trace, sector, app, label] = blob
         .get_disjoint_mut([
             marker..marker + 1,
             fields.trace.unwrap_or(0..0),
             fields.sector.unwrap_or(0..0),
             fields.app.unwrap_or(0..0),
+            fields.label.unwrap_or(0..0),
         ])
         .map_err(|_| Error::Tree)?;
+    // Older trees may carry only the output buffer. Leave it untouched.
+    let partition = if label.is_empty() {
+        None
+    } else {
+        Some(PartitionProbe {
+            name: core::str::from_utf8(label).map_err(|_| Error::Tree)?,
+            block: app.try_into().map_err(|_| Error::Tree)?,
+        })
+    };
     flag[0] = b'1';
     Ok(Probe {
         trace: trace.try_into().ok(),
         sector: sector.try_into().ok(),
-        app: app.try_into().ok(),
+        partition,
         display: fields.display,
     })
 }
@@ -157,6 +181,17 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_partition_selection() {
+        for bad in [b"\0".as_slice(), b"no-terminator", b"a/b\0", b"a\0b\0", &[b'x'; 38]] {
+            assert!(Fields::default().property(b"k0,partition", 0, bad).is_none());
+        }
+        let mut f = Fields::default();
+        assert!(f.property(b"k0,partition", 4, b"boot-A.1\0").is_some());
+        assert_eq!(f.label, Some(4..12));
+        assert!(f.property(b"k0,partition", 14, b"other\0").is_none());
+    }
 
     fn tree() -> [u8; 121] {
         let mut b = [0; 121];
