@@ -2,7 +2,9 @@ use crate::{board, entry::Firmware};
 use k0::boot::Image;
 
 #[expect(unsafe_code, reason = "entry assembly sets the stack before Rust")]
-core::arch::global_asm!(include_str!("entry.S"), options(raw));
+mod assembly {
+    core::arch::global_asm!(include_str!("entry.S"), options(raw));
+}
 
 // _start passes the loaded image bounds on its private stack.
 #[expect(

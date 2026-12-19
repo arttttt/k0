@@ -21,6 +21,7 @@ Use GNU Make, stable Rust with Cargo (tested with Rust 1.100.1) and
 ```sh
 rustup target add armv7a-none-eabi
 make host-test
+make lint ZIMAGE=/path/to/zImage
 make ZIMAGE=/path/to/zImage
 ```
 

@@ -68,10 +68,19 @@ belongs to the port.
 | `src/storage/` | Sector reads, GPT validation and partition-relative access |
 | `src/probe/` | Translate optional measurements into the trace format |
 
-The library forbids unsafe code. It can run with host test doubles.
-The binary owns assembly, firmware pointer conversion and volatile
-MMIO. Keep unsafe preconditions next to each boundary. An address inside
-a peripheral range is only usable while its clock and power are live.
+The library, board code and build script use `forbid(unsafe_code)`.
+Cargo denies unsafe code everywhere else by default. The binary uses
+local `#[expect(unsafe_code, reason = "...")]` at the ARM ABI, physical
+memory and MMIO boundaries. An unused exception fails the build.
+`make lint` checks formatting and runs Clippy on the host library,
+tests and target binary. Every unsafe block needs a safety comment.
+
+The firmware constructor requires exclusive access at entry. After
+validation it passes a single-use `PeripheralAccess` value to the board.
+Acquiring the clocks and timer consumes that value. The SoC still has
+to check the individual power domains, resets and clock gates before
+creating register handles. Callbacks limit how long drivers can borrow
+them.
 
 Use small contracts at actual substitution points. Pass dependencies
 through constructors or function arguments. Prefer generics and scoped
