@@ -17,6 +17,9 @@ def sections(path):
 
 def exercise(payload, prefix, tree, expected, base, dtb):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    # Clocks and power domains off. Accesses to SDMMC or DC would fault.
+    for addr in (0x60005000, 0x60006000, 0x7000e000):
+        cpu.mem_map(addr, 4096)
     for addr, data in ((base, payload), (dtb, tree)):
         cpu.mem_map(addr, (len(data) + 4095) & ~4095)
         cpu.mem_write(addr, data)
@@ -44,6 +47,9 @@ def main(directory):
     marker = b"0-" + directory.name.encode() + b"\0"
     assert tree.count(marker) == 1
     updated = tree.replace(marker, b"1" + marker[1:])
+    empty = b"-------- " * 40
+    snapshot = b"00000000 " * 7 + b"-------- " * 13 + b"00000000 " + b"-------- " * 19
+    updated = updated.replace(empty, snapshot)
     for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
         exercise(payload, prefix, tree, updated, base, dtb)
         exercise(payload, prefix, updated, updated, base, dtb)

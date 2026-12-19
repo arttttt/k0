@@ -32,7 +32,7 @@ static bool valid_probe(const uint8_t *p, uint32_t len)
     return true;
 }
 
-bool fdt_mark_handoff(void *blob, uint32_t available)
+bool fdt_mark_handoff(void *blob, uint32_t available, struct probe_fields *out)
 {
     uint8_t *b = blob;
     if (available < 40 || be32(b) != 0xd00dfeed || be32(b + 20) != 17)
@@ -49,6 +49,7 @@ bool fdt_mark_handoff(void *blob, uint32_t available)
     unsigned depth = 0;
     bool root = false, chosen = false;
     uint8_t *marker = 0;
+    struct probe_fields fields = { 0 };
     while (pos + 4 <= end) {
         uint32_t token = be32(b + pos);
         pos += 4;
@@ -79,11 +80,19 @@ bool fdt_mark_handoff(void *blob, uint32_t available)
             pos += 8;
             if (len > end - pos || key >= strsize)
                 return false;
-            if (depth == 2 && chosen &&
-                named(b + strings + key, strsize - key, "k0,probe")) {
+            uint8_t *name = b + strings + key;
+            if (depth == 2 && chosen && named(name, strsize - key, "k0,probe")) {
                 if (marker || !valid_probe(b + pos, len))
                     return false;
                 marker = b + pos;
+            } else if (depth == 2 && chosen && named(name, strsize - key, "k0,trace")) {
+                if (fields.trace || len != TRACE_BYTES || b[pos + len - 1])
+                    return false;
+                fields.trace = (char *)(b + pos);
+            } else if (depth == 2 && chosen && named(name, strsize - key, "k0,sector")) {
+                if (fields.sector || len != 512)
+                    return false;
+                fields.sector = b + pos;
             }
             pos += (len + 3) & ~3u;
             break;
@@ -94,6 +103,8 @@ bool fdt_mark_handoff(void *blob, uint32_t available)
             if (!root || depth || !marker)
                 return false;
             *marker = '1';
+            if (out)
+                *out = fields;
             return true;
         default:
             return false;

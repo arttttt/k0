@@ -1,5 +1,6 @@
 #include "boot/boot.h"
 #include "linux/image.h"
+#include "probe.h"
 
 /* This port only accepts a RAM payload in the first 128 MiB of DRAM. */
 enum boot_status board_main(uint32_t kernel, uint32_t machine_id, uint32_t dtb,
@@ -20,8 +21,11 @@ enum boot_status board_main(uint32_t kernel, uint32_t machine_id, uint32_t dtb,
     if (dtb < 0x80000000u || dtb >= 0xfd000000u)
         return BOOT_INVALID_DTB_ADDRESS;
     uint32_t limit = dtb < image->start ? image->start : 0xfd000000u;
-    if (!fdt_mark_handoff((void *)(uintptr_t)dtb, limit - dtb))
+    struct probe_fields fields;
+    if (!fdt_mark_handoff((void *)(uintptr_t)dtb, limit - dtb, &fields))
         return BOOT_INVALID_DTB;
 
+    if (fields.trace)
+        board_probe(&fields);
     return BOOT_INPUT_OK;
 }

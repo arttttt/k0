@@ -42,7 +42,25 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
             data = data.replace(anchor, anchor + b"""
                 field boot_id /proc/sys/kernel/random/boot_id
                 probe=$("$bb" cat /proc/device-tree/chosen/k0,probe 2>/dev/null)
-                reply "data k0=$probe" """)
+                reply "data k0=$probe"
+                chosen=/proc/device-tree/chosen
+                if [ -r "$chosen/k0,trace" ]; then
+                    trace=$("$bb" cat "$chosen/k0,trace")
+                    reply "data k0.trace=$trace"
+                    for dev in /sys/block/mmcblk[0-9]; do
+                        read -r type < "$dev/device/type" || continue
+                        [ "$type" = MMC ] || continue
+                        field mmc.sectors "$dev/size"
+                        disk=/dev/${dev##*/}
+                        ref=$("$bb" dd if="$disk" bs=512 skip=1 count=1 2>/dev/null | "$bb" sha256sum)
+                        reply "data linux.lba1=${ref%% *}"
+                    done
+                fi
+                if [ -r "$chosen/k0,sector" ]; then
+                    result=$("$bb" sha256sum "$chosen/k0,sector")
+                    reply "data k0.lba1=${result%% *}"
+                fi
+                """)
         (work / short).write_bytes(data)
     manifest = b"""dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
@@ -65,6 +83,7 @@ def main():
     parser.add_argument("build", type=Path, help="SmokeMainline output directory")
     parser.add_argument("mkbootimg", type=Path, help="legacy Python tool with --dt")
     parser.add_argument("--out", type=Path, default=Path("out/probe"))
+    parser.add_argument("--trace", action="store_true", help="capture firmware hardware state")
     args = parser.parse_args()
     build = args.build.resolve()
     recipe = build.parent.parent
@@ -99,10 +118,11 @@ def main():
         work = Path(tmp).resolve()
         initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
         (work / "init.gz").write_bytes(initrd)
+        extra = b'k0,trace = "' + b'-------- ' * 40 + b'";' if args.trace else b''
         overlay = b'''/dts-v1/; /plugin/;
         / { fragment@0 { target-path = "/chosen";
-            __overlay__ { k0,probe = "0-%s"; }; }; };
-        ''' % nonce.encode()
+            __overlay__ { k0,probe = "0-%s"; %s }; }; };
+        ''' % (nonce.encode(), extra)
         dtc = obj / "scripts/dtc"
         run(dtc / "dtc", "-I", "dts", "-O", "dtb", "-o", work / "probe.dtbo",
             "-", input=overlay)

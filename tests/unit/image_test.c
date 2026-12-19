@@ -29,20 +29,20 @@ static void test_marker(void)
     memcpy(tree + 112, "k0,probe", 9);
     uint8_t copy[sizeof(tree)];
     for (unsigned i = 0; i < sizeof(tree); i++)
-        assert(!fdt_mark_handoff(tree, i));
+        assert(!fdt_mark_handoff(tree, i, NULL));
 
     const unsigned offsets[] = { 0, 11, 15, 23, 39, 68, 83, 87, 88, 97, 98, 111, 112 };
     for (unsigned i = 0; i < sizeof(offsets) / sizeof(*offsets); i++) {
         memcpy(copy, tree, sizeof(tree));
         copy[offsets[i]] = 0xff;
-        assert(!fdt_mark_handoff(copy, sizeof(copy)));
+        assert(!fdt_mark_handoff(copy, sizeof(copy), NULL));
         assert(copy[88] != '1');
     }
     memcpy(copy, tree, sizeof(tree));
-    assert(fdt_mark_handoff(tree, sizeof(tree)));
+    assert(fdt_mark_handoff(tree, sizeof(tree), NULL));
     copy[88] = '1';
     assert(!memcmp(tree, copy, sizeof(tree)));
-    assert(!fdt_mark_handoff(tree, sizeof(tree)));
+    assert(!fdt_mark_handoff(tree, sizeof(tree), NULL));
 }
 
 int main(void)
