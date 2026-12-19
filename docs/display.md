@@ -122,9 +122,11 @@ command drivers entirely.
 
 These values come from the linked Linux tree and board patches. They are
 inputs to a register model and still require validation at k0 entry.
-Check the panel specification and board revision before powering the rails.
-The rail delays below track the Linux patch. The original Sharp timing
-tables were unavailable for independent review.
+The [Sharp LCY-W13Z51 power-on table](https://www.beyondinfinite.com/lcd/Library/Sharp/LQ079L1SX01.pdf#page=21)
+sets minimum delays of 10, 10 and 20 ms between I/O, positive bias,
+negative bias and reset release. The reset pulse needs 10, 10 and 30 ms.
+Step 3 follows the slightly longer Linux delays. Confirm the panel
+revision and actual fixed supplies before testing.
 
 1. **Establish ownership.** Capture the state at the actual entry point.
    Compare it with the fastboot RAM entry. Account for DIS/SOR, HOST1X,
@@ -159,14 +161,30 @@ tables were unavailable for independent review.
    `0x1f` and board configuration bytes. Check [register readback](https://github.com/arttttt/SmokeMainline/blob/ff15ba62ea4fe5db61847ea009eeaf02bd1cb820/patches/lp855x-backlight/0001-backlight-lp855x-register-readback.patch)
    and confirm a visible pattern on both halves.
 
+### Differences to resolve before testing
+
+Steps 4 and 5 describe the [Tegra Linux implementation](https://github.com/arttttt/SmokeMainline/blob/d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5/drivers/gpu/drm/tegra/dsi.c#L923-L976).
+Sharp lists video transfer before sleep out and a wait of six frames.
+Linux prepares the panel before enabling video and waits 120 ms after
+sleep out. Six frames at 60 Hz take 100 ms. A timer alone cannot prove
+those frames were transmitted. Trace the host mode transitions and
+whether DCS can be sent while streaming before choosing the k0 order.
+Also compare CABC command `0x55` (Sharp uses `0x02`, Linux uses `0x01`)
+and fixed rail descriptions (Sharp lists nominal ±5.6 V, Mocha names
+5.5 V supplies). Do not retune a rail from a nominal value in the table.
+
 ### Failure and handoff
 
 For the first independent startup, shut the display down before Linux.
-Turn off the light, stop the stream and confirm DC has stopped fetching,
-send display-off and sleep commands while the links are usable, assert
-reset and unwind only acquired resources in reverse order. Preserve
-shared regulators. On partial failure unwind the completed steps only.
-Never release frame RAM on a timeout with unknown fetch state.
+The [Sharp power-off table](https://www.beyondinfinite.com/lcd/Library/Sharp/LQ079L1SX01.pdf#page=22)
+turns off backlight and display, waits at least 100 ms before sleep in,
+then waits at least 150 ms before stopping video. It distinguishes LP
+and HS command requirements. Verify the chosen transport can perform
+that sequence on both links. Confirm DC has stopped fetching before
+releasing RAM. Assert reset, then disable VSN, VSP and I/O in order with
+10 ms before each step. Preserve shared regulators. On partial failure
+unwind only completed steps. Never release frame RAM on a timeout with
+unknown fetch state.
 
 Keeping the logo on screen into Linux would need a separate contract.
 [lk2nd's simplefb path](https://github.com/msm8916-mainline/lk2nd/blob/main/lk2nd/display/simplefb.c) reserves the
