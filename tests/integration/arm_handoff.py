@@ -1,0 +1,58 @@
+"""Execute the built ARM image up to the first Linux instruction with Unicorn."""
+
+from pathlib import Path
+import struct
+import sys
+
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+
+
+def sections(path):
+    img = path.read_bytes()
+    size, _, rd, _, _, _, _, page, dt = struct.unpack_from("<9I", img, 8)
+    offset = page + sum((n + page - 1) // page * page for n in (size, rd))
+    return img[page:page + size], img[offset:offset + dt]
+
+
+def exercise(payload, prefix, tree, expected, base, dtb):
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    for addr, data in ((base, payload), (dtb, tree)):
+        cpu.mem_map(addr, (len(data) + 4095) & ~4095)
+        cpu.mem_write(addr, data)
+    cpu.reg_write(UC_ARM_REG_R1, 0x1234)
+    cpu.reg_write(UC_ARM_REG_R2, dtb)
+    entry = base + prefix
+    cpu.emu_start(base, entry, count=2000000)
+    assert cpu.mem_read(dtb, len(tree)) == expected
+    assert cpu.mem_read(entry, len(payload) - prefix) == payload[prefix:]
+    if tree == expected:
+        assert cpu.reg_read(UC_ARM_REG_PC) != entry
+        assert cpu.reg_read(UC_ARM_REG_R0) != 0
+    else:
+        assert cpu.reg_read(UC_ARM_REG_PC) == entry
+        assert cpu.reg_read(UC_ARM_REG_R0) == 0
+        assert cpu.reg_read(UC_ARM_REG_R1) == 0x1234
+        assert cpu.reg_read(UC_ARM_REG_R2) == dtb
+
+
+def main(directory):
+    kernel, tree = sections(directory / "control.img")
+    payload, candidate_tree = sections(directory / "k0.img")
+    assert payload.endswith(kernel) and tree == candidate_tree
+    prefix = len(payload) - len(kernel)
+    marker = b"0-" + directory.name.encode() + b"\0"
+    assert tree.count(marker) == 1
+    updated = tree.replace(marker, b"1" + marker[1:])
+    for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
+        exercise(payload, prefix, tree, updated, base, dtb)
+        exercise(payload, prefix, updated, updated, base, dtb)
+        missing = tree.replace(b"k0,probe", b"no,probe")
+        exercise(payload, prefix, missing, missing, base, dtb)
+        bad = payload[:prefix + 36] + bytes(4) + payload[prefix + 40:]
+        exercise(bad, prefix, tree, tree, base, dtb)
+    print(f"ARM handoff verified at two load addresses, prefix {prefix} bytes")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))
