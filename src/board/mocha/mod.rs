@@ -18,7 +18,17 @@ const MEMORY: MemoryMap = MemoryMap {
     firmware_start: 0xfd00_0000,
 };
 
-pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
+pub(crate) enum Destination {
+    Embedded,
+    #[cfg(feature = "verify")]
+    Release(release::Target),
+}
+
+pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
+    #[cfg(feature = "verify")]
+    let mut target = Destination::Embedded;
+    #[cfg(not(feature = "verify"))]
+    let target = Destination::Embedded;
     entry.prepare(MEMORY, |inputs, _access, _ram| {
         // All diagnostic paths return to the embedded kernel.
         let _fields = inputs.probe;
@@ -56,7 +66,9 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
                             ram: _ram,
                             initrd,
                         };
-                        job.check(controller, ready, &timer, &mut trace);
+                        if let Some(checked) = job.check(controller, ready, &timer, &mut trace) {
+                            target = Destination::Release(checked);
+                        }
                         trace.stack_used(crate::hardware::stack_used());
                     }
                     return;
@@ -104,5 +116,6 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
                 trace.stack_used(crate::hardware::stack_used());
             }
         }
-    })
+    })?;
+    Ok(target)
 }

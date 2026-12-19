@@ -3,7 +3,7 @@
 #[cfg(feature = "mocha")]
 mod mocha;
 #[cfg(feature = "mocha")]
-pub(crate) use mocha::start;
+pub(crate) use mocha::{Destination, start};
 
 #[cfg(all(feature = "mocha", feature = "stage"))]
 pub(crate) use mocha::memory::STAGING;

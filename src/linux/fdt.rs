@@ -20,6 +20,7 @@ pub struct PartitionProbe<'a> {
 }
 
 pub struct Verification<'a> {
+    pub handoff: bool,
     pub manifest: &'a str,
     pub bootargs: Option<&'a str>,
     pub args_info: [u32; 3],
@@ -68,6 +69,7 @@ fn cstr(data: &[u8]) -> Option<&[u8]> {
 #[derive(Default)]
 struct Fields {
     marker: Option<usize>,
+    handoff: bool,
     verify: Option<Range<usize>>,
     manifest: Option<Range<usize>>,
     args: Option<Range<usize>>,
@@ -147,6 +149,12 @@ impl Fields {
                 };
                 self.args_info = [status, data.len() as u32, text.len() as u32];
                 self.args = Some(offset..offset + text.len());
+            }
+            b"k0,handoff" => {
+                if !cfg!(feature = "handoff") || self.handoff || data != [0, 0, 0, 1] {
+                    return None;
+                }
+                self.handoff = true;
             }
             b"k0,verify" => {
                 if !cfg!(feature = "verify") || self.verify.is_some() || data != [0; 40] {
@@ -347,6 +355,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             && (fields.source.is_none() || fields.trace.is_none() || fields.display))
         || (fields.plan.is_some() && !fields.sections)
         || (fields.stream && (fields.member.is_none() || fields.sections))
+        || (fields.handoff && fields.verify.is_none())
         || fields.verify.is_some() != fields.manifest.is_some()
         || (fields.verify.is_some()
             && (fields.stage.is_some()
@@ -433,6 +442,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         None
     } else {
         Some(Verification {
+            handoff: fields.handoff,
             manifest,
             bootargs,
             args_info: fields.args_info,

@@ -228,6 +228,7 @@ def main():
     parser.add_argument("--member", help="read the first 4096 bytes of a stored ZIP member")
     parser.add_argument("--boot-source", nargs="+", metavar="FIELD",
                         help="validate a boot source: PARTITION PATH [MEMBER]")
+    parser.add_argument("--handoff", action="store_true", help="enter the verified kernel with the USB test initramfs")
     parser.add_argument("--acm", action="store_true", help="configure a temporary ACM gadget if g_serial is absent")
     parser.add_argument("--verify", metavar="MANIFEST", help="verify a signed release and prepare its DTB")
     parser.add_argument("--stage", action="store_true", help="copy the selected image to RAM without executing it")
@@ -236,6 +237,10 @@ def main():
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    if args.handoff:
+        if not args.verify:
+            parser.error("--handoff requires --verify")
+        args.acm = True
     if args.verify is not None:
         parts = args.verify.split("/")
         if (not args.boot_source or len(args.boot_source) != 3 or args.boot_source[2] != "boot.img"
@@ -312,6 +317,8 @@ def main():
         if args.boot_source:
             values = b'", "'.join(field.encode("ascii") for field in args.boot_source)
             extra += b'k0,boot-source = "' + values + b'";'
+        if args.handoff:
+            extra += b'k0,handoff = <1>;'
         if args.verify:
             extra += b'k0,verify = [' + b'00 ' * 40 + b'];'
             extra += b'k0,manifest = "' + args.verify.encode("ascii") + b'";'

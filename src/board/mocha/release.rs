@@ -1,4 +1,4 @@
-//! One release profile. The embedded kernel remains the only entry point.
+//! Only a verified release may replace the embedded kernel and tree.
 use super::{args, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
@@ -12,6 +12,18 @@ use k0::{
     release::{Policy, fetch},
     source::BootSource,
 };
+
+/// Only this module can construct a checked entry.
+pub(crate) struct Target {
+    kernel: u32,
+    tree: u32,
+}
+
+impl Target {
+    pub(crate) fn addresses(self) -> (u32, u32) {
+        (self.kernel, self.tree)
+    }
+}
 
 pub(super) struct Job<'a, 'b> {
     pub request: Verification<'a>,
@@ -27,7 +39,7 @@ impl Job<'_, '_> {
         ready: bool,
         timer: &T,
         trace: &mut Trace<'_>,
-    ) -> Option<()> {
+    ) -> Option<Target> {
         trace.firmware_args(self.request.args_info);
         trace.release_progress(1);
         let firmware = self.request.bootargs?;
@@ -47,7 +59,7 @@ impl Job<'_, '_> {
         let mut prepared = downloaded.prepare(
             |mut sizes| {
                 let plan =
-                    memory::plan(self.ram.image(), self.ram.tree(), self.initrd, sizes).ok()?;
+                    memory::plan(self.ram.image(), self.ram.tree(), self.initrd.clone(), sizes).ok()?;
                 sizes[2] = plan.tree.end - plan.tree.start;
                 self.ram.reserve(plan, sizes)
             },
@@ -56,7 +68,17 @@ impl Job<'_, '_> {
         trace.release_progress(3);
         let buffers = &mut prepared.buffers;
         let [_, rd, dt] = buffers.starts;
-        let initrd = rd..rd.checked_add(buffers.parts[1].len() as u32)?;
+        let initrd = if self.request.handoff {
+            // The one-shot diagnostic always keeps the trusted USB initramfs.
+            // Its location is inherited from firmware, never from the kit.
+            if self.initrd.start != 0x8200_0000 || self.initrd.end > 0x8340_0000 {
+                buffers.clear();
+                return None;
+            }
+            self.initrd
+        } else {
+            rd..rd.checked_add(buffers.parts[1].len() as u32)?
+        };
         let mut command = [0; 512];
         let edited = args::compose(prepared.command, firmware, &mut command)
             .filter(|_| tree::compatible(buffers.parts[2]))
@@ -74,6 +96,9 @@ impl Job<'_, '_> {
         out[32..36].copy_from_slice(&dt.to_be_bytes());
         out[36..].copy_from_slice(&(len as u32).to_be_bytes());
         trace.after_hash(timer.now());
-        Some(())
+        self.request.handoff.then_some(Target {
+            kernel: buffers.starts[0],
+            tree: dt,
+        })
     }
 }

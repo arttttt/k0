@@ -22,8 +22,23 @@ _start:
     mov     r3, sp
     mov     r0, r4
     bl      board_main
+    @ The high word is zero for both an error and the embedded path.
+    cmp     r1, #0
+    bne     .Lrelease
     cmp     r0, #0
     bne     .Lstop
+    b       .Llinux
+.Lrelease:
+    @ Require the Linux MMU and D-cache entry state for freshly copied code.
+    mrc     p15, 0, r3, c1, c0, 0
+    tst     r3, #5
+    bne     .Llinux
+    mov     r4, r0
+    mov     r6, r1
+    dsb     sy
+    mov     r3, #0
+    mcr     p15, 0, r3, c7, c5, 0
+.Llinux:
 
     @ Inherit the firmware's Linux entry state. No MMU or D-cache setup.
     mov     r0, #0

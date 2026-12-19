@@ -5,7 +5,7 @@ core::arch::global_asm!(include_str!("entry.S"), options(raw));
 
 // _start passes the loaded image bounds on its private stack.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) -> u32 {
+unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) -> u64 {
     // SAFETY: single privileged entry with exclusive RAM and peripheral access.
     // Mocha provides exclusive staging RAM outside those firmware inputs.
     let entry = unsafe {
@@ -18,8 +18,14 @@ unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) ->
         )
     };
     match board::start(entry) {
-        Ok(()) => 0,
-        Err(status) => status as u32,
+        Ok(board::Destination::Embedded) => 0,
+        #[cfg(feature = "verify")]
+        Ok(board::Destination::Release(target)) => {
+            // AAPCS32 returns the low word in r0 and the high word in r1.
+            let (kernel, tree) = target.addresses();
+            (u64::from(tree) << 32) | u64::from(kernel)
+        }
+        Err(status) => status as u64,
     }
 }
 
