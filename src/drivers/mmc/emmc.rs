@@ -75,7 +75,6 @@ impl<'a, H: Host> UserArea<'a, H> {
         let sectors = u32::from_le_bytes([ext[212], ext[213], ext[214], ext[215]]);
         Ok(Self { host, sectors })
     }
-
 }
 
 impl<H: Host> ReadBlocks for UserArea<'_, H> {

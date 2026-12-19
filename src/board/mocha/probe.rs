@@ -1,7 +1,7 @@
 use crate::soc::{Car, DisplayA, Pmc, Sdmmc4, Timer};
 use crate::{display, sdmmc};
 use k0::linux::Probe;
-use k0::storage::{gpt, ReadBlocks};
+use k0::storage::{ReadBlocks, gpt};
 
 const HOST1X: u32 = 1 << 28;
 const DISP1: u32 = 1 << 27;
@@ -111,21 +111,25 @@ pub(super) unsafe fn run(fields: Probe<'_>) {
                             Err(_) => t.record(38, 5),
                         }
                     }
-                    Err(error) => t.record(38, match error {
-                        Io(e) => return Err(e),
-                        Header => 1,
-                        HeaderCrc => 2,
-                        Geometry => 3,
-                        TableCrc => 4,
-                        Range => 5,
-                        Overlap => 6,
-                        Duplicate => 7,
-                        Missing => 8,
-                    }),
+                    Err(error) => t.record(
+                        38,
+                        match error {
+                            Io(e) => return Err(e),
+                            Header => 1,
+                            HeaderCrc => 2,
+                            Geometry => 3,
+                            TableCrc => 4,
+                            Range => 5,
+                            Overlap => 6,
+                            Duplicate => 7,
+                            Missing => 8,
+                        },
+                    ),
                 }
             }
             Ok(())
-        }).is_ok();
+        })
+        .is_ok();
         t.record(21, u32::from(ok));
         t.record(22, status.command);
         t.record(23, status.irq);

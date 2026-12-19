@@ -2,6 +2,7 @@
 
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 from unicorn import (Uc, UC_ARCH_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE,
@@ -11,7 +12,25 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R2
 from arm_handoff import check_alignment, sections
 
 
-def check(directory, fault):
+def gpt(corrupt):
+    entries = bytearray(128 * 128)
+    # Put APP last so a reader that only inspects the first block fails.
+    struct.pack_into("<16s16sQQQ72s", entries, len(entries) - 128, b"type",
+                     b"id", 2048, 6143, 0, "APP".encode("utf-16le"))
+    header = bytearray(512)
+    struct.pack_into("<8sIIIIQQQQ16sQIII", header, 0, b"EFI PART", 0x10000,
+                     92, 0, 0, 1, 0x0747bfff, 34, 0x0747bfde, b"disk", 2, 128,
+                     128, zlib.crc32(entries))
+    struct.pack_into("<I", header, 16, zlib.crc32(header[:92]))
+    if corrupt:
+        entries[-1] ^= 1
+    blocks = {1: header}
+    for i in range(32):
+        blocks[i + 2] = entries[i * 512:(i + 1) * 512]
+    return blocks
+
+
+def check(directory, fault, corrupt=False):
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     base, dt = 0x80a00000, 0x82000000
@@ -41,7 +60,17 @@ def check(directory, fault):
     ext = bytearray(512)
     ext[192] = 7
     struct.pack_into("<I", ext, 212, 0x0747c000)
-    sector = bytes(range(256)) * 2
+    app = b"k0,app\0" in tree
+    sector = bytearray(bytes(range(256)) * 2)
+    struct.pack_into("<H", sector, 56, 0xef53)
+    blocks = gpt(corrupt) if app else {1: sector}
+    expected = list(blocks)
+    if app and b"k0,sector\0" in tree:
+        expected.insert(0, 1)
+    if app and not corrupt:
+        blocks[2050] = sector
+        expected.append(2050)
+    reads = []
     commands = []
     fifo = b""
     irq = now = depth = 0
@@ -88,11 +117,16 @@ def check(directory, fault):
             if cmd in (8, 17):
                 assert value & 0xffff == 0x10  # PIO read, no DMA
                 assert reg(0x04) == 0x10200
-                assert reg(0x08) == (1 if cmd == 17 else 0)
+                lba = reg(0x08)
+                if cmd == 17:
+                    reads.append(lba)
+                    assert lba in blocks
+                else:
+                    assert lba == 0
                 if fault:
                     irq = 0x00608021
                 else:
-                    fifo = ext if cmd == 8 else sector
+                    fifo = ext if cmd == 8 else blocks[lba]
                     irq |= 32
         else:
             assert offset in (4, 8, 0x28, 0x2c, 0x34, 0x38, 0x3e)
@@ -100,9 +134,10 @@ def check(directory, fault):
     cpu.hook_add(UC_HOOK_MEM_WRITE, stack, begin=base, end=base + len(payload) - 1)
     for start, end in ((mmc, mmc + 511), (timer, timer + 3)):
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, io, begin=start, end=end)
-    cpu.emu_start(base, entry, count=2000000)
+    cpu.emu_start(base, entry, count=6000000)
     assert cpu.reg_read(UC_ARM_REG_PC) == entry
-    assert commands == [0, 1, 2, 3, 9, 7, 13, 8] + ([] if fault else [17])
+    assert reads == ([] if fault else expected), reads
+    assert commands == [0, 1, 2, 3, 9, 7, 13, 8] + [17] * len(reads)
     assert not fifo and not irq
     assert resets == ([6] if fault else [])
     assert reg(0x28) == 0xf20 and reg(0x3c) == 4 << 16
@@ -111,12 +146,21 @@ def check(directory, fault):
     result = cpu.mem_read(dt, len(tree))
     if fault:
         assert sector not in result and b"00000000 00000008 00608021" in result
+    elif corrupt:
+        assert sector not in result
+        assert b"00000000 -------- -------- 00000004 --------" in result
     else:
         assert sector in result
         assert b"00000001 00000011 00000002 00000900 0747c000" in result
+        if app:
+            assert b"00000001 00000800 00001000 00000000 0000ef53" in result
     return depth
 
 
 if __name__ == "__main__":
-    depth = max(check(Path(sys.argv[1]), fault) for fault in (False, True))
+    directory = Path(sys.argv[1])
+    depth = max(check(directory, fault) for fault in (False, True))
+    if b"k0,app\0" in sections(directory / "control.img")[1]:
+        depth = max(depth, check(directory, False, corrupt=True))
+        print("APP bounds, sector 2 and rejection of corrupt GPT verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")

@@ -40,7 +40,11 @@ fn lba<E>(bytes: &[u8], offset: usize) -> Result<u32, Error<E>> {
 }
 
 fn matches_name(raw: &[u8], name: &str) -> bool {
-    let utf16 = raw.as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes([p[0], p[1]]));
+    let utf16 = raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| u16::from_le_bytes([p[0], p[1]]));
     utf16.take_while(|&c| c != 0).eq(name.encode_utf16())
 }
 
@@ -78,8 +82,10 @@ pub fn open<'a, D: ReadBlocks>(
 ) -> Result<Partition<'a, D>, Error<D::Error>> {
     let mut block = [0; 512];
     disk.read(1, &mut block).map_err(Error::Io)?;
-    if &block[..8] != b"EFI PART" || word(&block, 8) != 0x10000
-        || word(&block, 12) != 92 || word(&block, 20) != 0
+    if &block[..8] != b"EFI PART"
+        || word(&block, 8) != 0x10000
+        || word(&block, 12) != 92
+        || word(&block, 20) != 0
     {
         return Err(Error::Header);
     }
@@ -94,9 +100,13 @@ pub fn open<'a, D: ReadBlocks>(
     let table = lba(&block, 72)?;
     let count = word(&block, 80) as usize;
     let checksum = word(&block, 88);
-    if lba(&block, 24)? != 1 || disk.sectors().checked_sub(1) != Some(other)
-        || table < 2 || first > last || last >= other
-        || !(1..=MAX_ENTRIES).contains(&count) || word(&block, 84) != 128
+    if lba(&block, 24)? != 1
+        || disk.sectors().checked_sub(1) != Some(other)
+        || table < 2
+        || first > last
+        || last >= other
+        || !(1..=MAX_ENTRIES).contains(&count)
+        || word(&block, 84) != 128
         || first.saturating_sub(table) < count.div_ceil(4) as u32
         || other - last <= count.div_ceil(4) as u32
     {
@@ -108,7 +118,8 @@ pub fn open<'a, D: ReadBlocks>(
     let mut found = None;
     let mut crc = !0;
     for i in (0..count).step_by(4) {
-        disk.read(table + (i / 4) as u32, &mut block).map_err(Error::Io)?;
+        disk.read(table + (i / 4) as u32, &mut block)
+            .map_err(Error::Io)?;
         let bytes = &block[..(count - i).min(4) * 128];
         crc = crc32(crc, bytes);
         for entry in bytes.as_chunks::<128>().0 {
@@ -134,7 +145,11 @@ pub fn open<'a, D: ReadBlocks>(
         return Err(Error::TableCrc);
     }
     let (start, end) = found.ok_or(Error::Missing)?;
-    Ok(Partition { disk, start, count: end - start + 1 })
+    Ok(Partition {
+        disk,
+        start,
+        count: end - start + 1,
+    })
 }
 
 #[cfg(test)]
@@ -177,10 +192,24 @@ mod tests {
 
     impl Disk {
         fn new() -> Self {
-            let mut d = Self { header: [0; 512], entries: [[0; 512]; 2], reads: Vec::new(), fail: None };
+            let mut d = Self {
+                header: [0; 512],
+                entries: [[0; 512]; 2],
+                reads: Vec::new(),
+                fail: None,
+            };
             d.header[..8].copy_from_slice(b"EFI PART");
-            for (off, value) in [(8, 65536), (12, 92), (24, 1), (32, 4095),
-                (40, 34), (48, 4062), (72, 2), (80, 5), (84, 128)] {
+            for (off, value) in [
+                (8, 65536),
+                (12, 92),
+                (24, 1),
+                (32, 4095),
+                (40, 34),
+                (48, 4062),
+                (72, 2),
+                (80, 5),
+                (84, 128),
+            ] {
                 set(&mut d.header, off, value);
             }
             for (i, start) in [40, 102].into_iter().enumerate() {
@@ -245,17 +274,29 @@ mod tests {
 
     #[test]
     fn reject_unbounded_or_ambiguous_tables() {
-        for (off, value) in [(24, 0), (32, 4094), (40, 3), (48, 4094),
-            (72, u32::MAX), (76, 1), (80, 0), (80, 129), (84, 256)] {
+        for (off, value) in [
+            (24, 0),
+            (32, 4094),
+            (40, 3),
+            (48, 4094),
+            (72, u32::MAX),
+            (76, 1),
+            (80, 0),
+            (80, 129),
+            (84, 256),
+        ] {
             let mut d = Disk::new();
             set(&mut d.header, off, value);
             d.seal();
             d.rejects(Error::Geometry);
         }
         for (off, value, error) in [
-            (0, 0, Error::Missing), (32, 43, Error::Overlap),
-            (32, 33, Error::Range), (36, 1, Error::Geometry),
-            (40, 101, Error::Range), (40, 4063, Error::Range),
+            (0, 0, Error::Missing),
+            (32, 43, Error::Overlap),
+            (32, 33, Error::Range),
+            (36, 1, Error::Geometry),
+            (40, 101, Error::Range),
+            (40, 4063, Error::Range),
         ] {
             let mut d = Disk::new();
             set(&mut d.entries[1], off, value);
