@@ -46,6 +46,7 @@ def gpt(count, corrupt, mismatch, label):
 DATA = bytes(range(251)) * 7
 FILE = "kernels/kernel-1/latest.json"
 ARCHIVE = "kernels/kernel-1/kernel.zip"
+IMAGE = "kernels/kernel-1/boot.img"
 
 def boot_image():
     image = bytearray(2048)
@@ -67,10 +68,10 @@ def boot_image():
 MEMBER, REPORT = boot_image()
 
 
-def volume(missing, archived, inspect, broken):
+def volume(path, missing, archived, inspect, broken):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "root"
-        item = root / (ARCHIVE if archived else FILE)
+        item = root / path
         item.parent.mkdir(parents=True)
         image_bytes = bytearray(MEMBER)
         if broken:
@@ -88,7 +89,9 @@ def volume(missing, archived, inspect, broken):
         image = Path(tmp) / "image"
         with image.open("wb") as disk:
             disk.truncate(4096 * 512)
-        subprocess.run(["mkfs.ext4", "-q", "-F", "-b", "1024", "-O",
+        # A 1 KiB mkfs can turn Android page padding into sparse holes.
+        block_size = "4096" if archived or inspect else "1024"
+        subprocess.run(["mkfs.ext4", "-q", "-F", "-b", block_size, "-O",
                         "^has_journal", "-d", root, image], check=True)
         return image.read_bytes()
 
@@ -136,11 +139,11 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
     inspect = b"k0,sections\0" in tree
     check_file = file and not (fault or corrupt or mismatch)
     if check_file:
-        path = ARCHIVE if archived else FILE
+        path = ARCHIVE if archived else (IMAGE if inspect else FILE)
         assert app and b"/" + path.encode() + b"\0" in tree
         if archived:
             assert b"boot.img\0" in tree
-        image = volume(missing, archived, inspect, broken)
+        image = volume(path, missing, archived, inspect, broken)
         blocks.update({2048 + i: image[i * 512:(i + 1) * 512] for i in range(4096)})
         sector = blocks[2050]
     if app and not corrupt and not mismatch:
@@ -246,7 +249,7 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
         assert tree.count(slot) == 1
         start = tree.index(slot) + 12
         expected_file = struct.pack("<I", code) + data.ljust(4096, b"\0")
-        assert result[start:start + 4100] == expected_file, reads
+        assert result[start:start + 4100] == expected_file, (result[start:start+32].hex(), expected_file[:32].hex())
     return depth
 
 
