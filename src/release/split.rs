@@ -210,7 +210,12 @@ mod tests {
             bad[i] ^= 1;
             assert!(parse(&bad, &policy()).is_none(), "offset {i}");
         }
-        for (range, value) in [(84..85, b'/'), (148..149, 10), (148..276, 65), (308..340, 0)] {
+        for (range, value) in [
+            (84..85, b'/'),
+            (148..149, 10),
+            (148..276, 65),
+            (308..340, 0),
+        ] {
             let mut bad = data;
             bad[range].fill(value);
             assert!(parse(&bad, &policy()).is_none());
