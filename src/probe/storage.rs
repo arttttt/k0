@@ -26,13 +26,18 @@ fn sample_sections<R: crate::storage::ReadAt, E>(
     // Three (offset, size) pairs followed by three 64-byte prefixes.
     let record = out.get_mut(..216).ok_or(Error::TooLarge)?;
     let (ranges, samples) = record.split_at_mut(24);
-    for (i, section) in [layout.kernel, layout.ramdisk, layout.tree].into_iter().enumerate() {
+    for (i, section) in [layout.kernel, layout.ramdisk, layout.tree]
+        .into_iter()
+        .enumerate()
+    {
         if section.size < 64 {
             return Err(Error::Unsupported);
         }
-        ranges[i*8..i*8+4].copy_from_slice(&section.offset.to_le_bytes());
-        ranges[i*8+4..i*8+8].copy_from_slice(&section.size.to_le_bytes());
-        image.read_at(section.offset, &mut samples[i*64..i*64+64]).map_err(&map)?;
+        ranges[i * 8..i * 8 + 4].copy_from_slice(&section.offset.to_le_bytes());
+        ranges[i * 8 + 4..i * 8 + 8].copy_from_slice(&section.size.to_le_bytes());
+        image
+            .read_at(section.offset, &mut samples[i * 64..i * 64 + 64])
+            .map_err(&map)?;
     }
     if !linux::zimage_header(&samples[..64], layout.kernel.size)
         || !samples[64..].starts_with(&[0x1f, 0x8b, 8])

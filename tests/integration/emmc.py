@@ -46,23 +46,45 @@ def gpt(count, corrupt, mismatch, label):
 DATA = bytes(range(251)) * 7
 FILE = "kernels/kernel-1/latest.json"
 ARCHIVE = "kernels/kernel-1/kernel.zip"
-MEMBER = b"ANDROID!" + DATA * 120
+
+def boot_image():
+    image = bytearray(2048)
+    kernel = bytearray(DATA * 120)
+    struct.pack_into("<III", kernel, 36, 0x016f2818, 0, len(kernel))
+    ramdisk = b"\x1f\x8b\x08" + DATA * 4
+    tree = struct.pack(">II", 0xd00dfeed, 8 + len(DATA)) + DATA
+    struct.pack_into("<8s9I", image, 0, b"ANDROID!", len(kernel), 0,
+                     len(ramdisk), 0, 0, 0, 0, 2048, len(tree))
+    ranges = samples = b""
+    for part in (kernel, ramdisk, tree):
+        ranges += struct.pack("<II", len(image), len(part))
+        samples += part[:64]
+        image.extend(part)
+        image.extend(bytes(-len(image) % 2048))
+    return bytes(image), ranges + samples
 
 
-def volume(missing, archived):
+MEMBER, REPORT = boot_image()
+
+
+def volume(missing, archived, inspect, broken):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "root"
         item = root / (ARCHIVE if archived else FILE)
         item.parent.mkdir(parents=True)
+        image_bytes = bytearray(MEMBER)
+        if broken:
+            # Damage the last prefix after two successful reads.
+            image_bytes[struct.unpack_from("<I", REPORT, 16)[0]] ^= 1
         if archived:
             # Exercise lookup beyond the first local record. Reading the
             # whole file would exhaust the per-file sector budget.
             with zipfile.ZipFile(item, "w") as archive:
                 archive.writestr("other.bin", DATA * 90)
                 if not missing:
-                    archive.writestr("boot.img", MEMBER)
+                    archive.writestr("boot.img", image_bytes)
         elif not missing:
-            item.write_bytes(DATA)
+            item.write_bytes(image_bytes if inspect else DATA)
         image = Path(tmp) / "image"
         with image.open("wb") as disk:
             disk.truncate(4096 * 512)
@@ -71,7 +93,7 @@ def volume(missing, archived):
         return image.read_bytes()
 
 
-def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=False):
+def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=False, broken=False):
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     base, dt = 0x80a00000, 0x82000000
@@ -111,13 +133,14 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
         expected.insert(0, 1)
     file = b"k0,file-data\0" in tree
     archived = b"k0,member\0" in tree
+    inspect = b"k0,sections\0" in tree
     check_file = file and not (fault or corrupt or mismatch)
     if check_file:
         path = ARCHIVE if archived else FILE
         assert app and b"/" + path.encode() + b"\0" in tree
         if archived:
             assert b"boot.img\0" in tree
-        image = volume(missing, archived)
+        image = volume(missing, archived, inspect, broken)
         blocks.update({2048 + i: image[i * 512:(i + 1) * 512] for i in range(4096)})
         sector = blocks[2050]
     if app and not corrupt and not mismatch:
@@ -214,9 +237,11 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
         if app:
             assert b"00000001 00000800 00001000 00000000 0000ef53" in result
     if file:
-        sample = MEMBER[:4096] if archived else DATA
+        sample = REPORT if inspect else (MEMBER[:4096] if archived else DATA)
         code = (0x10005 if missing else len(sample)) if check_file else 0
         data = sample if check_file and not missing else b""
+        if broken:
+            code, data = 0x10002, b""
         slot = struct.pack(">II", 3, 4100)
         assert tree.count(slot) == 1
         start = tree.index(slot) + 12
@@ -236,4 +261,7 @@ if __name__ == "__main__":
     if b"k0,file-data\0" in sections(directory / "control.img")[1]:
         depth = max(depth, check(directory, False, missing=True))
         print("ext4 payload, missing target and skipped reads verified")
+    if b"k0,sections\0" in sections(directory / "control.img")[1]:
+        depth = max(depth, check(directory, False, broken=True))
+        print("Section bounds, prefixes and failure cleanup verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")

@@ -38,13 +38,17 @@ impl Layout {
         let page = word(36);
         // Only the legacy --dt layout uses offset 40 as a DTB size.
         if !matches!(page, 2048 | 4096 | 8192 | 16384)
-            || word(24) != 0 || word(40) < 40 || word(44) != 0 {
+            || word(24) != 0
+            || word(40) < 40
+            || word(44) != 0
+        {
             return Err(Error::Unsupported);
         }
         let mut offset = page;
         let mut take = |size: u32| {
             let section = Section { offset, size };
-            offset = offset.checked_add(size)
+            offset = offset
+                .checked_add(size)
                 .and_then(|end| end.checked_next_multiple_of(page))
                 .filter(|&end| size > 0 && end <= length)
                 .ok_or(Error::Layout)?;
@@ -96,7 +100,11 @@ mod tests {
         for (i, n) in [(8, 2049u32), (16, 2048), (36, 2048), (40, 80)] {
             header[i..i + 4].copy_from_slice(&n.to_le_bytes());
         }
-        Image { header, length: 5 * 2048, failed: false }
+        Image {
+            header,
+            length: 5 * 2048,
+            failed: false,
+        }
     }
 
     #[test]
@@ -104,9 +112,27 @@ mod tests {
         let mut input = image();
         input.header[12..16].fill(0xff);
         let layout = Layout::read(&mut input).unwrap();
-        assert_eq!(layout.kernel, Section {offset: 2048, size: 2049});
-        assert_eq!(layout.ramdisk, Section {offset: 6144, size: 2048});
-        assert_eq!(layout.tree, Section {offset: 8192, size: 80});
+        assert_eq!(
+            layout.kernel,
+            Section {
+                offset: 2048,
+                size: 2049
+            }
+        );
+        assert_eq!(
+            layout.ramdisk,
+            Section {
+                offset: 6144,
+                size: 2048
+            }
+        );
+        assert_eq!(
+            layout.tree,
+            Section {
+                offset: 8192,
+                size: 80
+            }
+        );
         input.failed = true;
         assert_eq!(Layout::read(&mut input), Err(Error::Io(())));
     }
@@ -119,9 +145,19 @@ mod tests {
             assert_eq!(Layout::read(&mut input), Err(Error::Layout));
         }
         for (pos, value) in [
-            (0, 0u32), (8, 0), (16, 0), (24, 1), (36, 0), (36, 3072),
-            (40, 0), (40, 2), (44, 1), (8, u32::MAX), (8, u32::MAX - 2048),
-            (16, u32::MAX), (40, u32::MAX),
+            (0, 0u32),
+            (8, 0),
+            (16, 0),
+            (24, 1),
+            (36, 0),
+            (36, 3072),
+            (40, 0),
+            (40, 2),
+            (44, 1),
+            (8, u32::MAX),
+            (8, u32::MAX - 2048),
+            (16, u32::MAX),
+            (40, u32::MAX),
         ] {
             let mut input = image();
             input.header[pos..pos + 4].copy_from_slice(&value.to_le_bytes());
