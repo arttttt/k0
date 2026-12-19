@@ -365,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn refuse_wrong_voltage_external_control_status_and_mux() {
+    fn refuse_wrong_voltage_external_control_and_mux() {
         let clock = Clock::default();
         const WRONG_SELECTOR_BIT: u8 = 1;
         for (rail, page, register, fault) in [
@@ -374,8 +374,6 @@ mod tests {
             (Ldo2, PMIC_PAGE, NSLEEP_ASSIGN, ASSIGN_LDO2),
             (Ldo5, PMIC_PAGE, ENABLE1_ASSIGN, ASSIGN_LDO5),
             (Ldo2, PMIC_PAGE, ENABLE2_ASSIGN, ASSIGN_LDO2),
-            (Ldo5, PMIC_PAGE, LDO5_CTRL, ACTIVE),
-            (Ldo2, PMIC_PAGE, LDO2_CTRL, STATUS),
             (Gpio4, PMIC_PAGE, PAD2, GPIO4_SYSEN1),
             (Gpio4, GPIO_PAGE, DATA_DIR, GPIO4),
         ] {
@@ -387,8 +385,25 @@ mod tests {
             };
             bank[register as usize] ^= fault;
             let mut pmic = Palmas::new(&mut bus, &clock, grants(ExclusiveActiveHigh));
-            assert!(pmic.drive(rail, true).is_err());
+            assert_eq!(pmic.drive(rail, true), Err(Error::Configuration));
             assert!(bus.writes.is_empty());
+        }
+    }
+
+    #[test]
+    fn contradictory_ldo_status_precedes_the_ownership_check() {
+        let clock = Clock::default();
+        for grant in [ExclusiveActiveHigh, SharedActiveHigh] {
+            for (rail, register) in [(Ldo2, LDO2_CTRL), (Ldo5, LDO5_CTRL)] {
+                for mismatch in [ACTIVE, STATUS] {
+                    let mut bus = Model::idle();
+                    bus.pmic[register as usize] |= mismatch;
+                    let mut pmic = Palmas::new(&mut bus, &clock, grants(grant));
+                    assert_eq!(pmic.state(rail), Err(Error::Readback));
+                    assert_eq!(pmic.drive(rail, true), Err(Error::Readback));
+                    assert!(bus.writes.is_empty());
+                }
+            }
         }
     }
 

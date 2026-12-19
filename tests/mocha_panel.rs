@@ -27,7 +27,7 @@ mod supplies;
 use dsi::{DsiHost, MipiCalibration};
 use gpio::{Gpio, Level::*, Mux, Pad::*};
 use std::rc::Rc;
-use supplies::{AfterLoss, FaultBus, Supplies, Write::*};
+use supplies::{Failure, FaultBus, Supplies, Write::*};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Event {
@@ -298,14 +298,14 @@ fn failed_enable(bus: &mut FaultBus) -> Option<Fault> {
     let error = lq079l1sx01::power_on(&mut power, &clock).err().unwrap();
     assert_eq!(error.failed, Fault::Enable(Line::Iovcc));
     gpio.events.expect(&[]);
-    assert!(bus.lose_ack_on.is_none(), "ACK fault never fired");
+    assert!(bus.pending.is_none(), "requested bus fault never fired");
     error.rollback
 }
 
 #[test]
 fn uncertain_io_write_unwinds_only_acquired_sources_in_reverse() {
     for operation in [EnableLdo2, SetGpio4] {
-        let mut bus = FaultBus::new(operation, AfterLoss::AcceptTransfers);
+        let mut bus = FaultBus::new(operation, Failure::LoseAck);
         assert_eq!(failed_enable(&mut bus), None);
         let chip = bus.chip;
         assert!(!chip.ldo2_on && !chip.gpio4_high);
@@ -318,8 +318,23 @@ fn uncertain_io_write_unwinds_only_acquired_sources_in_reverse() {
 }
 
 #[test]
+fn rejected_write_never_triggers_a_blind_disable() {
+    let mut ldo = FaultBus::new(EnableLdo2, Failure::RejectWrite);
+    assert_eq!(failed_enable(&mut ldo), None);
+    assert_eq!(ldo.attempts, [EnableLdo2]);
+    assert!(ldo.chip.writes.is_empty());
+    assert!(!ldo.chip.ldo2_on && !ldo.chip.gpio4_high);
+
+    let mut gpio = FaultBus::new(SetGpio4, Failure::RejectWrite);
+    assert_eq!(failed_enable(&mut gpio), None);
+    assert_eq!(gpio.attempts, [EnableLdo2, SetGpio4, DisableLdo2]);
+    assert_eq!(gpio.chip.writes, [EnableLdo2, DisableLdo2]);
+    assert!(!gpio.chip.ldo2_on && !gpio.chip.gpio4_high);
+}
+
+#[test]
 fn report_unresolved_power_when_the_bus_stays_unavailable() {
-    let mut bus = FaultBus::new(EnableLdo2, AfterLoss::RejectTransfers);
+    let mut bus = FaultBus::new(EnableLdo2, Failure::LoseAckAndStop);
     assert_eq!(failed_enable(&mut bus), Some(Fault::Release(Line::Iovcc)));
     assert!(bus.chip.ldo2_on && !bus.chip.gpio4_high);
     assert_eq!(bus.chip.writes, [EnableLdo2]);
@@ -327,7 +342,7 @@ fn report_unresolved_power_when_the_bus_stays_unavailable() {
 
 #[test]
 fn retain_ldo2_when_gpio4_cannot_be_cleared() {
-    let mut bus = FaultBus::new(SetGpio4, AfterLoss::AcceptTransfers);
+    let mut bus = FaultBus::new(SetGpio4, Failure::LoseAck);
     bus.chip.gpio4_stuck_high = true;
     assert_eq!(failed_enable(&mut bus), Some(Fault::Release(Line::Iovcc)));
     assert!(bus.chip.ldo2_on && bus.chip.gpio4_high);

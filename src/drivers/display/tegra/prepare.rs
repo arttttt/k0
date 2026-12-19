@@ -25,10 +25,15 @@ const IDLE: u32 = 1 << 10;
 /// Clock rates for one data lane and the panel reset timeout.
 #[derive(Clone, Copy, Debug)]
 pub struct TimingConfig {
+    /// Nominal payload rate per lane, before PLL rounding.
     pub bytes_per_second: u32,
+    /// Achieved line rate per lane, at least 8 × bytes_per_second.
+    /// The caller must validate the clock rates against the actual hardware.
     pub bits_per_second: u32,
+    /// Frame timeout must fit 1..=65535 units of 512 byte clocks.
     pub refresh_hz: u32,
-    /// Raw TIMEOUT_1.PR field. The board must validate this timeout.
+    /// Nonzero raw TIMEOUT_1.PR. Linux and the vendor tree disagree
+    /// on its derivation. Validate the board value before use.
     pub reset_timeout_ticks: u16,
 }
 
@@ -44,19 +49,19 @@ impl Timing {
     /// The rounded bit period must be 1 or 2 ns for CLKPRE to fit.
     pub fn new(config: TimingConfig) -> Option<Self> {
         let TimingConfig {
-            bytes_per_second: byte_hz,
-            bits_per_second: lane_hz,
+            bytes_per_second,
+            bits_per_second,
             refresh_hz,
             reset_timeout_ticks: reset_ticks,
         } = config;
-        if byte_hz == 0 || lane_hz < byte_hz.checked_mul(8)? || reset_ticks == 0 {
+        if bytes_per_second == 0 || bits_per_second < bytes_per_second.checked_mul(8)? || reset_ticks == 0 {
             return None;
         }
-        let htx = byte_hz.checked_div(refresh_hz)? / 512;
+        let htx = bytes_per_second.checked_div(refresh_hz)? / 512;
         if !(1..=0xffff).contains(&htx) {
             return None;
         }
-        let ui = (1_000_000_000 + lane_hz / 2) / lane_hz;
+        let ui = (1_000_000_000 + bits_per_second / 2) / bits_per_second;
         if !(1..=2).contains(&ui) {
             return None;
         }

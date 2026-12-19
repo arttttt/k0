@@ -46,6 +46,31 @@ pub struct Supplies {
 }
 
 impl Supplies {
+    fn decode(&self, device: u8, register: u8, value: u8) -> Write {
+        use Write::*;
+        // LDO2 writes preserve the sampled status bit. The model updates
+        // the read-only status to match the new active bit after the write.
+        match (device, register, value) {
+            (PMIC_PAGE, LDO2_CTRL, ACTIVE) if !self.ldo2_on => EnableLdo2,
+            (PMIC_PAGE, LDO2_CTRL, STATUS) if self.ldo2_on => DisableLdo2,
+            (GPIO_PAGE, SET_OUT, GPIO4) => SetGpio4,
+            (GPIO_PAGE, CLEAR_OUT, GPIO4) => ClearGpio4,
+            _ => panic!("unexpected PMIC write {device:#x}/{register:#x} = {value:#x}"),
+        }
+    }
+
+    fn apply(&mut self, operation: Write) {
+        use Write::*;
+        match operation {
+            EnableLdo2 => self.ldo2_on = true,
+            DisableLdo2 => self.ldo2_on = false,
+            SetGpio4 => self.gpio4_high = true,
+            ClearGpio4 => self.gpio4_high = self.gpio4_stuck_high,
+        }
+        self.writes.push(operation);
+        self.events.push(Event::Supply(operation));
+    }
+
     // This fixture explicitly grants shared ownership for pre-powered rails.
     // The real board cannot infer ownership from a high output latch.
     pub fn grants(&self) -> Grants {
@@ -93,53 +118,39 @@ impl Bus for Supplies {
     }
 
     fn write(&mut self, device: u8, register: u8, value: u8) -> Result<(), ()> {
-        use Write::*;
-        // LDO2 writes preserve the sampled status bit. The model updates
-        // the read-only status to match the new active bit after the write.
-        let operation = match (device, register, value) {
-            (PMIC_PAGE, LDO2_CTRL, ACTIVE) if !self.ldo2_on => EnableLdo2,
-            (PMIC_PAGE, LDO2_CTRL, STATUS) if self.ldo2_on => DisableLdo2,
-            (GPIO_PAGE, SET_OUT, GPIO4) => SetGpio4,
-            (GPIO_PAGE, CLEAR_OUT, GPIO4) => ClearGpio4,
-            _ => panic!("unexpected PMIC write {device:#x}/{register:#x} = {value:#x}"),
-        };
-        match operation {
-            EnableLdo2 => self.ldo2_on = true,
-            DisableLdo2 => self.ldo2_on = false,
-            SetGpio4 => self.gpio4_high = true,
-            ClearGpio4 => self.gpio4_high = self.gpio4_stuck_high,
-        }
-        self.writes.push(operation);
-        self.events.push(Event::Supply(operation));
+        self.apply(self.decode(device, register, value));
         Ok(())
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum AfterLoss {
-    AcceptTransfers,
-    RejectTransfers,
+pub enum Failure {
+    RejectWrite,
+    LoseAck,
+    LoseAckAndStop,
 }
 
-/// Apply one write and lose its ACK. Recovery is a property of the bus,
-/// independent of the PMIC latch and the selected failure point.
+/// The I²C controller may report an error before or after changing the PMIC.
+/// Keep attempted writes separate from the operations observed on the chip.
 pub struct FaultBus {
     pub chip: Supplies,
-    pub lose_ack_on: Option<Write>,
-    pub after_loss: AfterLoss,
+    pub attempts: Vec<Write>,
+    pub pending: Option<Write>,
+    failure: Failure,
 }
 
 impl FaultBus {
-    pub fn new(operation: Write, after_loss: AfterLoss) -> Self {
+    pub fn new(operation: Write, failure: Failure) -> Self {
         Self {
             chip: Supplies::default(),
-            lose_ack_on: Some(operation),
-            after_loss,
+            attempts: Vec::new(),
+            pending: Some(operation),
+            failure,
         }
     }
 
     fn ready(&self) -> Result<(), ()> {
-        if self.lose_ack_on.is_none() && self.after_loss == AfterLoss::RejectTransfers {
+        if self.pending.is_none() && self.failure == Failure::LoseAckAndStop {
             return Err(());
         }
         Ok(())
@@ -156,11 +167,16 @@ impl Bus for FaultBus {
 
     fn write(&mut self, device: u8, register: u8, value: u8) -> Result<(), ()> {
         self.ready()?;
-        self.chip.write(device, register, value)?;
-        if self.lose_ack_on.is_some() && self.lose_ack_on.as_ref() == self.chip.writes.last() {
-            self.lose_ack_on = None;
+        let operation = self.chip.decode(device, register, value);
+        self.attempts.push(operation);
+        if self.pending == Some(operation) {
+            self.pending = None;
+            if self.failure != Failure::RejectWrite {
+                self.chip.apply(operation);
+            }
             return Err(());
         }
+        self.chip.apply(operation);
         Ok(())
     }
 }
