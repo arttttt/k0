@@ -1,17 +1,41 @@
-"""Exercise a signed four-file kit and the legacy ZIP on one ARM binary."""
+"""Exercise two signed split kits and the legacy ZIP on one ARM binary."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 
-from kit_choice import Kit, build, extents, sign
+from kit_choice import Kit, build, extents, sign, trial_archive, write_kits
 from pack_split import NAMES, pack, public_key, verify
+from probe_image import unpack
 import release
 
 
 FILES = ("kit.bin", *NAMES)
+
+
+def signed_record(tmp, key, header):
+    assert len(header) == 448
+    signature = sign(key, header)
+    verify(tmp, public_key(key), header, signature)
+    return bytes(header) + signature
+
+
+def install_trial(tmp, key, working, trial):
+    # trial_archive changes gzip MTIME only. Version, command line and module
+    # package stay identical. Rebuild all section descriptors from its boot.img.
+    folder = trial.folder(tmp)
+    folder.mkdir()
+    header = bytearray((working.folder(tmp) / "kit.bin").read_bytes()[:448])
+    struct.pack_into("<I", header, 8, 2)
+    header[276:308] = bytes.fromhex(trial.digest)
+    for i, (name, data) in enumerate(zip(NAMES, unpack(trial.image), strict=True)):
+        (folder / name).write_bytes(data)
+        struct.pack_into("<I32s", header, 340 + 36 * i, len(data), hashlib.sha256(data).digest())
+    (folder / "kit.bin").write_bytes(signed_record(tmp, key, header))
 
 
 def main(args, tmp):
@@ -20,78 +44,120 @@ def main(args, tmp):
     key = build(tmp, args.build / "zImage", "handoff split display fast-emmc")
     folder = tmp / "root" / release.KIT.lstrip("/")
     pack(folder, archive, manifest, key)
-    kit = Kit("working", 1, key, json.loads(json.loads(manifest)["payload"]), archive)
-    # Keep a valid ZIP beside the split files. Failures must not consult it.
-    (folder / "latest.json").write_bytes(kit.manifest)
-    (folder / "kernel.zip").write_bytes(archive)
-    (tmp / "kits.toml").write_text(
-        f'partition = "APP"\n[working]\ndirectory = "{kit.path}"\nsha256 = "{kit.digest}"\n'
-        f'[trial]\ndirectory = "/kernels/kernel-2"\nsha256 = "{kit.digest[::-1]}"\n')
-    direct = kit.probe(tmp, args, split=True)
-    inspect = kit.probe(tmp, args, split=True, handoff=False)
-    legacy = kit.probe(tmp, args)
-    assert direct[2] == inspect[2] == legacy[2]
-
-    def exercise(case, pair=direct, *, raw=release.BOOTARGS, fault_block=None):
-        opts, kernel, payload, tree, initrd = pair
-        if case == "substitute":
-            # Keep the header and its signature intact. Pin a different ZIP.
-            digest = bytes.fromhex(kit.digest)
-            assert tree.count(digest) == 1
-            tree = tree.replace(digest, bytes.fromhex(kit.digest[::-1]))
-        split = pair is not legacy
-        print(f"{'split' if split else 'ZIP'}, handoff={opts.handoff}", flush=True)
-        reads = release.run(tmp, opts, kernel, payload, tree, kit.image, initrd, disk,
-                            case, raw, 1, split=split, fault_block=fault_block)
-        if not split:
-            assert blocks["kernel.zip"] <= reads and reads.isdisjoint(blocks["kit.bin"])
-            return
-        for name, accessed in zip(FILES, reads):
-            assert accessed.isdisjoint(blocks["kernel.zip"] | blocks["latest.json"])
-            if name == "board.dtb" and case in ("missing-tree", "short-tree"):
-                assert accessed.isdisjoint(blocks.get(name, set()))
-            elif name == "board.dtb" and case == "io":
-                assert accessed & blocks[name] and fault_block not in accessed
-            else:
-                assert blocks[name] <= accessed, (case, name)
+    original = json.loads(json.loads(manifest)["payload"])
+    working = Kit("working", 1, key, original, archive)
+    assert folder == working.folder(tmp)
+    trial = Kit("trial", 2, key, original, trial_archive(archive))
+    install_trial(tmp, key, working, trial)
+    assert working.digest != trial.digest and working.record_digest(tmp) != trial.record_digest(tmp)
+    kits = working, trial
+    for kit in kits:
+        # Keep valid ZIPs beside both kits. A split request must never read them.
+        (kit.folder(tmp) / "latest.json").write_bytes(kit.manifest)
+        (kit.folder(tmp) / "kernel.zip").write_bytes(kit.archive)
+    write_kits(tmp, kits, split=True)
+    write_kits(tmp, kits)
+    direct = {kit: kit.probe(tmp, args, split=True) for kit in kits}
+    inspect = working.probe(tmp, args, split=True, handoff=False)
+    legacy = working.probe(tmp, args)
+    assert direct[working][2] == direct[trial][2] == inspect[2] == legacy[2]
 
     def volume():
-        disk = release.make_volume(tmp)
-        blocks = {p.name: extents(tmp, kit.path + "/" + p.name) for p in folder.iterdir()}
+        # Two complete sets of both formats exceed the default 32 MiB APP.
+        disk = release.make_volume(tmp, sectors=64 * 1024 * 1024 // 512)
+        blocks = {}
+        for kit in kits:
+            files = {p.name: extents(tmp, kit.path + "/" + p.name) for p in kit.folder(tmp).iterdir()}
+            files[""] = extents(tmp, kit.path)
+            blocks[kit] = files
         return disk, blocks
 
+    def position(kit, name):
+        return min(blocks[kit][name]) * 4096
+
+    def exercise(case, chosen=working, *, pair=None, rebind=False, raw=release.BOOTARGS,
+                 fault_block=None):
+        opts, kernel, payload, tree, initrd = pair or direct[chosen]
+        other = trial if chosen is working else working
+        if case == "substitute":
+            # Keep the header and its signature intact. Pin a different ZIP.
+            digest = bytes.fromhex(chosen.digest)
+            assert tree.count(digest) == 1
+            tree = tree.replace(digest, bytes.fromhex(other.digest))
+        if rebind:
+            # Only change the requested record digest, leaving the ZIP pin alone.
+            pos = position(chosen, "kit.bin")
+            current = hashlib.sha256(disk[pos:pos + 512]).digest()
+            previous = chosen.record_digest(tmp)
+            assert current != previous and tree.count(previous) == 1
+            tree = tree.replace(previous, current)
+        split = pair is not legacy
+        print(f"{chosen.role} {'split' if split else 'ZIP'}, handoff={opts.handoff}, "
+              f"rebind={rebind}", flush=True)
+        reads = release.run(tmp, opts, kernel, payload, tree, chosen.image, initrd, disk,
+                            case, raw, 1, kit=chosen.path, digest=chosen.digest,
+                            split=split, fault_block=fault_block)
+        accessed = set().union(*reads) if split else reads
+        # The two roles share ext4 metadata but no directory or file blocks.
+        assert accessed.isdisjoint(set().union(*blocks[other].values())), (case, other.role)
+        files = blocks[chosen]
+        if not split:
+            assert files["kernel.zip"] <= reads and reads.isdisjoint(files["kit.bin"])
+            return
+        assert accessed.isdisjoint(files["kernel.zip"] | files["latest.json"])
+        for name, opened in zip(FILES, reads):
+            for sibling in FILES:
+                if sibling != name:
+                    assert opened.isdisjoint(files.get(sibling, set())), (case, name, sibling)
+            if name == "board.dtb" and case in ("missing-tree", "short-tree"):
+                assert opened.isdisjoint(files.get(name, set()))
+            elif name == "board.dtb" and case == "io":
+                assert opened & files[name] and fault_block not in opened
+            else:
+                assert files[name] <= opened, (case, name)
+
     disk, blocks = volume()
-    exercise("valid")
-    exercise("valid", inspect)
-    exercise("valid", legacy)
+    for kit in kits:
+        exercise("valid", kit)
+        # Re-sign only the sequence. Both records identify the exact same ZIP.
+        pos = position(kit, "kit.bin")
+        saved = disk[pos:pos + 512]
+        assert saved == (kit.folder(tmp) / "kit.bin").read_bytes()
+        header = saved[:448]
+        struct.pack_into("<I", header, 8, 3)
+        disk[pos:pos + 512] = signed_record(tmp, key, header)
+        exercise("kit-mismatch", kit)
+        if kit is trial:
+            print("Explicit return to working with the substituted trial still on disk")
+            exercise("valid", working)
+        exercise("valid", kit, rebind=True)
+        disk[pos:pos + 512] = saved
+
+    exercise("valid", pair=inspect)
+    exercise("valid", pair=legacy)
     exercise("substitute")
     # Syntactically valid FDT string, rejected by board policy only after hashing.
     exercise("rejected-args", raw=release.BOOTARGS.replace(b"serialno=TEST", b"serialno=---"))
 
-    # Each mutation is in the temporary ext4 image only. Use physical blocks
-    # from debugfs so the test is independent of mkfs allocation order.
-    def flip(name, offset, case):
-        pos = min(blocks[name]) * 4096 + offset
-        disk[pos] ^= 1
-        exercise(case)
-        disk[pos] ^= 1
-
-    flip("kit.bin", 511, "signature")
-    flip("kit.bin", 308, "signature")  # changed signed module hash
-    pos = min(blocks["kit.bin"]) * 4096
+    # Rebind corrupted headers so the signature and device checks still run.
+    pos = position(working, "kit.bin")
     saved = disk[pos:pos + 512]
-    assert saved == (folder / "kit.bin").read_bytes() and saved[20:25] == b"mocha"
+    for offset in (511, 308):  # Signature, signed module hash.
+        disk[pos + offset] ^= 1
+        exercise("signature", rebind=True)
+        disk[pos + offset] ^= 1
     header = saved[:448]
     header[20:25] = b"other"
-    signature = sign(key, header)
-    verify(tmp, public_key(key), header, signature)
-    disk[pos:pos + 512] = header + signature
-    exercise("incompatible")
+    disk[pos:pos + 512] = signed_record(tmp, key, header)
+    exercise("incompatible", rebind=True)
     disk[pos:pos + 512] = saved
 
     for name in NAMES:
-        flip(name, 128, "corrupt-" + name)
-    tree_blocks = sorted(blocks["board.dtb"])
+        offset = position(working, name) + 128
+        disk[offset] ^= 1
+        exercise("corrupt-" + name)
+        disk[offset] ^= 1
+    tree_blocks = sorted(blocks[working]["board.dtb"])
     exercise("io", fault_block=tree_blocks[len(tree_blocks) // 2])
     tree = folder / "board.dtb"
     tree.write_bytes(tree.read_bytes()[:-1])

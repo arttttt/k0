@@ -94,10 +94,18 @@ class Kit:
         with zipfile.ZipFile(io.BytesIO(archive)) as package:
             self.image = package.read("boot.img")
 
+    def folder(self, tmp):
+        return tmp / "root" / self.path.lstrip("/")
+
+    def record_digest(self, tmp):
+        record = (self.folder(tmp) / "kit.bin").read_bytes()
+        assert len(record) == 512
+        return hashlib.sha256(record).digest()
+
     def install(self, tmp, case, other):
         if case == "missing-manifest":
             return
-        folder = tmp / "root" / self.path.lstrip("/")
+        folder = self.folder(tmp)
         folder.mkdir(parents=True)
         source = other if case == "substitute" else self
         manifest = self.incompatible if case == "incompatible" else source.manifest
@@ -110,7 +118,8 @@ class Kit:
 
     def probe(self, tmp, args, pinned=True, *, split=False, handoff=True):
         out = tmp / (self.role if pinned else "unpinned")
-        choice = (["--kits", tmp / "kits.toml", "--select", self.role] if pinned else
+        config = tmp / ("split.toml" if split else "kits.toml")
+        choice = (["--kits", config, "--select", self.role] if pinned else
                   ["--verify", self.path + "/latest.json", "--boot-source", "APP",
                    self.path + "/kernel.zip", "boot.img"])
         if split:
@@ -127,7 +136,19 @@ class Kit:
         assert (b"k0,handoff\0" in tree) == handoff and (b"k0,archive-sha256\0" in tree) == pinned
         if pinned:
             assert bytes.fromhex(self.digest) in tree
+        assert (b"k0,kit-sha256\0" in tree) == split
+        if split:
+            assert tree.count(self.record_digest(tmp)) == 1
         return argparse.Namespace(directory=directory, handoff=handoff), kernel, payload, tree, initrd
+
+
+def write_kits(tmp, kits, *, split=False):
+    lines = ['partition = "APP"']
+    for kit in kits:
+        lines += [f'[{kit.role}]', f'directory = "{kit.path}"', f'sha256 = "{kit.digest}"']
+        if split:
+            lines.append(f'kit_sha256 = "{kit.record_digest(tmp).hex()}"')
+    (tmp / ("split.toml" if split else "kits.toml")).write_text("\n".join(lines) + "\n")
 
 
 def extents(tmp, path):
@@ -165,8 +186,7 @@ def main(args, tmp):
     trial = Kit("trial", 2, key, original, trial_archive(archive))
     assert working.digest != trial.digest
     kits = (working, trial)
-    (tmp / "kits.toml").write_text('partition = "APP"\n' + "".join(
-        f'[{kit.role}]\ndirectory = "{kit.path}"\nsha256 = "{kit.digest}"\n' for kit in kits))
+    write_kits(tmp, kits)
     pairs = {kit: kit.probe(tmp, args) for kit in kits}
     unpinned = trial.probe(tmp, args, pinned=False)
     for chosen, other in (kits, kits[::-1]):

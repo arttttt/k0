@@ -79,22 +79,24 @@ def volume(tmp, manifest, archive):
     return make_volume(tmp)
 
 
-def make_volume(tmp):
+def make_volume(tmp, *, sectors=SECTORS):
     path = tmp / "volume"
     with path.open("wb") as disk:
-        disk.truncate(SECTORS * 512)
+        disk.truncate(sectors * 512)
     subprocess.run(["mkfs.ext4", "-q", "-F", "-b", "4096", "-O",
                     "^has_journal", "-d", tmp / "root", path], check=True)
     return bytearray(path.read_bytes())
 
 
-def tables():
+def tables(sectors=SECTORS):
     # One sector of entries. Resize APP and refresh both table and header CRCs.
     blocks = gpt(4, False, False, "APP")
     for lba in (1, 0x0747bfff):
         header = blocks[lba]
         entries = blocks[struct.unpack_from("<Q", header, 72)[0]]
-        struct.pack_into("<Q", entries, 3 * 128 + 40, APP + SECTORS - 1)
+        last = APP + sectors - 1
+        assert APP <= last <= struct.unpack_from("<Q", header, 48)[0]
+        struct.pack_into("<Q", entries, 3 * 128 + 40, last)
         struct.pack_into("<I", header, 88, zlib.crc32(entries))
         struct.pack_into("<I", header, 16, 0)
         struct.pack_into("<I", header, 16, zlib.crc32(header[:92]))
@@ -107,7 +109,9 @@ class Card:
     def __init__(self, disk, fault, fault_block=None):
         self.disk, self.fault = disk, fault
         self.fault_block = fault_block
-        self.blocks = tables()
+        self.sectors, remainder = divmod(len(disk), 512)
+        assert not remainder
+        self.blocks = tables(self.sectors)
         self.commands, self.clocks, self.resets = [], [], []
         self.reads_by_open = []
         self.fifo = ()
@@ -190,7 +194,7 @@ class Card:
         elif lba in self.blocks:
             block = self.blocks[lba]
         else:
-            assert APP <= lba < APP + SECTORS
+            assert APP <= lba < APP + self.sectors
             block_no = (lba - APP) // 8  # 4 KiB ext4 blocks
             if self.fault and self.fault_block in (None, block_no):
                 self.irq = 0x00608021
@@ -351,7 +355,8 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         print(f"{case}: PC {pc:#x}, bootargs status {status}, no SDMMC access", flush=True)
         return
     reads = card.check(trace)
-    early = case in ("missing-manifest", "signature", "incompatible", "substitute", "unpinned")
+    early = case in ("missing-manifest", "signature", "incompatible", "substitute",
+                     "kit-mismatch", "unpinned")
     opens = 4 if split else 2
     if early:
         opens = 1

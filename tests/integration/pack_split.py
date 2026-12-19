@@ -118,7 +118,10 @@ def main():
         out.mkdir(parents=True)
         (out / "test-public.raw").write_bytes(public_key(key))
         shutil.copytree(tmp / "kit", out / "kit")
+    record = (out / "kit" / "kit.bin").read_bytes()
     print(f"Verified test kit in {out / 'kit'} with public key {out / 'test-public.raw'}")
+    print(f'sha256 = "{ZIP_SHA256}"')
+    print(f'kit_sha256 = "{hashlib.sha256(record).hexdigest()}"')
 
 
 if __name__ == "__main__":
