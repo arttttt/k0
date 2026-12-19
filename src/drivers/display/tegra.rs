@@ -1,6 +1,8 @@
 //! Exercise the active DSI head without using the firmware framebuffer address.
 use crate::drivers::{Registers, Timer};
 
+pub mod state;
+
 #[cfg(feature = "logo")]
 mod scanout;
 #[cfg(feature = "logo")]
@@ -84,7 +86,7 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         Some(state)
     }
 
-    fn continuous(&self) -> bool {
+    pub fn continuous(&self) -> bool {
         let dc = &*self.io;
         dc.read(ACCESS) == 0
             && dc.read(ACTIVATE) == 0

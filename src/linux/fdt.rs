@@ -44,6 +44,13 @@ pub enum DisplayRequest {
     Colors,
     Inspect,
     Logo,
+    PanelState,
+}
+
+impl DisplayRequest {
+    pub fn standalone(self) -> bool {
+        matches!(self, Self::Inspect | Self::Logo | Self::PanelState)
+    }
 }
 
 pub struct Probe<'a> {
@@ -305,6 +312,7 @@ impl Fields {
                     [0, 0, 0, 1] => DisplayRequest::Colors,
                     [0, 0, 0, 2] => DisplayRequest::Inspect,
                     [0, 0, 0, 3] if cfg!(feature = "logo") => DisplayRequest::Logo,
+                    [0, 0, 0, 4] => DisplayRequest::PanelState,
                     _ => return None,
                 };
             }
@@ -447,10 +455,8 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     let display = fields.display != DisplayRequest::Off;
-    if (matches!(
-        fields.display,
-        DisplayRequest::Inspect | DisplayRequest::Logo
-    ) && (fields.trace.is_none() || fields.storage_probe || fields.source.is_some()))
+    if (fields.display.standalone()
+        && (fields.trace.is_none() || fields.storage_probe || fields.source.is_some()))
         || (fields.source.is_some() && fields.storage_probe)
         || (fields.stage.is_some()
             && (fields.source.is_none() || fields.trace.is_none() || display))

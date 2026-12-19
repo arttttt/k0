@@ -200,7 +200,7 @@ def load_payload(directory, args):
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"Rebuild k0 to refresh the image and build record ({error})") from error
     required = {"mocha"}
-    if args.display_info:
+    if args.display_info or args.panel_state:
         required.add("display")
     if args.logo:
         required.add("logo")
@@ -316,14 +316,16 @@ def main():
     parser.add_argument("--stream", action="store_true", help="read and checksum a complete ZIP member")
     parser.add_argument("--plan", action="store_true", help="report proposed RAM ranges for --sections")
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
+    parser.add_argument("--panel-state", action="store_true", help="sample accessible DSI hosts, DC and GPIOs")
     parser.add_argument("--logo", action="store_true", help="show the compiled boot logo on active DSI")
     parser.add_argument("--display-info", action="store_true", help="inspect active window A and address translation")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
-    if args.display_info or args.logo:
+    standalone = sum((args.display_info, args.logo, args.panel_state))
+    if standalone:
         if (args.display or args.read_emmc or args.partition or args.boot_source or args.kits
-                or (args.logo and args.display_info)):
-            parser.error("--logo and --display-info each require a standalone display probe")
+                or standalone > 1):
+            parser.error("--panel-state, --logo and --display-info each require a standalone display probe")
         args.trace = True
     pin = kit_pin = None
     if args.kits is not None or args.select is not None or args.split:
@@ -430,7 +432,9 @@ def main():
             extra += b'k0,stage = [' + b'00 ' * 120 + b'];'
         if args.trace or args.stage or args.read_emmc or args.display or args.partition:
             extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
-        if args.logo:
+        if args.panel_state:
+            extra += b'k0,display = <4>;'
+        elif args.logo:
             extra += b'k0,display = <3>;'
         elif args.display_info:
             extra += b'k0,display = <2>;'

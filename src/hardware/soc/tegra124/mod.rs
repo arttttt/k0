@@ -2,6 +2,8 @@
 use super::mmio::Mmio;
 use k0::drivers::{Registers, Timer};
 
+#[cfg(feature = "display")]
+mod panel;
 #[cfg(feature = "storage")]
 mod sdmmc;
 #[cfg(feature = "storage")]

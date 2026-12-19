@@ -89,7 +89,8 @@ def main(zimage):
             if not modules:
                 check(work, ["--logo"], "missing features: logo")
                 check(work, ["--display-info"], "missing features: display")
-                for extra in (["--display-info"], ["--display"], ["--read-emmc"], plain):
+                check(work, ["--panel-state"], "missing features: display")
+                for extra in (["--panel-state"], ["--display-info"], ["--display"], ["--read-emmc"], plain):
                     check(work, ["--logo", *extra], "standalone display probe")
             if missing:
                 check(work, request, "missing features: " + missing)

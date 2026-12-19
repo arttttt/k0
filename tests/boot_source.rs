@@ -284,7 +284,11 @@ fn split_requires_both_pins_and_rejects_a_kit_pin_on_other_requests() {
 fn standalone_display_requests_require_their_own_trace() {
     use k0::linux::DisplayRequest;
     let trace = ("k0,trace", [0; 361].as_slice());
-    for (code, expected) in [(2u32, DisplayRequest::Inspect), (3, DisplayRequest::Logo)] {
+    for (code, expected) in [
+        (2u32, DisplayRequest::Inspect),
+        (3, DisplayRequest::Logo),
+        (4, DisplayRequest::PanelState),
+    ] {
         let value = code.to_be_bytes();
         let request = ("k0,display", value.as_slice());
         let mut blob = tree(&[MARKER, trace, request]);
@@ -309,6 +313,6 @@ fn standalone_display_requests_require_their_own_trace() {
             assert!(mark_handoff(&mut mixed).is_err());
         }
     }
-    let mut invalid = tree(&[MARKER, trace, ("k0,display", &4u32.to_be_bytes())]);
+    let mut invalid = tree(&[MARKER, trace, ("k0,display", &5u32.to_be_bytes())]);
     assert!(mark_handoff(&mut invalid).is_err());
 }

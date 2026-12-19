@@ -1,4 +1,5 @@
 use super::Trace;
+use crate::drivers::display::tegra::state::{HeadState, Inputs};
 use crate::drivers::{Registers, Timer, display::tegra::Display};
 
 pub fn inspect<R: Registers, T: Timer>(
@@ -28,6 +29,30 @@ pub fn window<R: Registers, T: Timer>(
 }
 
 impl Trace<'_> {
+    pub fn panel_state(&mut self, inputs: Inputs, head: Option<HeadState>) {
+        self.record_many(
+            7,
+            [
+                inputs.reset_h,
+                inputs.reset_u,
+                inputs.gates_w,
+                inputs.plld,
+                inputs.pad,
+            ],
+        );
+        self.record_many(21, inputs.pins);
+        let running = head.as_ref().is_some_and(|h| h.streaming(&inputs));
+        self.record(37, u32::from(running));
+        self.record_many(38, [inputs.plld_misc, inputs.reset_w]);
+        if let Some(head) = head {
+            self.record_many(12, head.registers);
+            if let Some([a, b]) = head.links {
+                self.record_many(25, a.0);
+                self.record_many(31, b.0);
+            }
+        }
+    }
+
     pub fn display_state(&mut self, snapshot: [u32; 8], translation: [u32; 3]) {
         self.record_many(12, snapshot);
         self.record_many(21, translation);

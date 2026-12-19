@@ -49,6 +49,16 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             let (mut clocks, timer) = crate::hardware::soc::tegra124::acquire(_access);
             let mut trace = Trace::start(buffer, clocks.snapshot(), timer.now());
 
+            #[cfg(feature = "display")]
+            if _fields.display == DisplayRequest::PanelState {
+                // PH3 reset, PI4 VSP, PS2 VSN, PBB4 backlight supply.
+                let pins = [7 * 8 + 3, 8 * 8 + 4, 18 * 8 + 2, 27 * 8 + 4];
+                let (power, head) = clocks.panel_state(&timer, pins, (1536, 2048));
+                trace.panel_state(power, head);
+                trace.after_display(timer.now());
+                return;
+            }
+
             #[cfg(feature = "logo")]
             let mut _ram = _ram;
             #[cfg(feature = "display")]
@@ -72,10 +82,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
 
             trace.after_display(timer.now());
             #[cfg(all(feature = "display", feature = "storage"))]
-            if matches!(
-                _fields.display,
-                DisplayRequest::Inspect | DisplayRequest::Logo
-            ) {
+            if _fields.display.standalone() {
                 return;
             }
             #[cfg(feature = "ext4")]
