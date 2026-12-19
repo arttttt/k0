@@ -80,6 +80,7 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         read -r type < "$dev/device/type" || continue
                         [ "$type" = MMC ] || continue
                         field mmc.sectors "$dev/size"
+                        field mmc.csd "$dev/device/csd"
                         disk=/dev/${dev##*/}
                         ref=$("$bb" dd if="$disk" bs=512 skip=1 count=1 2>/dev/null | "$bb" sha256sum)
                         reply "data linux.lba1=${ref%% *}"
@@ -109,6 +110,9 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         [ -r "$chosen/k0,file" ] || continue
                         path=$("$bb" cat "$chosen/k0,file")
                         reply "data linux.file.path=$path"
+                        "$bb" blockdev --setro "/dev/${app##*/}" || continue
+                        [ "$("$bb" blockdev --getro "/dev/${app##*/}")" = 1 ] || continue
+                        reply "data linux.file.readonly=1"
                         if "$bb" timeout -t 4 "$bb" mount -t ext4 -o ro,noload,nodev,nosuid,noexec \
                             "/dev/${app##*/}" /reference; then
                             file=/reference$path
