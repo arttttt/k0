@@ -27,6 +27,10 @@ pub struct Status {
     pub command: u32,
     pub irq: u32,
     pub response: u32,
+    /// Raw TRAN_SPEED for comparison with the card's CSD in Linux.
+    pub csd_speed: u8,
+    /// The /8 divider was confirmed during this session.
+    pub fast: bool,
 }
 
 pub struct Session<'a, R: Port, T: Timer> {
@@ -67,6 +71,23 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
         self.timer.delay(us).then_some(()).ok_or(Error::Timeout)
     }
 
+    #[cfg(feature = "fast-emmc")]
+    fn set_read_clock(&mut self, max_hz: u32) -> Result<(), Error> {
+        // The SoC adapter checks the inherited 51 MHz source. Keep the
+        // card in one-bit legacy SDR and change only the host divider.
+        if max_hz < 51_000_000 / 8 {
+            return Ok(());
+        }
+        self.wait(PRESENT, 3, 0)?;
+        self.io.write16(CLOCK, 0);
+        self.io.write16(CLOCK, 0x0401); // Divider field 4 encodes /8.
+        self.wait(CLOCK, 0xffc7, 0x0403)?;
+        self.io.write16(CLOCK, 0x0405);
+        self.wait(CLOCK, 0xffc7, 0x0407)?;
+        self.status.fast = true;
+        Ok(())
+    }
+
     fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error> {
         use Command::*;
         self.status.command = cmd as u32;
@@ -88,7 +109,15 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
         // Tegra consumes transfer mode and command in a single transaction.
         self.io.write(COMMAND, flags);
         self.event(1)?;
-        let response = self.io.read(RESPONSE);
+        let response = if cmd == Csd {
+            // SDHCI strips R2's CRC byte. RESPONSE3 holds CSD[127:104]
+            // and the top byte of RESPONSE2 holds CSD[103:96].
+            let speed = self.io.read(RESPONSE + 8) >> 24;
+            self.status.csd_speed = speed as u8;
+            (self.io.read(RESPONSE + 12) << 8) | speed
+        } else {
+            self.io.read(RESPONSE)
+        };
         self.status.response = response;
         if matches!(mode, 0x1a | 0x1b) && response & 0xfff9_a080 != 0 {
             return Err(Error::Card);
@@ -150,6 +179,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         status: &mut Status,
         run: impl FnOnce(&mut Session<'_, R, T>) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        *status = Status::default();
         let io = &*self.io;
         let timer = self.timer;
         let control = io.read(CONTROL);

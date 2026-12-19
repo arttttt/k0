@@ -1,8 +1,8 @@
 """Run the ARM image against a single-block SDMMC4 register model."""
 
+import argparse
 import struct
 import subprocess
-import sys
 import tempfile
 import zipfile
 import zlib
@@ -96,7 +96,11 @@ def volume(path, missing, archived, inspect, broken):
         return image.read_bytes()
 
 
-def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=False, broken=False):
+def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=False,
+          broken=False, speed=0x32):
+    directory = args.directory
+    # Test fixtures use 0x32 (25 MHz), 0x69 (6 MHz) and reserved codes.
+    switch = args.fast and speed == 0x32 and fault not in ("ext", "area")
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     base, dt = 0x80a00000, 0x82000000
@@ -125,12 +129,13 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
     put(mmc + 0x3c, 4 << 16)
     ext = bytearray(512)
     ext[192] = 7
+    if fault == "area":
+        ext[179] = 1  # Selected partition is not the user area.
     struct.pack_into("<I", ext, 212, 0x0747c000)
     app = b"k0,app\0" in tree
     sector = bytearray(bytes(range(256)) * 2)
     struct.pack_into("<H", sector, 56, 0xef53)
-    label = sys.argv[2] if len(sys.argv) > 2 else "APP"
-    blocks = gpt(count, corrupt, mismatch, label) if app else {1: sector}
+    blocks = gpt(count, corrupt, mismatch, args.label) if app else {1: sector}
     expected = list(blocks)
     if app and b"k0,sector\0" in tree:
         expected.insert(0, 1)
@@ -151,6 +156,7 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
         expected.append(2050)
     reads = []
     commands = []
+    clocks = []
     fifo = b""
     irq = now = depth = 0
     resets = []
@@ -168,8 +174,10 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
                 now += 1000
                 put(addr, now)
             elif offset == 0x2c:
-                clock = reg(offset) & 0x00ffffff
-                put(addr, clock | ((clock & 1) << 1))
+                clock = reg(offset) & 0x00fffffd
+                if clock & 1 and not (fault == "clock" and clock & 0xff00 == 0x0400):
+                    clock |= 2
+                put(addr, clock)
             elif offset == 0x30:
                 put(addr, irq)
             elif offset == 0x24:
@@ -183,15 +191,28 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
             return
         if offset == 0x30:
             irq &= ~value
+        elif offset == 0x2c:
+            assert size == 2
+            clocks.append(value)
+            if value == 0x0401:
+                assert commands[-1] == 8 and not fifo and not irq
+            if value == 0x0405:
+                assert reg(0x2c) & 0xffff == 0x0403
         elif offset == 0x2f:
             resets.append(value)
         elif offset == 0x0c:
             cmd = value >> 24
             commands.append(cmd)
             assert reg(0x3c) >> 16 == 0
-            assert reg(0x2c) & 5 == 5
+            clock = 0x0405 if switch and cmd == 17 else 0x4005
+            assert reg(0x2c) & 0xfffd == clock
+            assert reg(0x28) & 0x3e == 0
             assert not fifo and not irq
             put(mmc + 0x10, 0xc0ff8080 if cmd == 1 else 0x900)
+            if cmd == 9:
+                # R2 with CRC stripped. Only RESPONSE2[31:24] has TRAN_SPEED.
+                put(mmc + 0x18, (speed << 24) | 0x123400)
+                put(mmc + 0x1c, 0x00901200)
             irq = 1
             if cmd in (8, 17):
                 assert value & 0xffff == 0x10  # PIO read, no DMA
@@ -202,33 +223,43 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
                     assert lba in blocks
                 else:
                     assert lba == 0
-                if fault:
+                if (fault == "ext" and cmd == 8) or (fault == "read" and cmd == 17):
                     irq = 0x00608021
                 else:
                     fifo = ext if cmd == 8 else blocks[lba]
                     irq |= 32
         else:
-            assert offset in (4, 8, 0x28, 0x2c, 0x34, 0x38, 0x3e)
+            assert offset in (4, 8, 0x28, 0x34, 0x38, 0x3e)
 
     cpu.hook_add(UC_HOOK_MEM_WRITE, stack, begin=base, end=base + len(payload) - 1)
     for start, end in ((mmc, mmc + 511), (timer, timer + 3)):
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, io, begin=start, end=end)
     cpu.emu_start(base, entry, count=6000000)
     assert cpu.reg_read(UC_ARM_REG_PC) == entry
-    if check_file:
+    if fault == "read":
+        assert reads == expected[:1]
+    elif check_file:
         assert reads[:len(expected)] == expected
         extra = reads[len(expected):]
         assert 0 < len(extra) <= 256 and all(2048 <= lba <= 6143 for lba in extra)
     else:
         assert reads == ([] if fault else expected), reads
     assert commands == [0, 1, 2, 3, 9, 7, 13, 8] + [17] * len(reads)
+    change = []
+    if switch:
+        change = [0, 0x0401] if fault == "clock" else [0, 0x0401, 0x0405]
+    assert clocks == [0, 0x4001, 0x4005] + change + [0, 0x0101], clocks
     assert not fifo and not irq
     assert resets == ([6] if fault else [])
     assert reg(0x28) == 0xf20 and reg(0x3c) == 4 << 16
     assert reg(0x2c) & 0xffff == 0x103
     assert reg(0x34) == reg(0x38) == 0
     result = cpu.mem_read(dt, len(tree))
-    if fault:
+    if fault in ("clock", "area"):
+        assert sector not in result and b"00000000 00000008 00000002" in result
+    elif fault == "read":
+        assert sector not in result and b"00000000 00000011 00608021" in result
+    elif fault == "ext":
         assert sector not in result and b"00000000 00000008 00608021" in result
     elif corrupt or mismatch:
         assert sector not in result
@@ -254,17 +285,27 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
 
 
 if __name__ == "__main__":
-    directory = Path(sys.argv[1])
-    depth = max(check(directory, fault) for fault in (False, True))
-    if b"k0,app\0" in sections(directory / "control.img")[1]:
-        depth = max(depth, check(directory, False, corrupt=True))
-        depth = max(depth, check(directory, False, count=29))
-        depth = max(depth, check(directory, False, count=29, mismatch=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("label", nargs="?", default="APP")
+    parser.add_argument("--fast", action="store_true", help="expect the fast-emmc feature")
+    args = parser.parse_args()
+    tree = sections(args.directory / "control.img")[1]
+    depth = max(check(args, fault) for fault in (None, "ext", "read"))
+    if args.fast:
+        depth = max(depth, check(args, "clock"), check(args, "area"))
+        for speed in (0x69, 0xff):
+            depth = max(depth, check(args, speed=speed))
+        print("Read divider, stabilization timeout and slow/unknown CSD fallback verified")
+    if b"k0,app\0" in tree:
+        depth = max(depth, check(args, corrupt=True))
+        depth = max(depth, check(args, count=29))
+        depth = max(depth, check(args, count=29, mismatch=True))
         print("Partition sector 2, partial tables, CRC and copy disagreement verified")
-    if b"k0,file-data\0" in sections(directory / "control.img")[1]:
-        depth = max(depth, check(directory, False, missing=True))
+    if b"k0,file-data\0" in tree:
+        depth = max(depth, check(args, missing=True))
         print("ext4 payload, missing target and skipped reads verified")
-    if b"k0,sections\0" in sections(directory / "control.img")[1]:
-        depth = max(depth, check(directory, False, broken=True))
+    if b"k0,sections\0" in tree:
+        depth = max(depth, check(args, broken=True))
         print("Section bounds, prefixes and failure cleanup verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")

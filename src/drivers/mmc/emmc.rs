@@ -28,8 +28,25 @@ pub enum Error {
 }
 
 pub trait Host {
+    /// CMD9 returns CSD[127:96], including TRAN_SPEED in the low byte.
     fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error>;
     fn delay(&self, us: u32) -> Result<(), Error>;
+
+    /// Called only after identification. A zero limit keeps the current clock.
+    #[cfg(feature = "fast-emmc")]
+    fn set_read_clock(&mut self, max_hz: u32) -> Result<(), Error>;
+}
+
+/// CSD TRAN_SPEED is a four-bit multiplier times a three-bit unit.
+/// Reserved encodings keep the identification clock.
+#[cfg(any(feature = "fast-emmc", test))]
+fn transfer_hz(speed: u8) -> u32 {
+    const TENTHS: [u32; 16] = [0, 10, 12, 13, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80];
+    const UNIT: [u32; 8] = [10_000, 100_000, 1_000_000, 10_000_000, 0, 0, 0, 0];
+    if speed & 0x80 != 0 {
+        return 0;
+    }
+    TENTHS[(speed >> 3) as usize] * UNIT[(speed & 7) as usize]
 }
 
 /// Only a successful identification grants access to the block reader.
@@ -61,7 +78,7 @@ impl<'a, H: Host> UserArea<'a, H> {
         }
         host.command(Cid, 0, None)?;
         host.command(SetRca, RCA, None)?;
-        host.command(Csd, RCA, None)?;
+        let _csd = host.command(Csd, RCA, None)?;
         host.command(Select, RCA, None)?;
         if host.command(Status, RCA, None)? & 0x1f00 != 0x900 {
             return Err(Error::NotReady);
@@ -73,6 +90,8 @@ impl<'a, H: Host> UserArea<'a, H> {
             return Err(Error::UnsupportedArea);
         }
         let sectors = u32::from_le_bytes([ext[212], ext[213], ext[214], ext[215]]);
+        #[cfg(feature = "fast-emmc")]
+        host.set_read_clock(transfer_hz(_csd as u8))?;
         Ok(Self { host, sectors })
     }
 }
@@ -102,6 +121,8 @@ mod tests {
     struct Card {
         commands: Vec<Command>,
         fault: u8,
+        #[cfg(feature = "fast-emmc")]
+        clock_limit: Option<u32>,
     }
 
     impl Host for Card {
@@ -118,6 +139,7 @@ mod tests {
                 OpCond if self.commands.len() == 2 || self.fault == 6 => Ok(0),
                 OpCond if self.fault == 1 => Ok(0x8000_0000),
                 OpCond => Ok(0xc000_0000),
+                Csd => Ok(0x9012_0032),
                 Status if self.fault == 2 => Ok(0x800),
                 Status => Ok(0x900),
                 ExtCsd => {
@@ -141,6 +163,23 @@ mod tests {
             assert!(matches!(us, 2000 | 10000));
             Ok(())
         }
+
+        #[cfg(feature = "fast-emmc")]
+        fn set_read_clock(&mut self, max_hz: u32) -> Result<(), Error> {
+            assert_eq!(self.commands.last(), Some(&Command::ExtCsd));
+            assert!(self.clock_limit.replace(max_hz).is_none());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn decode_legacy_speed_or_keep_identification_clock() {
+        assert_eq!(transfer_hz(0x32), 25_000_000);
+        assert_eq!(transfer_hz(0x69), 6_000_000);
+        assert_eq!(transfer_hz(0x71), 7_000_000);
+        for invalid in [0, 2, 0x34, 0x37, 0xb2, 0xff] {
+            assert_eq!(transfer_hz(invalid), 0);
+        }
     }
 
     #[test]
@@ -152,6 +191,8 @@ mod tests {
         assert_eq!(card.sectors(), 2);
         card.read(1, &mut block).unwrap();
         assert_eq!(block[0], 42);
+        #[cfg(feature = "fast-emmc")]
+        assert_eq!(host.clock_limit, Some(25_000_000));
         assert_eq!(
             host.commands,
             [
@@ -172,6 +213,8 @@ mod tests {
                 UserArea::identify(&mut host).and_then(|mut card| card.read(1, &mut block));
             assert!(result.is_err());
             assert!(!host.commands.contains(&Command::Read));
+            #[cfg(feature = "fast-emmc")]
+            assert_eq!(host.clock_limit.is_some(), fault == 5);
             assert_eq!(block, [0; 512]);
             if fault == 6 {
                 assert_eq!(host.commands.len(), 101);
