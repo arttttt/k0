@@ -5,6 +5,8 @@ use crate::drivers::{Registers, Timer};
 pub mod calibration;
 #[cfg(feature = "panel")]
 pub mod command;
+#[cfg(feature = "panel")]
+pub mod prepare;
 pub mod state;
 
 #[cfg(feature = "logo")]

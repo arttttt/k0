@@ -2,6 +2,8 @@
 //! The transport owns DCS and video. This driver never enables the light.
 use crate::drivers::Timer;
 
+pub mod dcs;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
     Avdd,

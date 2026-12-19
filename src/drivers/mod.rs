@@ -1,5 +1,7 @@
 //! Protocols use only the register and time capabilities they need.
 
+#[cfg(feature = "panel")]
+pub mod backlight;
 #[cfg(feature = "display")]
 pub mod display;
 #[cfg(feature = "display")]

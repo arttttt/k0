@@ -2,6 +2,8 @@
 use crate::hardware::Firmware;
 use k0::boot::{Error, MemoryMap};
 
+#[cfg(feature = "display")]
+mod pins;
 #[cfg(feature = "logo")]
 mod logo;
 #[cfg(any(feature = "logo", all(feature = "ext4", feature = "android")))]
@@ -51,9 +53,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
 
             #[cfg(feature = "display")]
             if _fields.display == DisplayRequest::PanelState {
-                // PH3 reset, PI4 VSP, PS2 VSN, PBB4 backlight supply.
-                let pins = [(59, 0x21c), (68, 0x24c), (146, 0x2e4), (220, 0x29c)];
-                let (power, head) = clocks.panel_state(&timer, pins, (1536, 2048));
+                let (power, head) = clocks.panel_state(&timer, pins::PANEL, (1536, 2048));
                 trace.panel_state(power, head);
                 trace.after_display(timer.now());
                 return;

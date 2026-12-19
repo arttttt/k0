@@ -24,12 +24,13 @@ const PADS: [usize; 12] = [
 ];
 const SELECT: u32 = 1 << 21;
 const CLOCK: u32 = SELECT | (1 << 8) | 2;
-const OVERRIDE: u32 = 1 << 30;
+const CTRL_RESET: u32 = 0x2a00_0000;
 const START: u32 = 1;
 const AUTO: u32 = 1 << 1;
 const ACTIVE: u32 = 1;
 const DONE: u32 = 1 << 16;
-const DONE_FLAGS: u32 = 0xf1f0_0000 | DONE;
+// Tegra124 exposes DSIA/B and CSIA..E. The second group uses CSIC/D.
+const DONE_FLAGS: u32 = 0x31f0_0000 | DONE;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Group {
@@ -64,6 +65,31 @@ fn check_engine(io: &impl Registers) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_entry(io: &impl Registers) -> Result<(), Error> {
+    // T124 resets *all* data and clock selectors to SELECT. Also accept
+    // a fully cleared bank. Never infer ownership from either pattern.
+    let settings = [
+        read(io, CTRL)?,
+        read(io, BIAS0)?,
+        read(io, BIAS1)?,
+        read(io, BIAS2)?,
+    ];
+    let expected = match settings {
+        [CTRL_RESET, 0, 0, 2] => SELECT,
+        [0, 0, 0, 0] => 0,
+        _ => return Err(Error::Busy),
+    };
+    if read(io, STATUS)? != 0 {
+        return Err(Error::Busy);
+    }
+    for reg in PADS {
+        if read(io, reg)? != expected {
+            return Err(Error::Busy);
+        }
+    }
+    Ok(())
+}
+
 fn check_host(io: &impl Registers, group: Group) -> Result<(), Error> {
     // POWER_CONTROL, CONTROL, TRIGGER and GANGED_MODE_CONTROL.
     for reg in [0x0b, 0x10, 0x13, 0x53] {
@@ -76,8 +102,15 @@ fn check_host(io: &impl Registers, group: Group) -> Result<(), Error> {
     if read(io, 4 * 0x15)? & 0x31f != 0 {
         return Err(Error::HostActive(group));
     }
-    for reg in [0x4b, 0x4f, 0x50, 0x51, 0x52] {
-        read(io, reg * 4)?;
+    let pads = [
+        read(io, 4 * 0x4b)?,
+        read(io, 4 * 0x4f)?,
+        read(io, 4 * 0x50)?,
+        read(io, 4 * 0x51)?,
+        read(io, 4 * 0x52)?,
+    ];
+    if pads != [0; 5] && pads != [0x010f_010f, 0, 0, 0x1000_0000, 0] {
+        return Err(Error::HostActive(group));
     }
     Ok(())
 }
@@ -144,7 +177,7 @@ fn run(io: &impl Registers, timer: &impl Timer, group: Group) -> Result<(), Erro
 
     // Noise filter 10, prescaler 2, clock enable override.
     check_engine(io)?;
-    let ctrl = (read(io, CTRL)? & !(0x3f << 24)) | (10 << 26) | (2 << 24) | (1 << 4);
+    let ctrl = CTRL_RESET | (1 << 4);
     io.write(CTRL, ctrl);
     if read(io, CTRL)? != ctrl {
         return Err(Error::Selection(group));
@@ -179,7 +212,9 @@ fn run(io: &impl Registers, timer: &impl Timer, group: Group) -> Result<(), Erro
     Err(Error::Timeout(group))
 }
 
-/// Calibrate both groups before enabling either DSI host.
+/// Calibrate both groups before enabling either DSI host. The caller
+/// must own MIPI_CAL and every shared CSI pad exclusively, even when
+/// the selector bank matches the documented reset values.
 pub fn calibrate(
     mipi: &mut impl Registers,
     a: &mut impl Registers,
@@ -188,12 +223,7 @@ pub fn calibrate(
 ) -> Result<(), Error> {
     check_host(a, Group::A)?;
     check_host(b, Group::B)?;
-    check_engine(mipi)?;
-    for reg in PADS {
-        if read(mipi, reg)? & (SELECT | OVERRIDE) != 0 {
-            return Err(Error::Busy);
-        }
-    }
+    check_entry(mipi)?;
     power_bias(mipi)?;
     prepare_pads(a, Group::A)?;
     run(mipi, timer, Group::A)?;
@@ -252,6 +282,27 @@ mod tests {
         }
     }
 
+    impl Bank {
+        fn mipi_reset() -> Self {
+            let m = Self::default();
+            m.regs[0].set(0x2a00_0000);
+            m.regs[1].set(u32::MAX); // Disabled auto-calibration period.
+            m.regs[0x18].set(2);
+            for idx in [5, 6, 7, 8, 9, 14, 15, 25, 26, 27, 28, 29] {
+                m.regs[idx].set(0x0020_0000);
+            }
+            m
+        }
+
+        fn dsi_reset() -> Self {
+            let dsi = Self::default();
+            dsi.regs[0x0f].set(0x43);
+            dsi.regs[0x4b].set(0x010f_010f);
+            dsi.regs[0x51].set(0x1000_0000);
+            dsi
+        }
+    }
+
     impl Registers for Bank {
         fn read(&self, reg: usize) -> u32 {
             self.regs[reg / 4].get()
@@ -259,6 +310,24 @@ mod tests {
 
         fn write(&self, reg: usize, value: u32) {
             self.writes.set(self.writes.get() + 1);
+            // T124 readback fields. START and DONE use the special
+            // trigger and write-one-to-clear behavior below.
+            let mask = match reg {
+                0x00 => 0x3f00_0013,
+                0x08 => 0x31f1_0000,
+                0x14..=0x24 | 0x38 | 0x3c => 0x403f_1f1f,
+                0x58 => 3,
+                0x5c => 0x0707_0707,
+                0x60 => 0x0007_ff77,
+                0x64..=0x74 => 0x4020_1f1f,
+                0x12c => 0x010f_010f,
+                0x13c => 0x7777,
+                0x140 => 0x0007_7777,
+                0x144 => 0x1001_3333,
+                0x148 => 0x10f1_0f11,
+                _ => panic!("unexpected register write"),
+            };
+            assert_eq!(value & !mask, 0);
             if self.ignore == Some(reg) {
                 return;
             }
@@ -288,23 +357,50 @@ mod tests {
     }
 
     #[test]
-    fn both_groups_get_fresh_completion_and_bias_remains_powered() {
-        let (mut m, mut a, mut b) = (Bank::default(), Bank::default(), Bank::default());
-        let timer = Clock::default();
+    fn bias_update_preserves_pull_down_and_spare_fields() {
+        let m = Bank::default();
         m.regs[0x16].set(2);
         m.regs[0x17].set(0x0005_0607);
         m.regs[0x18].set(0x0007_0172);
-        m.regs[2].set(DONE);
-        calibrate(&mut m, &mut a, &mut b, &timer).unwrap();
-        assert_eq!(m.starts.get(), 2);
-        assert_eq!(timer.now(), 89);
+        power_bias(&m).unwrap();
         assert_eq!(m.read(0x58), 1);
         assert_eq!(m.read(0x5c), 0x0005_0307);
         assert_eq!(m.read(0x60), 0x100);
-        for host in [a, b] {
-            assert_eq!(host.writes.get(), 5);
-            assert_eq!(host.read(0x140), 0x77110);
-            assert_eq!(host.read(0x144), 0x3333);
+    }
+
+    #[test]
+    fn reset_and_cleared_banks_both_complete_without_disabling_bias() {
+        for (mut m, mut a, mut b) in [
+            (Bank::mipi_reset(), Bank::dsi_reset(), Bank::dsi_reset()),
+            (Bank::default(), Bank::default(), Bank::default()),
+        ] {
+            let timer = Clock::default();
+            calibrate(&mut m, &mut a, &mut b, &timer).unwrap();
+            assert_eq!(m.starts.get(), 2);
+            assert_eq!(timer.now(), 89);
+            assert_eq!(m.read(0x00), 0x2a00_0010);
+            assert_eq!(m.read(0x58), 1);
+            assert_eq!(m.read(0x5c), 0x300);
+            assert_eq!(m.read(0x60), 0);
+            for host in [a, b] {
+                assert_eq!(host.writes.get(), 5);
+                assert_eq!(host.read(0x12c), 0);
+                assert_eq!(host.read(0x140), 0x77110);
+                assert_eq!(host.read(0x144), 0x3333);
+            }
+        }
+    }
+
+    #[test]
+    fn mixing_reset_and_cleared_fields_is_rejected_before_writes() {
+        for reg in [CTRL, BIAS0, BIAS1, BIAS2, STATUS].into_iter().chain(PADS) {
+            let mut m = Bank::mipi_reset();
+            let (mut a, mut b) = (Bank::dsi_reset(), Bank::dsi_reset());
+            let bit = if PADS.contains(&reg) { SELECT } else { 1 };
+            m.regs[reg / 4].set(m.read(reg) ^ bit);
+            let result = calibrate(&mut m, &mut a, &mut b, &Clock::default());
+            assert_eq!(result, Err(Error::Busy));
+            assert_eq!(m.writes.get() + a.writes.get() + b.writes.get(), 0);
         }
     }
 
@@ -315,11 +411,13 @@ mod tests {
             (true, 0x10, 0x3032, Error::HostActive(Group::B)),
             (true, 0x13, 2, Error::HostActive(Group::B)),
             (true, 0x53, 1, Error::HostActive(Group::B)),
+            (true, 0x51, 0x1000_0000, Error::HostActive(Group::B)),
             (true, 0x4b, u32::MAX, Error::Unavailable),
             (false, 0, AUTO, Error::Busy),
             (false, 2, ACTIVE, Error::Busy),
             (false, 7, SELECT, Error::Busy),
-            (false, 0x1c, OVERRIDE, Error::Busy),
+            (false, 0x1c, 1 << 30, Error::Busy),
+            (false, 0x1b, 0x102, Error::Busy),
             (false, 0x18, u32::MAX, Error::Unavailable),
         ] {
             let (mut m, mut a, mut b) = (Bank::default(), Bank::default(), Bank::default());
