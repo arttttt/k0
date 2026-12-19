@@ -4,8 +4,14 @@ from pathlib import Path
 import struct
 import sys
 
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+
+
+def check_alignment(cpu, access, addr, size, value, data):
+    if addr % min(size, 4):
+        raise AssertionError(f"Unaligned {size}-byte access at {addr:#x}, "
+                             f"PC {cpu.reg_read(UC_ARM_REG_PC):#x}")
 
 
 def sections(path):
@@ -17,6 +23,7 @@ def sections(path):
 
 def exercise(payload, prefix, tree, expected, base, dtb):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_alignment)
     # Clocks and power domains off. Accesses to SDMMC or DC would fault.
     for addr in (0x60005000, 0x60006000, 0x7000e000):
         cpu.mem_map(addr, 4096)

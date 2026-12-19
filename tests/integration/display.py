@@ -7,13 +7,14 @@ from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM
 from unicorn.arm_const import UC_ARM_REG_R2, UC_ARM_REG_PC
 
-from arm_handoff import sections
+from arm_handoff import check_alignment, sections
 
 
 def check(directory, live):
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_alignment)
     base, dt = 0x80a00000, 0x82000000
     dc, timer = 0x54200000, 0x60005010
     for addr, size in ((base, len(payload)), (dt, len(tree)), (dc, 0x3000),
