@@ -113,6 +113,32 @@ def simulate(helper):
     print("Mock ACM setup, retry, existing gadgets and rejected inputs verified")
 
 
+def check_memory(memory):
+    """Model the common Linux view without any k0 diagnostic properties."""
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        chosen = root / "proc/device-tree/chosen"
+        chosen.mkdir(parents=True)
+        (chosen / "linux,initrd-start").write_bytes(bytes.fromhex("82000000"))
+        (chosen / "linux,initrd-end").write_bytes(bytes.fromhex("820bb87f"))
+        (root / "proc/cmdline").write_text("mem=2006M@2048M unrelated=ignored\n")
+        (root / "proc/iomem").write_text("80000000-fd5fffff : System RAM\n")
+        (root / "sys/firmware").mkdir(parents=True)
+        (root / "sys/firmware/fdt").write_bytes(bytes.fromhex("d00dfeed00014b18"))
+        script = memory.decode().replace("/proc/", "./proc/").replace("/sys/", "./sys/")
+        mock = 'bb=mock\nmock() { "$@"; }\nreply() { echo "$*"; }\n'
+        result = subprocess.run(["sh", "-c", mock + script], cwd=root,
+                                capture_output=True, text=True, check=True)
+        assert sorted(result.stdout.splitlines()) == sorted([
+            "data dt.chosen/linux,initrd-start=82000000",
+            "data dt.chosen/linux,initrd-end=820bb87f",
+            "data dt.header=d00dfeed00014b18",
+            "data linux.mem=2006M@2048M",
+            "data iomem.80000000-fd5fffff=System RAM",
+        ]), result
+    print("Release memory report verified without a probe map in the Linux tree")
+
+
 def check_pair(directory, helper):
     _, ram, tree = sections(directory / "control.img")
     assert (ram, tree) == sections(directory / "k0.img")[1:]
@@ -127,6 +153,15 @@ def check_pair(directory, helper):
     control = subprocess.check_output(["cpio", "-i", "--quiet", "--to-stdout", "bin/control"],
                                       input=cpio)
     assert control.count(HELPER.with_name("release-status.sh").read_bytes()) == 1
+    memory = HELPER.with_name("entry-map.sh").read_bytes()
+    enabled = b"k0,entry-map\0" in tree
+    assert control.count(memory) == int(enabled)
+    release = directory / "release-control.img"
+    if release.exists():
+        _, release_ram, release_tree = sections(release)
+        assert release_ram == ram and b"k0,entry-map\0" not in release_tree
+    if enabled:
+        check_memory(memory)
     subprocess.run(["/bin/sh", "-n"], input=control, check=True)
     print("Identical initramfs and embedded ACM helper verified in both images")
 

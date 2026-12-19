@@ -22,7 +22,7 @@ def run(*cmd, **kwargs):
     return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, **kwargs).stdout
 
 
-def ramdisk(work, obj, archive, inputs, recipe, revision, acm):
+def ramdisk(work, obj, archive, inputs, recipe, revision, acm, entry_map):
     # Repack only the standalone init, avoiding storage and module dependencies.
     cpio = gzip.decompress(archive)
     for name in ("bin/busybox", "bin/bootloader", "bin/control", "init"):
@@ -49,39 +49,14 @@ def ramdisk(work, obj, archive, inputs, recipe, revision, acm):
             if acm:
                 status = Path(__file__).with_name("release-status.sh").read_bytes()
                 data = data.replace(anchor, anchor + b"\n" + status)
+            if entry_map:
+                memory = Path(__file__).with_name("entry-map.sh").read_bytes()
+                data = data.replace(anchor, anchor + b"\n" + memory)
             data = data.replace(anchor, anchor + b"""
                 field boot_id /proc/sys/kernel/random/boot_id
                 probe=$("$bb" cat /proc/device-tree/chosen/k0,probe 2>/dev/null)
                 reply "data k0=$probe"
                 chosen=/proc/device-tree/chosen
-                if [ -r "$chosen/k0,entry-map" ]; then
-                    for prop in "$chosen"/k0,entry-map "$chosen"/linux,initrd-* \
-                            /proc/device-tree/memory*/reg /proc/device-tree/reserved-memory/*/reg; do
-                        [ -f "$prop" ] || continue
-                        value=$("$bb" hexdump -v -n 128 -e '1/1 "%02x"' "$prop")
-                        reply "data dt.${prop#/proc/device-tree/}=$value"
-                    done
-                    if [ -r /sys/firmware/fdt ]; then
-                        header=$("$bb" hexdump -v -n 128 -e '1/1 "%02x"' /sys/firmware/fdt)
-                        reply "data dt.header=$header"
-                    fi
-                    for arg in $("$bb" cat /proc/cmdline); do
-                        case "$arg" in
-                            mem=*|lp0_vec=*|tegra_fbmem=*|nvdumper*=*|tsec*=*|tzram*=*|ramoops*=*)
-                                reply "data linux.$arg" ;;
-                        esac
-                    done
-                    while read -r region colon label; do
-                        case "$label" in
-                            "System RAM"|"Kernel "*|reserved|ramoops*|framebuffer*)
-                                reply "data iomem.$region=$label" ;;
-                        esac
-                    done </proc/iomem
-                    for dev in /sys/block/mmcblk[0-9]; do
-                        read -r type < "$dev/device/type" || continue
-                        [ "$type" = MMC ] && field linux.csd "$dev/device/csd"
-                    done
-                fi
                 if [ -r "$chosen/k0,verify" ]; then
                     result=$("$bb" hexdump -v -e '1/1 "%02x"' "$chosen/k0,verify")
                     reply "data k0.verify=$result"
@@ -410,7 +385,8 @@ def main():
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         work = Path(tmp).resolve()
-        initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"], args.acm)
+        initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"],
+                         args.acm, args.entry_map)
         (work / "init.gz").write_bytes(initrd)
         extra = b''
         if args.entry_map:
