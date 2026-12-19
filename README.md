@@ -43,7 +43,9 @@ The optional `ext4` reader pulls in `storage`. Its tests require
 See [file verification](tools/mocha/README.md#file-verification)
 for the supported subset and how to select a path. Add the separate
 [ZIP module](tools/mocha/README.md#archive-member-verification) to
-inspect a stored member without buffering the archive.
+inspect a stored member without buffering the archive. The optional
+[Android image reader](tools/mocha/README.md#boot-image-sections)
+checks section boundaries on either byte source.
 
 Each build produces one image in `out/<board>/`. The directory contains
 `k0.bin` (including the zImage), `k0.elf` and `k0.map`. Without `ZIMAGE`

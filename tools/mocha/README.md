@@ -237,6 +237,57 @@ neither the payload CRC nor the release signature in this diagnostic.
 The test exercises the first 4096 bytes at most. It does not boot the
 archive member.
 
+### Boot image sections
+
+Run the same paired test with `--sections` to inspect a legacy Android
+boot image. With a standalone file, omit `--member` and the ZIP module.
+The ARM model uses `/kernels/kernel-1/boot.img` for the standalone case.
+
+```sh
+make MODULES="ext4 zip android display" host-test
+make MODULES="ext4 zip android display" ZIMAGE="$BUILD/zImage"
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
+    --read-app --file /kernels/kernel-1/kernel.zip --member boot.img --sections
+# Set NONCE to the printed directory name.
+python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/emmc.py "out/probe/$NONCE"
+```
+
+Require the same archive checks and empty control as above. The
+candidate returns `k0.file.result=216`. The first 24 bytes encode
+three little-endian pairs of image-relative offset and unpadded size.
+The next 192 bytes hold 64 bytes from each section, in kernel, ramdisk
+and DTB order. Compare `k0.sections` and `k0.file.sha256` to this host
+reference for a release with a 2048-byte page.
+
+```sh
+python3 - "$ARCHIVE" <<'PY'
+import hashlib, struct, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    image = archive.read("boot.img")
+assert image[:8] == b"ANDROID!"
+kernel, _, ramdisk, _, second, _, _, page, tree = struct.unpack_from("<9I", image, 8)
+assert page == 2048 and second == 0
+ranges = samples = b""
+offset = page
+for size in (kernel, ramdisk, tree):
+    assert size >= 64
+    ranges += struct.pack("<II", offset, size)
+    samples += image[offset:offset+64]
+    offset += (size + page - 1) // page * page
+assert offset == len(image)
+print("k0.sections=" + ranges.hex())
+print("k0.file.sha256=" + hashlib.sha256(ranges + samples).hexdigest())
+PY
+```
+
+The supported layout has a separate DTB, no second stage, a zero
+reserved word at offset 44 and a page size of 2, 4, 8 or 16 KiB.
+The diagnostic requires a standalone ARM zImage, a gzip prefix and a
+DTB with a matching declared size. An error clears the output and the
+embedded boot continues. These samples do not verify the full contents,
+image ID, target compatibility or release signature.
+
 ### Trace fields
 
 The `k0.trace` line contains zero-based hexadecimal fields. Dashes mean

@@ -19,12 +19,12 @@ binary
   hardware/soc      → hardware/entry, driver interfaces
 
 library
-  probe             → drivers, storage, fs, zip, linux
+  probe             → drivers, storage, fs, zip, android, linux
   drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
   drivers/display   → drivers::{Registers, Timer}
   linux             → boot, fs::valid_path (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
-  zip               → storage::ReadAt
+  zip, android      → storage::ReadAt
   boot, storage     → core
 ```
 
@@ -59,6 +59,7 @@ library
 | Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
 | Resolve a path and map file offsets to sectors | [fs](../src/fs/) | Partition selection, executable selection |
 | Resolve a stored archive member and translate byte offsets | [zip](../src/zip.rs) | Filesystem paths, boot image formats |
+| Derive section offsets and sizes in a boot image | [android](../src/android.rs) | Physical destinations, handoff, archive discovery |
 | Request optional measurements and encode results | [probe](../src/probe/) | Required boot validation, hardware cleanup |
 
 The compiler enforces the library/binary split. Dependencies between
@@ -108,6 +109,12 @@ sector. Opening a ZIP member borrows that file and returns another
 `ReadAt`. The member checks the requested range before adding its
 start offset. A consumer of image bytes can use the same interface
 for a standalone file and a stored archive member.
+
+The Android reader returns offsets relative to the image. An offset
+is never a physical destination. The reader checks section layout and
+padding against the source length. The diagnostic checks the signatures
+of the individual payload formats. Neither decides where to place or
+execute the image.
 
 The file lookup and all member reads share the same I/O budget. A read
 error invalidates the entire destination, including bytes copied before
