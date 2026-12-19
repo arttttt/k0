@@ -6,6 +6,31 @@ pub struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
+    /// Render a complete opaque frame directly into the caller's storage.
+    #[cfg(feature = "panel")]
+    pub(super) fn render(
+        width: u16,
+        height: u16,
+        output: &'a mut [u8],
+        rgb: impl Fn(u16, u16) -> [u8; 3],
+    ) -> Option<Self> {
+        let stride = usize::from(width).checked_mul(4)?;
+        if output.is_empty() || stride.checked_mul(usize::from(height))? != output.len() {
+            return None;
+        }
+        for (y, row) in (0..height).zip(output.chunks_exact_mut(stride)) {
+            for (x, pixel) in (0..width).zip(row.as_chunks_mut::<4>().0) {
+                let [r, g, b] = rgb(x, y);
+                *pixel = [r, g, b, 255];
+            }
+        }
+        Some(Self {
+            pixels: output,
+            width,
+            height,
+        })
+    }
+
     /// Each run is a nonzero little-endian u16 count followed by RGBA.
     pub fn decode(width: u16, height: u16, encoded: &[u8], output: &'a mut [u8]) -> Option<Self> {
         let bytes = usize::from(width)

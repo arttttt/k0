@@ -1,0 +1,344 @@
+//! One frame on an exclusively owned, freshly reset Tegra124 head.
+//! The caller owns a DC-visible, contiguous, coherent physical allocation
+//! until STOP and window disable have been confirmed in the active bank.
+use super::{ACCESS, ACTIVATE, ENABLE, HEADER, Mode, OPTIONS, WINDOW_A, active, commit};
+use crate::drivers::{Registers, Timer, display::Frame};
+
+const CMD: usize = 4 * 0x032;
+const POWER: usize = 4 * 0x036;
+const STATUS: usize = 4 * 0x037;
+const MASK: usize = 4 * 0x038;
+const EVENTS: usize = 4 * 0x039;
+const OUT: usize = 4 * 0x402;
+const FRAME_END: u32 = 1 << 1;
+const FAULT: u32 = (1 << 8) | (1 << 14);
+const WATCH: u32 = FRAME_END | FAULT;
+const DSI: u32 = 1 << 29;
+const GENERAL_AND_A: u32 = 3;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Layout,
+    Occupied,
+    Activate,
+    Frame,
+    Light,
+    /// Brightness could not be cleared. Preserve video, clocks and frame.
+    LightUnconfirmed,
+    /// Keep the frame reserved and clocks running. The owner must recover.
+    StopUnconfirmed,
+}
+
+/// Result of the board's first-frame callback. It must leave the external
+/// light off, or explicitly tell the caller it cannot confirm that.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Light {
+    Off,
+    FailedOff,
+    Unknown,
+}
+
+fn pack(horizontal: u16, vertical: u16) -> u32 {
+    u32::from(vertical) << 16 | u32::from(horizontal)
+}
+
+struct Setup {
+    mode: Mode,
+    shift: u8,
+    window: [u32; 16],
+}
+
+impl Setup {
+    fn new(mode: Mode, shift: u8, width: u16, height: u16, base: u32) -> Option<Self> {
+        let x = mode.width.checked_sub(width)? / 2;
+        let y = mode.height.checked_sub(height)? / 2;
+        let stride = width.checked_mul(4)?;
+        base.checked_add(u32::from(stride) * u32::from(height))?;
+        let fields = [
+            mode.width, mode.height, mode.hfront, mode.hsync, mode.hback, mode.vfront,
+            mode.vsync, mode.vback,
+        ];
+        if fields.iter().any(|&v| !(1..=0x1fff).contains(&v))
+            || width == 0
+            || height == 0
+            || stride >= 0x8000
+            || !stride.is_multiple_of(64)
+            || base == 0
+            || !base.is_multiple_of(256)
+        {
+            return None;
+        }
+        // Same opaque linear RGBA8 window format as the inherited path.
+        let window = [
+            ENABLE,
+            0,
+            13,
+            pack(x, y),
+            pack(width, height),
+            pack(stride, height),
+            0x800,
+            0x800,
+            0x1000_1000,
+            u32::from(stride),
+            1 << 24,
+            base,
+            0,
+            0,
+            0,
+            0,
+        ];
+        Some(Self { mode, shift, window })
+    }
+
+    fn timings(&self) -> [(usize, u32); 12] {
+        let m = self.mode;
+        [
+            (0x405, 0),
+            (0x406, pack(1, 1)),
+            (0x407, pack(m.hsync, m.vsync)),
+            (0x408, pack(m.hback, m.vback)),
+            (0x409, pack(m.width, m.height)),
+            (0x40a, pack(m.hfront, m.vfront)),
+            (0x42e, u32::from(self.shift)),
+            (0x430, 8), // BASE888
+            (0x4e4, 0),
+            (0x036, 0x0005_0155),
+            (0x402, DSI),
+            (0x032, 0x20),
+        ]
+    }
+}
+
+/// Check this before enabling video on the hosts and again before committing.
+/// A stopped head by itself cannot establish ownership.
+pub fn idle(dc: &impl Registers) -> bool {
+    if [ACCESS, ACTIVATE, HEADER, MASK, CMD, POWER, OUT]
+        .iter()
+        .any(|&reg| dc.read(reg) != 0)
+        || dc.read(STATUS) & WATCH != 0
+        || dc.read(EVENTS) & !1 != 0
+        || [CMD, POWER, OUT].iter().any(|&reg| active(dc, reg) != 0)
+    {
+        return false;
+    }
+    let empty = [0x10, 0x20, 0x40].into_iter().all(|selector| {
+        dc.write(HEADER, selector);
+        dc.read(OPTIONS) == 0 && active(dc, OPTIONS) == 0
+    });
+    dc.write(HEADER, 0);
+    empty
+}
+
+/// The pair must be in video mode. Call the light owner only after a fresh
+/// frame end. StopUnconfirmed and LightUnconfirmed prohibit reuse of RAM.
+pub fn present(
+    dc: &mut impl Registers,
+    timer: &impl Timer,
+    mode: Mode,
+    shift: u8,
+    frame: &Frame<'_>,
+    on_frame: impl FnOnce() -> Light,
+) -> Result<(), Error> {
+    let setup = Setup::new(
+        mode,
+        shift,
+        frame.width,
+        frame.height,
+        frame.address().ok_or(Error::Layout)?,
+    )
+    .ok_or(Error::Layout)?;
+    run(dc, timer, setup, on_frame)
+}
+
+fn run(
+    dc: &impl Registers,
+    timer: &impl Timer,
+    setup: Setup,
+    on_frame: impl FnOnce() -> Light,
+) -> Result<(), Error> {
+    if !idle(dc) {
+        return Err(Error::Occupied);
+    }
+    let events = dc.read(EVENTS);
+    dc.write(HEADER, 0x10);
+    dc.write(EVENTS, events | WATCH);
+    for (reg, value) in WINDOW_A.into_iter().zip(setup.window) {
+        dc.write(4 * reg, value);
+    }
+    for (reg, value) in setup.timings() {
+        dc.write(4 * reg, value);
+    }
+    let latched = commit(dc, timer, GENERAL_AND_A)
+        && WINDOW_A.into_iter().zip(setup.window).all(|(reg, value)| active(dc, 4 * reg) == value)
+        && setup.timings().into_iter().all(|(reg, value)| active(dc, 4 * reg) == value);
+    let result = if !latched {
+        Err(Error::Activate)
+    } else {
+        // Discard any event that arrived before the active-bank check.
+        dc.write(STATUS, FRAME_END);
+        if dc.read(STATUS) & WATCH == 0
+            && timer.wait(|| dc.read(STATUS) & WATCH != 0)
+            && dc.read(STATUS) & WATCH == FRAME_END
+        {
+            match on_frame() {
+                Light::Unknown => return Err(Error::LightUnconfirmed),
+                Light::FailedOff => Err(Error::Light),
+                Light::Off if dc.read(STATUS) & FAULT != 0 => Err(Error::Frame),
+                Light::Off => Ok(()),
+            }
+        } else {
+            Err(Error::Frame)
+        }
+    };
+    dc.write(CMD, 0);
+    dc.write(OPTIONS, 0);
+    dc.write(OUT, 0);
+    if !commit(dc, timer, GENERAL_AND_A)
+        || [CMD, OPTIONS, OUT].iter().any(|&reg| active(dc, reg) != 0)
+    {
+        return Err(Error::StopUnconfirmed);
+    }
+    dc.write(POWER, 0);
+    if !commit(dc, timer, 1) || active(dc, POWER) != 0 {
+        return Err(Error::StopUnconfirmed);
+    }
+    dc.write(STATUS, WATCH);
+    dc.write(EVENTS, events);
+    dc.write(HEADER, 0);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::{Cell, RefCell};
+
+    struct Tick(Cell<u32>);
+    impl Timer for Tick {
+        fn now(&self) -> u32 {
+            self.0.set(self.0.get().wrapping_add(10_000));
+            self.0.get()
+        }
+    }
+
+    #[derive(PartialEq, Eq, Clone, Copy)]
+    enum Case {
+        Normal,
+        Occupied,
+        LostWindow,
+        Stale,
+        Underflow,
+        StopTimeout,
+    }
+
+    struct Dc {
+        active: RefCell<[u32; 0x810]>,
+        shadow: RefCell<[u32; 0x810]>,
+        frame: Cell<u32>,
+        case: Case,
+    }
+
+    impl Registers for Dc {
+        fn read(&self, reg: usize) -> u32 {
+            let shadow = self.shadow.borrow();
+            if reg == STATUS && self.frame.get() > 0 {
+                let t = self.frame.get();
+                self.frame.set(t + 1);
+                return match self.case {
+                    Case::Stale => FRAME_END,
+                    Case::Underflow => FRAME_END | (1 << 8),
+                    _ if t > 1 => FRAME_END,
+                    _ => 0,
+                };
+            }
+            if shadow[ACCESS / 4] == 1 {
+                self.active.borrow()[reg / 4]
+            } else {
+                shadow[reg / 4]
+            }
+        }
+
+        fn write(&self, reg: usize, value: u32) {
+            let mut s = self.shadow.borrow_mut();
+            if reg == STATUS {
+                if value == FRAME_END {
+                    self.frame.set(1);
+                }
+                return;
+            }
+            if reg == ACTIVATE && value < 256 {
+                assert_eq!(s[reg / 4], value << 8);
+                if s[CMD / 4] == 0 && self.case == Case::StopTimeout {
+                    s[reg / 4] = value;
+                    return;
+                }
+                s[reg / 4] = 0;
+                let mut a = self.active.borrow_mut();
+                a.copy_from_slice(&s[..]);
+                if self.case == Case::LostWindow {
+                    a[0x800] = 0;
+                }
+            } else {
+                s[reg / 4] = value;
+            }
+        }
+    }
+
+    const MODE: Mode = Mode {
+        width: 1536,
+        height: 2048,
+        hfront: 136,
+        hsync: 28,
+        hback: 28,
+        vfront: 14,
+        vsync: 8,
+        vback: 2,
+    };
+
+    #[test]
+    fn verify_frame_then_light_then_stop_before_releasing_ram() {
+        use Case::*;
+        for (case, light, expected, called) in [
+            (Normal, Light::Off, Ok(()), true),
+            (Occupied, Light::Off, Err(Error::Occupied), false),
+            (LostWindow, Light::Off, Err(Error::Activate), false),
+            (Stale, Light::Off, Err(Error::Frame), false),
+            (Underflow, Light::Off, Err(Error::Frame), false),
+            (StopTimeout, Light::Off, Err(Error::StopUnconfirmed), true),
+            (Normal, Light::FailedOff, Err(Error::Light), true),
+            (Normal, Light::Unknown, Err(Error::LightUnconfirmed), true),
+        ] {
+            let dc = Dc {
+                active: RefCell::new([0; 0x810]),
+                shadow: RefCell::new([0; 0x810]),
+                frame: Cell::new(0),
+                case,
+            };
+            if case == Occupied {
+                dc.active.borrow_mut()[CMD / 4] = 0x20;
+            }
+            let setup = Setup::new(MODE, 1, 512, 256, 0x8400_0000).unwrap();
+            let mut seen = false;
+            let result = run(&dc, &Tick(Cell::new(0)), setup, || {
+                seen = true;
+                let a = dc.active.borrow();
+                assert_eq!(a[0x409], 0x0800_0600);
+                assert_eq!(a[0x704], 0x0380_0200);
+                assert_eq!(a[0x800], 0x8400_0000);
+                assert_eq!(a[0x70a], 2048);
+                assert_eq!(a[0x700], ENABLE);
+                assert_eq!(a[CMD / 4], 0x20);
+                light
+            });
+            assert_eq!(result, expected);
+            assert_eq!(called, seen);
+            let held = case == StopTimeout || light == Light::Unknown;
+            assert_eq!(dc.active.borrow()[OPTIONS / 4] != 0, held);
+            if !held && case != Occupied {
+                assert_eq!(dc.active.borrow()[CMD / 4], 0);
+                assert_eq!(dc.active.borrow()[OUT / 4], 0);
+                assert_eq!(dc.active.borrow()[POWER / 4], 0);
+            }
+        }
+    }
+}

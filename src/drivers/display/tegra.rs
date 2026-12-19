@@ -1,13 +1,37 @@
-//! Exercise the active DSI head without using the firmware framebuffer address.
+//! Tegra display controller and optional DSI host protocols.
 use crate::drivers::{Registers, Timer};
 
 #[cfg(feature = "panel")]
 pub mod calibration;
 #[cfg(feature = "panel")]
+pub mod clocks;
+#[cfg(feature = "panel")]
 pub mod command;
 #[cfg(feature = "panel")]
 pub mod prepare;
 pub mod state;
+#[cfg(feature = "panel")]
+pub mod video;
+
+#[cfg(feature = "panel")]
+pub mod cold;
+#[cfg(feature = "panel")]
+mod pattern;
+#[cfg(feature = "panel")]
+pub use pattern::pattern;
+
+#[cfg(feature = "panel")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mode {
+    pub width: u16,
+    pub height: u16,
+    pub hfront: u16,
+    pub hsync: u16,
+    pub hback: u16,
+    pub vfront: u16,
+    pub vsync: u16,
+    pub vback: u16,
+}
 
 #[cfg(feature = "logo")]
 mod scanout;

@@ -18,14 +18,13 @@ pub struct Power<'a, 'b, G, M, B, T> {
 impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B, T> {
     /// The caller has stopped DC, reserved the GPIOs and brought up
     /// the DSI supply. An active or unknown panel cannot enter here.
-    pub fn from_idle(
-        gpio: &'a mut G,
-        mux: &'a M,
-        pmic: &'a mut Palmas<'b, B, T>,
-    ) -> Option<Self> {
+    pub fn from_idle(gpio: &'a mut G, mux: &'a M, pmic: &'a mut Palmas<'b, B, T>) -> Option<Self> {
         let power = Self { gpio, mux, pmic };
         if !PANEL.iter().all(|&pin| power.level(pin) == State::Low)
-            || !matches!(power.pmic.state(Rail::Ldo5), Ok(Level::High | Level::SharedHigh))
+            || !matches!(
+                power.pmic.state(Rail::Ldo5),
+                Ok(Level::High | Level::SharedHigh)
+            )
         {
             return None;
         }

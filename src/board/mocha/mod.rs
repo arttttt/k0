@@ -2,12 +2,12 @@
 use crate::hardware::Firmware;
 use k0::boot::{Error, MemoryMap};
 
-#[cfg(feature = "display")]
-mod pins;
 #[cfg(feature = "logo")]
 mod logo;
 #[cfg(any(feature = "logo", all(feature = "ext4", feature = "android")))]
 pub(crate) mod memory;
+#[cfg(feature = "display")]
+mod pins;
 
 #[cfg(feature = "verify")]
 mod args;
