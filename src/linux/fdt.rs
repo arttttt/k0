@@ -23,6 +23,7 @@ pub struct Verification<'a> {
     pub handoff: bool,
     pub manifest: &'a str,
     pub archive_sha256: Option<[u8; 32]>,
+    pub kit_sha256: Option<[u8; 32]>,
     pub bootargs: Option<&'a str>,
     pub args_info: [u32; 3],
     pub marker: &'a str,
@@ -74,6 +75,7 @@ struct Fields {
     verify: Option<Range<usize>>,
     manifest: Option<Range<usize>>,
     archive_sha256: Option<[u8; 32]>,
+    kit_sha256: Option<[u8; 32]>,
     args: Option<Range<usize>>,
     args_info: [u32; 3],
     initrd_start: Option<u32>,
@@ -169,6 +171,12 @@ impl Fields {
                     return None;
                 }
                 self.archive_sha256 = Some(data.try_into().ok()?);
+            }
+            b"k0,kit-sha256" => {
+                if !cfg!(feature = "split") || self.kit_sha256.is_some() {
+                    return None;
+                }
+                self.kit_sha256 = Some(data.try_into().ok()?);
             }
             b"k0,manifest" => {
                 if !cfg!(feature = "verify") || self.manifest.is_some() {
@@ -482,6 +490,12 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     } else {
         Some(boot_source(source).ok_or(Error::Tree)?)
     };
+    // A verified standalone source requires both pins. Archive requests
+    // and ordinary file probes cannot consume a kit.bin digest.
+    let split = !verify.is_empty() && source.as_ref().is_some_and(|s| s.member().is_none());
+    if split != fields.kit_sha256.is_some() || (split && fields.archive_sha256.is_none()) {
+        return Err(Error::Tree);
+    }
     // Older trees may carry only the output buffer. Leave it untouched.
     let partition = if label.is_empty() {
         None
@@ -518,6 +532,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         Some(Verification {
             handoff: fields.handoff,
             archive_sha256: fields.archive_sha256,
+            kit_sha256: fields.kit_sha256,
             manifest,
             bootargs,
             args_info: fields.args_info,

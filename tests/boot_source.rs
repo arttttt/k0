@@ -227,3 +227,54 @@ fn archive_pin_requires_a_single_digest_and_verification() {
         assert_eq!(blob, original);
     }
 }
+
+#[test]
+fn split_requires_both_pins_and_rejects_a_kit_pin_on_other_requests() {
+    let source = (SOURCE, b"APP\0/trial/zImage\0".as_slice());
+    let archive = ("k0,archive-sha256", [0x73; 32].as_slice());
+    let kit = ("k0,kit-sha256", [0x42; 32].as_slice());
+    let request = [
+        MARKER,
+        source,
+        ("k0,trace", &[0; 361]),
+        ("k0,manifest", b"/trial/kit.bin\0"),
+        ("k0,verify", &[0; 40]),
+    ];
+    let mut pinned = request.to_vec();
+    pinned.extend([archive, kit]);
+    let mut blob = tree(&pinned);
+    if cfg!(feature = "split") {
+        let v = mark_handoff(&mut blob).unwrap().verification.unwrap();
+        assert_eq!(v.archive_sha256, Some([0x73; 32]));
+        assert_eq!(v.kit_sha256, Some([0x42; 32]));
+    } else {
+        assert!(mark_handoff(&mut blob).is_err());
+        assert_eq!(blob, tree(&pinned));
+    }
+    let reject = |props: &[(&str, &[u8])]| {
+        let mut blob = tree(props);
+        let original = blob.clone();
+        assert!(mark_handoff(&mut blob).is_err());
+        assert_eq!(blob, original);
+    };
+    reject(&[MARKER, kit]);
+    reject(&[MARKER, source, kit]);
+    reject(&request);
+    for pin in [archive, kit] {
+        let mut props = request.to_vec();
+        props.push(pin);
+        reject(&props);
+    }
+    for bytes in [&[][..], &[0; 31], &[0; 33], kit.1] {
+        let mut props = request.to_vec();
+        props.push(archive);
+        if bytes == kit.1 {
+            props.push(kit);
+        }
+        props.push((kit.0, bytes));
+        reject(&props);
+    }
+    pinned[1] = (SOURCE, b"APP\0/trial/kernel.zip\0boot.img\0");
+    pinned[3] = ("k0,manifest", b"/trial/latest.json\0");
+    reject(&pinned);
+}

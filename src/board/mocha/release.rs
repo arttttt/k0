@@ -65,12 +65,14 @@ impl Job<'_, '_> {
             return None;
             #[cfg(feature = "split")]
             {
+                let kit_sha256 = self.request.kit_sha256.as_ref()?;
                 let downloaded = with_disk(controller, ready, trace, |disk, _| {
                     k0::release::split::fetch(
                         disk,
                         self.source,
                         self.request.manifest,
                         policy,
+                        kit_sha256,
                         &mut record,
                         |sizes| reserve(self.ram, self.initrd.clone(), sizes),
                     )

@@ -259,24 +259,29 @@ def select_kit(path, role, split=False):
     if set(config) != {"partition", *roles} or not isinstance(config["partition"], str):
         raise ValueError("expected partition and both working and trial tables")
     longest = "/initramfs.cpio.gz" if split else "/latest.json"
+    hashes = ("sha256", "kit_sha256") if split else ("sha256",)
     for name in roles:
         entry = config[name]
-        if not isinstance(entry, dict) or set(entry) != {"directory", "sha256"}:
-            raise ValueError(f"{name} requires directory and sha256")
-        directory, digest = entry["directory"], entry["sha256"]
+        if not isinstance(entry, dict) or set(entry) != {"directory", *hashes}:
+            raise ValueError(f"{name} requires exactly directory, {', '.join(hashes)}")
+        directory = entry["directory"]
         if not isinstance(directory, str) or not valid_path(directory + longest):
             raise ValueError(f"invalid {name} directory")
-        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
-            raise ValueError(f"invalid {name} archive SHA-256")
-    for field in ("directory", "sha256"):
+        for field in hashes:
+            digest = entry[field]
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ValueError(f"invalid {name} {field}")
+    for field in ("directory", *hashes):
         if config["working"][field] == config["trial"][field]:
             raise ValueError(f"working and trial must differ in {field}")
     selected = config[role]
     base = selected["directory"]
+    archive = bytes.fromhex(selected["sha256"])
     if split:
-        return [config["partition"], base + "/zImage"], base + "/kit.bin", bytes.fromhex(selected["sha256"])
+        source = [config["partition"], base + "/zImage"]
+        return source, base + "/kit.bin", archive, bytes.fromhex(selected["kit_sha256"])
     source = [config["partition"], base + "/kernel.zip", "boot.img"]
-    return source, base + "/latest.json", bytes.fromhex(selected["sha256"])
+    return source, base + "/latest.json", archive, None
 
 
 def main():
@@ -309,14 +314,14 @@ def main():
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
-    pin = None
+    pin = kit_pin = None
     if args.kits is not None or args.select is not None or args.split:
         if not args.kits or not args.select:
             parser.error("--kits and --select must be used together")
         if args.boot_source or args.verify is not None or args.release_control:
             parser.error("--kits conflicts with --boot-source, --verify and --release-control")
         try:
-            args.boot_source, args.verify, pin = select_kit(args.kits, args.select, args.split)
+            args.boot_source, args.verify, pin, kit_pin = select_kit(args.kits, args.select, args.split)
         except (OSError, ValueError) as error:
             parser.error(f"invalid kit configuration: {error}")
     if args.release_control:
@@ -402,6 +407,9 @@ def main():
         if pin is not None:
             extra += b'k0,archive-sha256 = [' + pin.hex(" ").encode("ascii") + b'];'
             print(f"{args.select} {label}:{path} sha256={pin.hex()}")
+        if kit_pin is not None:
+            extra += b'k0,kit-sha256 = [' + kit_pin.hex(" ").encode("ascii") + b'];'
+            print(f"kit_sha256={kit_pin.hex()}")
         if args.handoff:
             extra += b'k0,handoff = <1>;'
         if args.verify:

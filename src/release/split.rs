@@ -113,6 +113,7 @@ pub fn fetch<'a, D: ReadBlocks>(
     source: &BootSource<'_>,
     path: &str,
     policy: Policy<'_>,
+    kit_sha256: &[u8; 32],
     record: &'a mut [u8; 512],
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
 ) -> Result<Option<Download<'a>>, D::Error> {
@@ -131,6 +132,11 @@ pub fn fetch<'a, D: ReadBlocks>(
         Ok(512) => {}
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
         _ => return Ok(None),
+    }
+    // Pin the entire signed record before granting any destination RAM.
+    // The archive digest inside it identifies the release independently.
+    if digest(record, || false).as_ref() != Some(kit_sha256) {
+        return Ok(None);
     }
     let Some(header) = verify(record, &policy) else {
         return Ok(None);

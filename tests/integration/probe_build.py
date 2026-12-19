@@ -47,10 +47,21 @@ sha256 = "{'bb' * 32}"
                      ("[trial]", "[other]"), ("[working]", "extra = 1\n[working]")):
         config.write_text(template.replace(old, new))
         check(work, request, "invalid kit configuration")
-    config.write_text(template.replace("/next", "/" + "x" * 239))
-    check(work, [*request, "--split"], "invalid kit configuration")
+    split = [*request, "--split"]
+    first = 'kit_sha256 = "' + "cc" * 32 + '"\n'
+    second = 'kit_sha256 = "' + "dd" * 32 + '"\n'
+    both = template.replace("[trial]", first + "[trial]") + second
+    for invalid in (template, both.replace(first, ""), both.replace(second, ""),
+                    both.replace(second, first), both.replace("bb" * 32, "aa" * 32),
+                    both.replace("dd" * 32, "D" * 64), both.replace("cc" * 32, "c" * 63),
+                    both.replace(second, "kit_sha256 = 42"), both + second,
+                    both.replace("/next", "/" + "x" * 239)):
+        config.write_text(invalid)
+        check(work, split, "invalid kit configuration")
+    config.write_text(both)
+    check(work, request, "invalid kit configuration")
+    check(work, split, "missing features: split")
     config.write_text(template)
-    check(work, [*request, "--split"], "missing features: split")
     check(work, request)
     check(work, [*kits, "--select", "trial", "--handoff"])
 
