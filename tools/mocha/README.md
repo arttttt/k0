@@ -489,8 +489,22 @@ model stops at the first Linux instruction. It checks registers, kernel
 bytes, USB initramfs bounds, tree contents, failure paths and controller
 cleanup. Missing manifest and archive fixtures exercise separate opens.
 Malformed firmware arguments leave SDMMC unmapped in the model. The
-model cannot confirm Linux startup or USB enumeration. Direct
-entry has not yet been confirmed on hardware.
+model cannot confirm Linux startup or USB enumeration.
+
+A three-image RAM test on Mocha confirmed the following results with the
+same diagnostic initramfs. All three boots had distinct boot IDs and
+returned to fastboot over USB. Only the candidate read the kit from APP.
+
+| Image | Kernel suffix | Probe marker |
+| --- | --- | --- |
+| Embedded control | `28aeac512d33` | `0-<nonce>` |
+| Release control | `f4277af8b3ed` | `0-<nonce>` |
+| k0 with direct entry | `f4277af8b3ed` | `1-<nonce>` |
+
+Use both the marker and version to identify the path. On failure, k0
+may still set the marker and start the embedded kernel. This test covers
+kernel entry with the temporary USB initramfs. The public Debian
+initramfs is deliberately excluded from execution.
 
 ### Trace fields
 

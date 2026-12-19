@@ -74,11 +74,10 @@ DTB request are both required to enter its kernel.
 
 The current port expects trusted firmware inputs and a dedicated
 `/chosen/k0,probe` marker. The storage path checks both GPT copies and
-can inspect a partition sector or file. Staging from APP has been
-tested on hardware. Direct entry into a verified release has been
-tested in the ARM model only. The first hardware verification probe
-was inconclusive. The tablet ran out of charge and the USB connection
-was lost. Keep a way to return to fastboot.
+can inspect a partition sector or file. A temporary RAM boot on Mocha
+has verified kernel-1 on APP and started its kernel with its own DTB.
+The USB test initramfs reported the release version, a fresh boot ID
+and the k0 marker, then returned the tablet to fastboot.
 
 The release path accepts the original kernel-1 format and retains the
 trusted USB initramfs. There is no persistent installation or rollback
