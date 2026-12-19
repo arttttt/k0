@@ -8,7 +8,7 @@ hardware checks even if the packaged DTB requests them.
 Use an ARM32 Linux test build with a standalone initramfs and USB CDC ACM
 control. The probe expects a trusted firmware entry in privileged ARM state
 with the MMU and data cache off. The payload must be 8-byte aligned and
-within the first 128 MiB of DRAM. The stack occupies 4 KiB below the
+within the first 128 MiB of DRAM. The stack occupies 8 KiB below the
 embedded kernel. k0 forwards the machine ID and DTB from r1 and r2.
 
 ## Prepare a matched pair
@@ -327,6 +327,43 @@ DTB with a matching declared size. An error clears the output and the
 embedded boot continues. These samples do not verify the full contents,
 image ID, target compatibility or release signature.
 
+### Full member read
+
+Use the paired procedure with the following options. Include the same
+module list in host tests and lint. The default card speed is suitable
+for small probes. Full reads on Mocha need the optional faster clock.
+
+```sh
+make MODULES="ext4 zip android fast-emmc" ZIMAGE="$BUILD/zImage"
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
+    --read-app --file /kernels/kernel-1/kernel.zip --member boot.img --stream
+python3 -B tests/integration/emmc.py "out/probe/$NONCE" --fast
+```
+
+The 4096-byte result buffer doubles as scratch. On success the result is
+eight bytes, the little-endian member size and CRC-32. Check
+`k0.stream.bytes` and `k0.stream.crc32` against the matching entry from
+`unzip -v`. The CRC detects read errors. It cannot authenticate a release.
+The USB init checks block-level read-only mode before mounting the
+reference partition with journal replay disabled.
+
+Path lookup has a 256-sector limit. After lookup the stream allows up
+to 20 MiB plus one boundary sector and 256 sectors for the bounded ZIP
+index. Each SDMMC session checks a 60-second deadline before and after
+commands. Waits also have individual time and iteration limits. A late
+controller error discards the result and resets command and data lines.
+k0 does not program the watchdog.
+
+### Placement check
+
+Add `--plan` to `--sections`. The six big-endian cells of `k0.plan`
+give start and exclusive end for each of the kernel, ramdisk and DTB.
+The last range includes 16 KiB for later DTB edits. All zeros mean that
+no plan was issued. This probe does not copy bytes to those destinations.
+The ARM test uses `dtc` and `fdtoverlay` on PATH to model the firmware's
+initramfs properties. Use `--fast` with the eMMC model whenever the
+`fast-emmc` module is enabled.
+
 ### Trace fields
 
 The `k0.trace` line contains zero-based hexadecimal fields. Dashes mean
@@ -340,7 +377,8 @@ that the corresponding measurement was skipped.
 | 20 | Time after display checks |
 | 21–25 | Transport success (1), last command (11 hex for CMD17), interrupt status, card response, sector count |
 | 26–29 | Final present state, clock, end time, initial auto-command status and host control 2 |
-| 30–34 | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
+| 30–34 with display test | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
+| 30–33 without display test | Raw CSD TRAN_SPEED, faster clock active, CMD17 count, stack watermark in bytes for full member reads |
 | 35–39 | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
 
 GPT results are 0 for success, 1 for header format, 2 for header CRC,

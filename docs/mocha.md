@@ -67,7 +67,7 @@ does not configure the memory controller.
 ```text
 load address                           _start, first instruction
     │                                  code and read-only data
-    ├── __kernel_offset − 4096         bottom of private stack
+    ├── __kernel_offset − 8192         bottom of private stack
     ├── __kernel_offset                initial SP and first byte of zImage
     └── __image_size                   exclusive end of loaded image
 ```
@@ -78,3 +78,30 @@ clear loop. The entry code saves the machine ID and DTB pointer across
 Rust, then enters Linux with r0 zero, r1 restored and r2 pointing at the
 updated tree. Porting the entry requires checking both the firmware ABI
 and the kernel ABI.
+
+## Staging policy
+
+[The port](../src/board/mocha/memory.rs) confines proposed destinations
+to `[0x84000000, 0x88000000)`. This leaves the low 64 MiB free for kernel
+decompression and keeps all three inputs within the first 128 MiB of
+RAM. The measured kernel expands into `[0x80008000, 0x81370064)`.
+Recheck the decompression footprint for a new kernel.
+
+The loaded image includes the stack and embedded kernel. Its bounds
+come from entry, the tree length comes from its validated header, and
+the initramfs bounds come from the firmware's chosen node. The port
+requires all three ranges to be present, disjoint, within usable RAM
+and clear of the inherited framebuffer. The first 128 MiB also exclude
+the observed framebuffer and upper firmware reservations.
+
+[The planner](../src/boot/placement.rs) aligns each section to 4 KiB
+and checks the complete span, including gaps and tree growth. Addresses
+in the Android header have no role in this calculation.
+
+## Card read clock
+
+The inherited SDMMC4 source must match 51 MHz. Identification uses
+the /128 divider in one-bit SDR. With `fast-emmc` the host switches to
+/8 (6.375 MHz) after EXT_CSD if CSD TRAN_SPEED permits it. Unknown or
+slower encodings keep /128. A failed clock readback aborts the session.
+The host restores the original clock and timing before Linux entry.
