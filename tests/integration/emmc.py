@@ -4,6 +4,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -44,14 +45,23 @@ def gpt(count, corrupt, mismatch, label):
 
 DATA = bytes(range(251)) * 7
 FILE = "kernels/kernel-1/latest.json"
+ARCHIVE = "kernels/kernel-1/kernel.zip"
+MEMBER = b"ANDROID!" + DATA * 120
 
 
-def volume(missing):
+def volume(missing, archived):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "root"
-        item = root / FILE
+        item = root / (ARCHIVE if archived else FILE)
         item.parent.mkdir(parents=True)
-        if not missing:
+        if archived:
+            # Exercise lookup beyond the first local record. Reading the
+            # whole file would exhaust the per-file sector budget.
+            with zipfile.ZipFile(item, "w") as archive:
+                archive.writestr("other.bin", DATA * 90)
+                if not missing:
+                    archive.writestr("boot.img", MEMBER)
+        elif not missing:
             item.write_bytes(DATA)
         image = Path(tmp) / "image"
         with image.open("wb") as disk:
@@ -100,10 +110,14 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
     if app and b"k0,sector\0" in tree:
         expected.insert(0, 1)
     file = b"k0,file-data\0" in tree
+    archived = b"k0,member\0" in tree
     check_file = file and not (fault or corrupt or mismatch)
     if check_file:
-        assert app and b"/" + FILE.encode() + b"\0" in tree
-        image = volume(missing)
+        path = ARCHIVE if archived else FILE
+        assert app and b"/" + path.encode() + b"\0" in tree
+        if archived:
+            assert b"boot.img\0" in tree
+        image = volume(missing, archived)
         blocks.update({2048 + i: image[i * 512:(i + 1) * 512] for i in range(4096)})
         sector = blocks[2050]
     if app and not corrupt and not mismatch:
@@ -200,8 +214,9 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=Fa
         if app:
             assert b"00000001 00000800 00001000 00000000 0000ef53" in result
     if file:
-        code = (0x10005 if missing else len(DATA)) if check_file else 0
-        data = DATA if check_file and not missing else b""
+        sample = MEMBER[:4096] if archived else DATA
+        code = (0x10005 if missing else len(sample)) if check_file else 0
+        data = sample if check_file and not missing else b""
         slot = struct.pack(">II", 3, 4100)
         assert tree.count(slot) == 1
         start = tree.index(slot) + 12
@@ -220,5 +235,5 @@ if __name__ == "__main__":
         print("Partition sector 2, partial tables, CRC and copy disagreement verified")
     if b"k0,file-data\0" in sections(directory / "control.img")[1]:
         depth = max(depth, check(directory, False, missing=True))
-        print("ext4 file bytes, missing file and skipped reads verified")
+        print("ext4 payload, missing target and skipped reads verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")

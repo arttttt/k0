@@ -30,14 +30,18 @@ impl<R: ReadAt> ReadAt for Member<'_, R> {
         if offset > self.size || out.len() > (self.size - offset) as usize {
             return Err(Error::Range);
         }
-        self.source.read_at(self.start + offset, out).map_err(Error::Io)
+        self.source
+            .read_at(self.start + offset, out)
+            .map_err(Error::Io)
     }
 }
 
 pub fn valid_name(name: &[u8]) -> bool {
     (1..=64).contains(&name.len())
         && !matches!(name, b"." | b"..")
-        && name.iter().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+        && name
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
 }
 
 fn short(buf: &[u8], i: usize) -> u16 {
@@ -50,7 +54,10 @@ fn word(buf: &[u8], i: usize) -> u32 {
 
 fn take<E>(pos: &mut u32, len: u32, end: u32) -> Result<u32, Error<E>> {
     let start = *pos;
-    *pos = start.checked_add(len).filter(|&n| n <= end).ok_or(Error::Corrupt)?;
+    *pos = start
+        .checked_add(len)
+        .filter(|&n| n <= end)
+        .ok_or(Error::Corrupt)?;
     Ok(start)
 }
 
@@ -71,8 +78,11 @@ pub fn open<'a, R: ReadAt>(
         return Err(Format);
     }
     let count = short(&tail, 10);
-    if word(&tail, 4) != 0 || count != short(&tail, 8)
-        || !(1..=16).contains(&count) || short(&tail, 20) != 0 {
+    if word(&tail, 4) != 0
+        || count != short(&tail, 8)
+        || !(1..=16).contains(&count)
+        || short(&tail, 20) != 0
+    {
         return Err(Unsupported);
     }
     let directory = word(&tail, 16);
@@ -84,7 +94,9 @@ pub fn open<'a, R: ReadAt>(
     let mut found = None;
     for _ in 0..count {
         let mut entry = [0; 46];
-        source.read_at(take(&mut index, 46, end)?, &mut entry).map_err(Io)?;
+        source
+            .read_at(take(&mut index, 46, end)?, &mut entry)
+            .map_err(Io)?;
         if &entry[..4] != b"PK\x01\x02" || word(&entry, 42) != local {
             return Err(Corrupt);
         }
@@ -98,7 +110,9 @@ pub fn open<'a, R: ReadAt>(
             return Err(Corrupt);
         }
         let mut header = [0; 30];
-        source.read_at(take(&mut local, 30, directory)?, &mut header).map_err(Io)?;
+        source
+            .read_at(take(&mut local, 30, directory)?, &mut header)
+            .map_err(Io)?;
         if &header[..4] != b"PK\x03\x04" || header[4..] != entry[6..32] {
             return Err(Corrupt);
         }
@@ -106,8 +120,12 @@ pub fn open<'a, R: ReadAt>(
         let mut local_name = [0; 64];
         let central_name = &mut central_name[..len as usize];
         let local_name = &mut local_name[..len as usize];
-        source.read_at(take(&mut index, len.into(), end)?, central_name).map_err(Io)?;
-        source.read_at(take(&mut local, len.into(), directory)?, local_name).map_err(Io)?;
+        source
+            .read_at(take(&mut index, len.into(), end)?, central_name)
+            .map_err(Io)?;
+        source
+            .read_at(take(&mut local, len.into(), directory)?, local_name)
+            .map_err(Io)?;
         if central_name != local_name || !valid_name(central_name) {
             return Err(Corrupt);
         }
@@ -120,7 +138,11 @@ pub fn open<'a, R: ReadAt>(
         return Err(Corrupt);
     }
     let (start, size) = found.ok_or(Missing)?;
-    Ok(Member {source, start, size})
+    Ok(Member {
+        source,
+        start,
+        size,
+    })
 }
 
 #[cfg(test)]
@@ -191,14 +213,22 @@ mod tests {
 
     #[test]
     fn reject_ambiguity_truncation_and_header_disagreement() {
-        assert!(matches!(open(&mut archive(b"AA"), "A"), Err(Error::Corrupt)));
-        assert!(matches!(open(&mut archive(b"AB"), "C"), Err(Error::Missing)));
+        assert!(matches!(
+            open(&mut archive(b"AA"), "A"),
+            Err(Error::Corrupt)
+        ));
+        assert!(matches!(
+            open(&mut archive(b"AB"), "C"),
+            Err(Error::Missing)
+        ));
         for size in 0..archive(b"AB").size() {
             let mut disk = archive(b"AB");
             disk.0.truncate(size as usize);
             assert!(open(&mut disk, "A").is_err());
         }
-        for i in [0, 6, 8, 14, 18, 30, 34, 68, 76, 78, 96, 110, 115, 157, 170, 174, 178] {
+        for i in [
+            0, 6, 8, 14, 18, 30, 34, 68, 76, 78, 96, 110, 115, 157, 170, 174, 178,
+        ] {
             let mut disk = archive(b"AB");
             disk.0[i] ^= 0xff;
             assert!(open(&mut disk, "A").is_err(), "offset {i}");
