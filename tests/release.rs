@@ -216,9 +216,8 @@ fn authenticated_kernel_1_snapshot() {
         cmd.split(|&b| b == 0).next().unwrap()
     );
     for (part, hash) in prepared.buffers.parts.into_iter().zip(HASHES) {
-        let expected: [u8; 32] = std::array::from_fn(|i| {
-            u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap()
-        });
+        let expected: [u8; 32] =
+            std::array::from_fn(|i| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap());
         assert_eq!(<[u8; 32]>::from(Sha256::digest(part)), expected);
     }
 }
