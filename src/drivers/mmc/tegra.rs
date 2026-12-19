@@ -91,8 +91,8 @@ impl Host for Session<'_> {
         if let Some(block) = data {
             self.event(1 << 5)?;
             self.wait(PRESENT, 1 << 11, 1 << 11)?;
-            for word in block.chunks_exact_mut(4) {
-                word.copy_from_slice(&self.io.read(FIFO).to_le_bytes());
+            for word in block.as_chunks_mut::<4>().0 {
+                *word = self.io.read(FIFO).to_le_bytes();
             }
             self.event(2)?;
             self.wait(PRESENT, 3, 0)?;
