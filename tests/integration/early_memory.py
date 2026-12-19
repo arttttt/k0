@@ -32,6 +32,15 @@ PANIC = 0xc01026f8
 PAGE = 4096
 CMA = 64 << 20
 RAM = 2006 << 20
+BOARD_INFO = """
+    board_info {
+        id = <0x06f4>;
+        sku = <0x044c>;
+        fab = <3>;
+        major_revision = <0x41>;
+        minor_revision = <7>;
+    };
+"""
 
 
 def regions(cpu, address):
@@ -88,11 +97,12 @@ def measure(image, initrd, tree, address, arg_size):
     assert copies == [arg_size, arg_size], copies
     # Trace the downstream effect on the per-CPU boundary bitmap and
     # the dentry and inode hash tables in the two measured profiles.
-    if arg_size in (146, 937):
+    if arg_size in (146, 937, 943):
         allocations = {length: base for _, base, length in additions}
         starts = tuple(allocations[size] for size in (772, 512 << 10, 256 << 10))
         if arg_size == 146:
-            assert starts == (0xaf0104c0, 0xaef46000, 0xaef06000)
+            bitmap = 0xaf010340 if b"board_info\0" in tree else 0xaf0104c0
+            assert starts == (bitmap, 0xaef46000, 0xaef06000)
         else:
             assert starts == (0xaefc5cc0, 0xaef45cc0, 0xaef05cc0)
 
@@ -139,8 +149,8 @@ def compare(tmp, pair):
     direct = (tmp / "out.dtb").read_bytes()
     assert len(direct) == 84997 and short in direct
 
-    def padded(raw, size):
-        blob = bytearray(release.chosen_overlay(tmp, control, initrd, raw))
+    def padded(raw, size, children=""):
+        blob = bytearray(release.chosen_overlay(tmp, control, initrd, raw, children=children))
         assert len(blob) <= size
         struct.pack_into(">I", blob, 4, size)
         return bytes(blob).ljust(size, b"\0")
@@ -164,6 +174,11 @@ def compare(tmp, pair):
     varied = (short[:-1] + extra).ljust(937, b" ")
     assert check(padded(varied, expanded), release.IN_TREE, varied, 39432) == large
     assert check(padded(long, expanded), release.TREE, long, 39432) == large
+    # The release header adds 19 bytes but already specifies console=tty0,
+    # so the firmware need not append the 13 bytes of "console=none ".
+    control_args = varied.ljust(len(long) + 19 - 13, b" ")
+    for raw, expected, layout in [(short, 39428, small), (control_args, 39432, large)]:
+        assert check(padded(raw, expanded, BOARD_INFO), release.IN_TREE, raw, expected) == layout
     for length, expected, layout in [(704, 39428, small), (705, 39432, large)]:
         raw = short[:-1].ljust(length - 1, b" ") + b"\0"
         assert check(padded(raw, expanded), release.IN_TREE, raw, expected) == layout

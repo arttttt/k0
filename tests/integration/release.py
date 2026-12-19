@@ -32,7 +32,7 @@ SHA256 = "c48fd1adc97a6ad92af7e352379b171f0d79a7cbb89aeab96a01a6eb78c24023"
 KIT = "/" + str(Path(FILE).parent)
 
 
-def chosen_overlay(tmp, tree, initrd, raw, duplicate=False):
+def chosen_overlay(tmp, tree, initrd, raw, duplicate=False, *, children=""):
     # A byte array keeps missing terminators and padding visible to the parser.
     prop = f"bootargs = [{raw.hex(' ')}];" if raw else ""
     if duplicate:
@@ -42,6 +42,7 @@ def chosen_overlay(tmp, tree, initrd, raw, duplicate=False):
         {prop}
         linux,initrd-start = <{USB_INITRD:#x}>;
         linux,initrd-end = <{USB_INITRD + len(initrd):#x}>;
+        {children}
     }};
     """
     base, overlay, result = (tmp / name for name in ("base.dtb", "ebt.dtbo", "in.dtb"))

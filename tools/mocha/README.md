@@ -571,6 +571,7 @@ python3 -B tests/integration/early_memory.py "out/probe/$NONCE"
 | Expanded tree, short arguments | 86,808 | 146 | 487,295 | 39,428 |
 | Tree at the 21-page limit, long arguments | 86,016 | 937 | 487,295 | 39,428 |
 | Expanded tree, long arguments | 86,808 | 937 | 487,294 | 39,432 |
+| Expanded tree with board information and estimated control arguments | 86,808 | 943 | 487,294 | 39,432 |
 
 - **Tree size.** The firmware model adds 2,048 bytes to the 84,760-byte
   control DTB. That allowance was observed on an earlier probe. ARM
@@ -596,10 +597,17 @@ returned through `__free_pages_core` and cross-checks the union of
 reserved and unmapped pages in `memblock`. The reported KiB exclude CMA.
 The Image digest guards all build-specific addresses and layouts.
 
-The control uses a reconstructed tree and synthetic arguments of the
-observed length. The original paired run did not capture the final FDT
-headers. Confirm those on hardware using the procedure above. The replay
-does not exercise the physical firmware or later Linux startup.
+The 937-byte property was measured at k0 entry. The separate release
+control starts with a 75-byte command line instead of 56 bytes. Its
+`console=tty0` should suppress the firmware's 13-byte `console=none `
+addition. This predicts 943 bytes. Both lengths use the same 960-byte
+alignment step. Adding the firmware's five-cell `/chosen/board_info` node
+also leaves the page totals unchanged with either short or long arguments.
+
+The control uses a reconstructed tree and synthetic arguments. The
+original paired run did not capture the final FDT headers or the control's
+exact command line. Confirm those on hardware using the procedure above.
+The replay does not exercise the physical firmware or later Linux startup.
 
 ### Manual kit selection
 
