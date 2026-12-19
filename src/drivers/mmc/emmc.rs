@@ -41,7 +41,9 @@ pub trait Host {
 /// Reserved encodings keep the identification clock.
 #[cfg(any(feature = "fast-emmc", test))]
 fn transfer_hz(speed: u8) -> u32 {
-    const TENTHS: [u32; 16] = [0, 10, 12, 13, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80];
+    const TENTHS: [u32; 16] = [
+        0, 10, 12, 13, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80,
+    ];
     const UNIT: [u32; 8] = [10_000, 100_000, 1_000_000, 10_000_000, 0, 0, 0, 0];
     if speed & 0x80 != 0 {
         return 0;
