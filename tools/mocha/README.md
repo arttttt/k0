@@ -1,8 +1,8 @@
 # Temporary RAM boot on Xiaomi Mi Pad
 
 See the [build options](../../README.md#build) and
-[architecture](../../docs/architecture.md). Use the default build for
-all checks below. A build with a module omitted skips the corresponding
+[architecture](../../docs/architecture.md). Use the default build except for
+[file verification](#file-verification). A build with a module omitted skips the corresponding
 hardware checks even if the packaged DTB requests them.
 
 Use an ARM32 Linux test build with a standalone initramfs and USB CDC ACM
@@ -143,6 +143,57 @@ consistent with ext2/3/4. It does not establish filesystem integrity.
 Use small partition-relative offsets with the test initramfs. Its ARM
 BusyBox can truncate large byte offsets and fall back to a sequential
 read of the entire disk.
+
+### File verification
+
+Use a trusted, clean ext4 partition and a known regular file. The
+following command selects the label APP and a path for this test.
+The reader is optional. Its tests and the ARM model need `mkfs.ext4`.
+
+```sh
+make MODULES="ext4 display" host-test
+make MODULES="ext4 display" ZIMAGE="$BUILD/zImage"
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
+    --read-app --file /kernels/kernel-1/latest.json
+# Set NONCE to the printed directory name.
+python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/emmc.py "out/probe/$NONCE"
+```
+
+The model creates its own ext4 volume with the example path. It checks
+the returned bytes, a missing file and cases where GPT validation
+prevents the read. The image packager accepts other simple absolute
+paths of up to 255 bytes and eight components.
+
+On the tablet, verify both temporary boots as above. The initramfs
+mounts the selected partition with `ro,noload,nodev,nosuid,noexec`
+to skip journal replay. Require the same `linux.file.path`,
+`linux.file.size` and `linux.file.sha256` in both replies and
+`linux.file.unmounted=1` after each reference read.
+
+The control has `k0.file.result=0`. The candidate must return the
+reference size and a matching `k0.file.sha256`. Linux computes this
+second digest over the bytes returned by k0 in the DTB. k0 writes a
+little-endian length into the first four bytes of `k0,file-data`,
+followed by 1–4096 bytes of data. A zero result means no completed
+read. Check the transport and partition trace before interpreting it.
+
+| Result | Meaning |
+| --- | --- |
+| 65537 | Partition access error |
+| 65538 | Unrecognized filesystem |
+| 65539 | Unsupported layout or file type |
+| 65540 | Inconsistent metadata |
+| 65541 | Missing path component |
+| 65542 | File size, directory size or sector budget outside limits |
+| 65543 | Invalid path |
+
+The reader accepts 1, 2 and 4 KiB blocks, directories up to 16 KiB
+and at most four initialized extents stored in each inode. It allows
+256 sector reads per lookup. It rejects symlinks, holes and filesystems
+requiring journal recovery. It does not validate ext4 checksums or
+authenticate file contents. The returned bytes are diagnostic data.
+Linux always starts from the embedded image.
 
 ### Trace fields
 

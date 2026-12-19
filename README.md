@@ -7,10 +7,11 @@ Linux instance.
 The first port is the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
 loads k0, a standalone zImage, an initramfs and a device tree into RAM.
 k0 validates the image and tree, updates a handoff marker and enters
-Linux in place. Optional checks read eMMC, locate a named GPT partition
-and exercise the running display.
+Linux in place. Optional checks read eMMC, locate a named GPT partition,
+read a small file and exercise the running display.
 
 - [Architecture and component ownership](docs/architecture.md)
+- [Mocha entry, memory layout and wiring](docs/mocha.md)
 - [Build paired test images and verify on Mocha](tools/mocha/README.md)
 
 ## Build
@@ -30,10 +31,16 @@ to select it explicitly. The default modules are `storage` and `display`.
 Use a space-separated list to change the selection without editing code.
 
 ```sh
+make MODULES="ext4 display" ZIMAGE=/path/to/zImage
 make MODULES=storage ZIMAGE=/path/to/zImage
 make MODULES=display ZIMAGE=/path/to/zImage
 make MODULES= ZIMAGE=/path/to/zImage
 ```
+
+The optional `ext4` reader pulls in `storage`. Its tests require
+`mkfs.ext4` on a Linux host. Run `make MODULES=ext4 host-test`.
+See [file verification](tools/mocha/README.md#file-verification)
+for the supported subset and how to select a path.
 
 Each build produces one image in `out/<board>/`. The directory contains
 `k0.bin` (including the zImage), `k0.elf` and `k0.map`. Without `ZIMAGE`
@@ -44,8 +51,8 @@ a temporary RAM boot.
 
 The current port expects trusted firmware inputs and a dedicated
 `/chosen/k0,probe` marker. The storage path checks both GPT copies and
-reads one sector relative to a partition. Linux still comes from RAM.
-There is no filesystem reader, persistent installation, image
+can inspect a partition sector or file. Linux still comes from RAM.
+There is no persistent installation, image
 authentication or automatic recovery yet. Invalid boot inputs leave
 the CPU waiting. Use the paired test procedure and keep a way to
 return to fastboot.
