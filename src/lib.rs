@@ -12,6 +12,8 @@ pub mod linux;
 pub mod probe;
 #[cfg(feature = "storage")]
 pub mod storage;
+#[cfg(feature = "zip")]
+pub mod zip;
 
 #[cfg(test)]
 extern crate std;

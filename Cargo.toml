@@ -17,6 +17,7 @@ firmware = []
 mocha = ["firmware"]
 storage = []
 ext4 = ["storage"]
+zip = ["storage"]
 display = []
 
 [profile.release]
