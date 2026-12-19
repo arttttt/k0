@@ -152,7 +152,7 @@ fn insertion(
 }
 
 fn reservations(data: &[u8]) -> Result<(), Error> {
-    for pair in data.chunks_exact(16) {
+    for pair in data.as_chunks::<16>().0 {
         let start = u64::from_be_bytes(pair[..8].try_into().unwrap());
         let size = u64::from_be_bytes(pair[8..].try_into().unwrap());
         if start == 0 && size == 0 {
