@@ -27,8 +27,10 @@ pub struct MemoryMap {
 impl MemoryMap {
     /// Returns the kernel length and the maximum non-overlapping DTB length.
     pub fn check(&self, image: &Image, kernel: u32, dtb: u32) -> Result<(usize, u32), Error> {
-        if image.start < self.ram_start || image.end > self.image_limit
-            || self.image_limit > self.firmware_start {
+        if image.start < self.ram_start
+            || image.end > self.image_limit
+            || self.image_limit > self.firmware_start
+        {
             return Err(Error::Image);
         }
         if dtb < self.ram_start {
@@ -73,15 +75,25 @@ mod tests {
 
     #[test]
     fn firmware_reservations_bound_both_inputs() {
-        let map = MemoryMap { ram_start: 0x1000, image_limit: 0x4000, firmware_start: 0x8000 };
-        let image = Image { start: 0x2000, end: 0x4000 };
+        let map = MemoryMap {
+            ram_start: 0x1000,
+            image_limit: 0x4000,
+            firmware_start: 0x8000,
+        };
+        let image = Image {
+            start: 0x2000,
+            end: 0x4000,
+        };
         let check = |dt| map.check(&image, 0x3000, dt);
         assert_eq!(check(0x1000), Ok((4096, 4096)));
         assert_eq!(check(0x4000), Ok((4096, 16384)));
         assert_eq!(check(0xff8), Err(Error::Address));
         assert_eq!(check(0x8000), Err(Error::Address));
         assert_eq!(check(0x3000), Err(Error::Overlap));
-        let outside = Image { start: 0x2000, end: 0x4001 };
+        let outside = Image {
+            start: 0x2000,
+            end: 0x4001,
+        };
         assert_eq!(map.check(&outside, 0x3000, 0x1000), Err(Error::Image));
     }
 

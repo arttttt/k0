@@ -81,8 +81,8 @@ card commands through the partition. No layer has a media write API.
 
 The port supplies the expected active mode. The SoC code temporarily
 enables the host clock if needed and releases it after the display
-operation. The display component borrows a timer and owns the head
-register handle for that scope. It checks the inherited mode and
+operation. The display component borrows a timer and borrows the head
+register handle exclusively for that scope. It checks the inherited mode and
 restores window selection, options and background after the color test.
 Cold panel bring-up is outside the current port.
 

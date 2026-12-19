@@ -3,9 +3,9 @@
 #![forbid(unsafe_code)]
 
 pub mod boot;
-pub mod linux;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod drivers;
+pub mod linux;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod probe;
 #[cfg(feature = "storage")]

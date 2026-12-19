@@ -9,6 +9,9 @@ pub fn inspect<R: Registers, T: Timer>(
     trace.record_many(12, display.snapshot());
     if active {
         let r = display.show_colors();
-        trace.record_many(30, [r.windows, r.first, r.second, u32::from(r.restored), r.stage]);
+        trace.record_many(
+            30,
+            [r.windows, r.first, r.second, u32::from(r.restored), r.stage],
+        );
     }
 }

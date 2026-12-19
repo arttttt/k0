@@ -1,19 +1,30 @@
 #[cfg(feature = "display")]
 pub mod display;
-// Fixed-width diagnostic output shared with the USB test init.
 #[cfg(feature = "storage")]
 pub mod storage;
 
-pub struct Trace<'a>(pub &'a mut [u8; 360]);
+/// Fixed-width diagnostic output shared with the USB test init.
+pub struct Trace<'a>(&'a mut [u8; 360]);
 
-impl Trace<'_> {
-    pub fn record_many<const N: usize>(&mut self, start: usize, values: [u32; N]) {
+impl<'a> Trace<'a> {
+    pub fn start(buffer: &'a mut [u8; 360], clocks: [u32; 6], now: u32) -> Self {
+        let mut trace = Self(buffer);
+        trace.record_many(0, clocks);
+        trace.record(6, now);
+        trace
+    }
+
+    pub fn after_display(&mut self, now: u32) {
+        self.record(20, now);
+    }
+
+    fn record_many<const N: usize>(&mut self, start: usize, values: [u32; N]) {
         for (i, value) in values.into_iter().enumerate() {
             self.record(start + i, value);
         }
     }
 
-    pub fn record(&mut self, slot: usize, mut value: u32) {
+    fn record(&mut self, slot: usize, mut value: u32) {
         let p = &mut self.0[slot * 9..][..9];
         for byte in &mut p[..8] {
             let digit = (value >> 28) as u8;

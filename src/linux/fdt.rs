@@ -76,8 +76,12 @@ impl Fields {
             }
             b"k0,partition" => {
                 let name = data.strip_suffix(&[0])?;
-                if self.label.is_some() || !(1..=36).contains(&name.len())
-                    || !name.iter().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c)) {
+                if self.label.is_some()
+                    || !(1..=36).contains(&name.len())
+                    || !name
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+                {
                     return None;
                 }
                 self.label = Some(offset..offset + name.len());
@@ -184,8 +188,18 @@ mod tests {
 
     #[test]
     fn bounded_partition_selection() {
-        for bad in [b"\0".as_slice(), b"no-terminator", b"a/b\0", b"a\0b\0", &[b'x'; 38]] {
-            assert!(Fields::default().property(b"k0,partition", 0, bad).is_none());
+        for bad in [
+            b"\0".as_slice(),
+            b"no-terminator",
+            b"a/b\0",
+            b"a\0b\0",
+            &[b'x'; 38],
+        ] {
+            assert!(
+                Fields::default()
+                    .property(b"k0,partition", 0, bad)
+                    .is_none()
+            );
         }
         let mut f = Fields::default();
         assert!(f.property(b"k0,partition", 4, b"boot-A.1\0").is_some());

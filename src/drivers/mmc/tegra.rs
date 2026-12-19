@@ -124,12 +124,12 @@ impl<R: Port, T: Timer> Drop for Session<'_, R, T> {
 }
 
 pub struct Controller<'a, R, T> {
-    io: R,
+    io: &'a mut R,
     timer: &'a T,
 }
 
 impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
-    pub fn new(io: R, timer: &'a T) -> Self {
+    pub fn new(io: &'a mut R, timer: &'a T) -> Self {
         Self { io, timer }
     }
 
@@ -141,8 +141,8 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         self.io.read(0x3c)
     }
 
-    pub fn final_state(&self) -> [u32; 2] {
-        [self.io.read(PRESENT), self.io.read(CLOCK)]
+    pub fn final_state(&self) -> [u32; 3] {
+        [self.io.read(PRESENT), self.io.read(CLOCK), self.timer.now()]
     }
 
     pub fn with_host(
@@ -150,39 +150,39 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         status: &mut Status,
         run: impl FnOnce(&mut Session<'_, R, T>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let io = &self.io;
+        let io = &*self.io;
         let timer = self.timer;
-    let control = io.read(CONTROL);
-    let clock = io.read(CLOCK);
-    if io.read(PRESENT) & 3 != 0
-        || control & 0x100 == 0
-        || clock & 7 != 3
-        || clock >> 24 != 0
-        || io.read(IRQ) != 0
-        || !timer.delay(10)
-    {
-        return Err(Error::NotReady);
-    }
-    let timing = (io.read(0x3c) >> 16) as u16;
-    let mut session = Session {
-        io,
-        timer,
-        status,
-        control,
-        clock: clock as u16,
-        timing,
-        complete: false,
-    };
-    io.write(SIGNAL, 0);
-    io.write(ENABLE, 0x03ff_0023);
-    io.write(CONTROL, control & !0x3e);
-    io.write16(CLOCK, 0);
-    // CMD0 returns the card to SDR. Firmware may have left the host in DDR50.
-    io.write16(TIMING, timing & !0x80c7);
-    io.write16(CLOCK, 0x4001); // 51 MHz / 128
-    session.wait(CLOCK, 2, 2)?;
-    io.write16(CLOCK, 0x4005);
-    session.delay(1000)?;
+        let control = io.read(CONTROL);
+        let clock = io.read(CLOCK);
+        if io.read(PRESENT) & 3 != 0
+            || control & 0x100 == 0
+            || clock & 7 != 3
+            || clock >> 24 != 0
+            || io.read(IRQ) != 0
+            || !timer.delay(10)
+        {
+            return Err(Error::NotReady);
+        }
+        let timing = (io.read(0x3c) >> 16) as u16;
+        let mut session = Session {
+            io,
+            timer,
+            status,
+            control,
+            clock: clock as u16,
+            timing,
+            complete: false,
+        };
+        io.write(SIGNAL, 0);
+        io.write(ENABLE, 0x03ff_0023);
+        io.write(CONTROL, control & !0x3e);
+        io.write16(CLOCK, 0);
+        // CMD0 returns the card to SDR. Firmware may have left the host in DDR50.
+        io.write16(TIMING, timing & !0x80c7);
+        io.write16(CLOCK, 0x4001); // 51 MHz / 128
+        session.wait(CLOCK, 2, 2)?;
+        io.write16(CLOCK, 0x4005);
+        session.delay(1000)?;
         let result = run(&mut session);
         session.complete = result.is_ok();
         result

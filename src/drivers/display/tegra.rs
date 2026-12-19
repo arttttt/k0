@@ -33,91 +33,103 @@ fn commit(dc: &impl Registers, timer: &impl Timer, mask: u32) -> bool {
 }
 
 pub struct Display<'a, R, T> {
-    io: R,
+    io: &'a mut R,
     timer: &'a T,
     mode: u32,
 }
 
 impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
-    pub fn new(io: R, timer: &'a T, width: u16, height: u16) -> Self {
-        Self { io, timer, mode: u32::from(height) << 16 | u32::from(width) }
+    pub fn new(io: &'a mut R, timer: &'a T, width: u16, height: u16) -> Self {
+        Self {
+            io,
+            timer,
+            mode: u32::from(height) << 16 | u32::from(width),
+        }
     }
 
     pub fn snapshot(&self) -> [u32; 8] {
-        [4 * 0x032, 4 * 0x036, ACCESS, ACTIVATE, HEADER, 4 * 0x402, 4 * 0x409, BACKGROUND]
-            .map(|reg| self.io.read(reg))
+        [
+            4 * 0x032,
+            4 * 0x036,
+            ACCESS,
+            ACTIVATE,
+            HEADER,
+            4 * 0x402,
+            4 * 0x409,
+            BACKGROUND,
+        ]
+        .map(|reg| self.io.read(reg))
     }
 
     pub fn show_colors(&mut self) -> Report {
-    let dc = &self.io;
-    let timer = self.timer;
-    let mut report = Report::default();
-    if dc.read(ACCESS) != 0
-        || dc.read(ACTIVATE) != 0
-        || active(dc, 4 * 0x032) & 0x60 != 0x20
-        || active(dc, 4 * 0x402) & (1 << 29) == 0
-        || active(dc, 4 * 0x409) != self.mode
-    {
-        return report;
-    }
-    let header = dc.read(HEADER);
-    let background = active(dc, BACKGROUND);
-    if background != dc.read(BACKGROUND) {
-        return report;
-    }
-
-    // Reject pending changes before touching the firmware window configuration.
-    let mut saved = [0; 3];
-    let mut mask = 1;
-    for (i, options) in saved.iter_mut().enumerate() {
-        dc.write(HEADER, 1 << (i + 4));
-        *options = active(dc, OPTIONS);
-        if *options != dc.read(OPTIONS) {
-            dc.write(HEADER, header);
+        let dc = &*self.io;
+        let timer = self.timer;
+        let mut report = Report::default();
+        if dc.read(ACCESS) != 0
+            || dc.read(ACTIVATE) != 0
+            || active(dc, 4 * 0x032) & 0x60 != 0x20
+            || active(dc, 4 * 0x402) & (1 << 29) == 0
+            || active(dc, 4 * 0x409) != self.mode
+        {
             return report;
         }
-        if *options & ENABLE != 0 {
-            mask |= 1 << (i + 1);
+        let header = dc.read(HEADER);
+        let background = active(dc, BACKGROUND);
+        if background != dc.read(BACKGROUND) {
+            return report;
         }
-    }
 
-    let set_windows = |hidden| {
-        for (i, &options) in saved.iter().enumerate() {
-            if options & ENABLE != 0 {
-                dc.write(HEADER, 1 << (i + 4));
-                dc.write(OPTIONS, if hidden { options & !ENABLE } else { options });
+        // Reject pending changes before touching the firmware window configuration.
+        let mut saved = [0; 3];
+        let mut mask = 1;
+        for (i, options) in saved.iter_mut().enumerate() {
+            dc.write(HEADER, 1 << (i + 4));
+            *options = active(dc, OPTIONS);
+            if *options != dc.read(OPTIONS) {
+                dc.write(HEADER, header);
+                return report;
+            }
+            if *options & ENABLE != 0 {
+                mask |= 1 << (i + 1);
             }
         }
-    };
-    let hold = || (0..200).all(|_| timer.delay(10000));
-    report.windows = mask >> 1;
-    set_windows(true);
-    report.stage = 1;
-    dc.write(BACKGROUND, 0xffd0_c020);
-    if commit(dc, timer, mask) {
-        report.first = active(dc, BACKGROUND);
-        if hold() {
-            report.stage = 2;
-            dc.write(BACKGROUND, 0xffb0_20e0);
-            if commit(dc, timer, 1) {
-                report.second = active(dc, BACKGROUND);
-                if hold() {
-                    report.stage = 3;
+
+        let set_windows = |hidden| {
+            for (i, &options) in saved.iter().enumerate() {
+                if options & ENABLE != 0 {
+                    dc.write(HEADER, 1 << (i + 4));
+                    dc.write(OPTIONS, if hidden { options & !ENABLE } else { options });
+                }
+            }
+        };
+        let hold = || (0..200).all(|_| timer.delay(10000));
+        report.windows = mask >> 1;
+        set_windows(true);
+        report.stage = 1;
+        dc.write(BACKGROUND, 0xffd0_c020);
+        if commit(dc, timer, mask) {
+            report.first = active(dc, BACKGROUND);
+            if hold() {
+                report.stage = 2;
+                dc.write(BACKGROUND, 0xffb0_20e0);
+                if commit(dc, timer, 1) {
+                    report.second = active(dc, BACKGROUND);
+                    if hold() {
+                        report.stage = 3;
+                    }
                 }
             }
         }
-    }
 
-    // Both failed and successful color changes reach the restore sequence.
-    dc.write(BACKGROUND, background);
-    set_windows(false);
-    report.restored = commit(dc, timer, mask) && active(dc, BACKGROUND) == background;
-    for (i, &options) in saved.iter().enumerate() {
-        dc.write(HEADER, 1 << (i + 4));
-        report.restored &= active(dc, OPTIONS) == options;
+        // Both failed and successful color changes reach the restore sequence.
+        dc.write(BACKGROUND, background);
+        set_windows(false);
+        report.restored = commit(dc, timer, mask) && active(dc, BACKGROUND) == background;
+        for (i, &options) in saved.iter().enumerate() {
+            dc.write(HEADER, 1 << (i + 4));
+            report.restored &= active(dc, OPTIONS) == options;
+        }
+        dc.write(HEADER, header);
+        report
     }
-    dc.write(HEADER, header);
-    report
-}
-
 }
