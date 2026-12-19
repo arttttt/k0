@@ -70,8 +70,16 @@ struct Fields {
 impl Fields {
     fn property(&mut self, name: &[u8], offset: usize, data: &[u8]) -> Option<()> {
         // Detect conflicts even if the corresponding probe was compiled out.
-        self.storage_probe |= matches!(name, b"k0,partition" | b"k0,app" | b"k0,sector"
-            | b"k0,file" | b"k0,member" | b"k0,sections" | b"k0,file-data");
+        self.storage_probe |= matches!(
+            name,
+            b"k0,partition"
+                | b"k0,app"
+                | b"k0,sector"
+                | b"k0,file"
+                | b"k0,member"
+                | b"k0,sections"
+                | b"k0,file-data"
+        );
         match name {
             b"k0,boot-source" => {
                 if self.source.is_some() || data.is_empty() || data.len() > 358 {
@@ -238,7 +246,17 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     {
         return Err(Error::Tree);
     }
-    let [flag, trace, sector, app, label, _path, _member, _result, source] = blob
+    let [
+        flag,
+        trace,
+        sector,
+        app,
+        label,
+        _path,
+        _member,
+        _result,
+        source,
+    ] = blob
         .get_disjoint_mut([
             marker..marker + 1,
             fields.trace.unwrap_or(0..0),
@@ -281,12 +299,15 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         })
     };
     flag[0] = b'1';
-    Ok(Handoff {source, probe: Probe {
-        trace: trace.try_into().ok(),
-        sector: sector.try_into().ok(),
-        partition,
-        display: fields.display,
-    }})
+    Ok(Handoff {
+        source,
+        probe: Probe {
+            trace: trace.try_into().ok(),
+            sector: sector.try_into().ok(),
+            partition,
+            display: fields.display,
+        },
+    })
 }
 
 #[cfg(test)]

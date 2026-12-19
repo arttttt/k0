@@ -10,9 +10,9 @@ pub mod drivers;
 #[cfg(feature = "ext4")]
 pub mod fs;
 pub mod linux;
-pub mod source;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod probe;
+pub mod source;
 #[cfg(feature = "storage")]
 pub mod storage;
 #[cfg(feature = "zip")]

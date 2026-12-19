@@ -3,19 +3,33 @@
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct BootSource<'a> {
-    pub partition: &'a str,
-    pub path: &'a str,
-    pub member: Option<&'a str>,
+    partition: &'a str,
+    path: &'a str,
+    member: Option<&'a str>,
 }
 
 #[cfg(feature = "storage")]
 pub(crate) fn valid_label(name: &[u8]) -> bool {
     (1..=36).contains(&name.len())
-        && name.iter().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+        && name
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
 }
 
-#[cfg(feature = "ext4")]
 impl<'a> BootSource<'a> {
+    pub fn partition(&self) -> &'a str {
+        self.partition
+    }
+
+    pub fn path(&self) -> &'a str {
+        self.path
+    }
+
+    pub fn member(&self) -> Option<&'a str> {
+        self.member
+    }
+
+    #[cfg(feature = "ext4")]
     pub fn new(partition: &'a str, path: &'a str, member: Option<&'a str>) -> Option<Self> {
         if !valid_label(partition.as_bytes()) || !crate::fs::valid_path(path) {
             return None;
@@ -28,6 +42,10 @@ impl<'a> BootSource<'a> {
         if member.is_some() {
             return None;
         }
-        Some(Self { partition, path, member })
+        Some(Self {
+            partition,
+            path,
+            member,
+        })
     }
 }

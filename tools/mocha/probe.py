@@ -161,22 +161,33 @@ def main():
     target.add_argument("--partition", metavar="NAME", help="compare GPT sector +2 with Linux")
     parser.add_argument("--file", help="compare a small file on the selected partition")
     parser.add_argument("--member", help="read the first 4096 bytes of a stored ZIP member")
+    parser.add_argument("--boot-source", nargs="+", metavar="FIELD",
+                        help="validate a boot source: PARTITION PATH [MEMBER]")
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
-    if args.partition is not None and not re.fullmatch(r"[a-zA-Z0-9._-]{1,36}", args.partition):
+    if args.boot_source:
+        if len(args.boot_source) not in (2, 3):
+            parser.error("--boot-source needs PARTITION PATH [MEMBER]")
+        if args.read_emmc or args.partition or args.file or args.member or args.sections:
+            parser.error("--boot-source conflicts with storage probes")
+        label, path, *members = args.boot_source
+        member = members[0] if members else None
+    else:
+        label, path, member = args.partition, args.file, args.member
+    if label is not None and not re.fullmatch(r"[a-zA-Z0-9._-]{1,36}", label):
         parser.error("invalid GPT partition name")
-    if args.file is not None:
-        parts = args.file.split("/")
-        if (not args.partition or len(args.file) > 255 or not 2 <= len(parts) <= 9 or parts[0]
+    if path is not None:
+        parts = path.split("/")
+        if (not label or len(path) > 255 or not 2 <= len(parts) <= 9 or parts[0]
                 or any(c in (".", "..") or not re.fullmatch(r"[a-zA-Z0-9._-]+", c)
                        for c in parts[1:])):
-            parser.error("--file needs a partition and a simple absolute path")
+            parser.error("expected a partition and a simple absolute path")
     if args.sections and not args.file:
         parser.error("--sections requires --file")
-    if args.member is not None and (not args.file or args.member in (".", "..")
-                                    or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", args.member)):
-        parser.error("--member requires --file and a flat archive name")
+    if member is not None and (not path or member in (".", "..")
+                               or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", member)):
+        parser.error("expected a file and a flat archive name")
     build = args.build.resolve()
     recipe = build.parent.parent
     obj = recipe / ".smoke/obj"
@@ -211,6 +222,9 @@ def main():
         initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
         (work / "init.gz").write_bytes(initrd)
         extra = b''
+        if args.boot_source:
+            values = b'", "'.join(field.encode("ascii") for field in args.boot_source)
+            extra += b'k0,boot-source = "' + values + b'";'
         if args.trace or args.read_emmc or args.display or args.partition:
             extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
         if args.display:
