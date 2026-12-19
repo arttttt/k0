@@ -1,0 +1,186 @@
+//! Walk a trusted firmware tree, then change the marker only after validation.
+use crate::boot::Error;
+use core::ops::Range;
+
+pub struct Probe<'a> {
+    pub trace: Option<&'a mut [u8; 360]>,
+    pub sector: Option<&'a mut [u8; 512]>,
+    pub display: bool,
+}
+
+fn word(data: &[u8], offset: usize) -> Option<usize> {
+    let bytes = data.get(offset..)?.first_chunk::<4>()?;
+    Some(u32::from_be_bytes(*bytes) as usize)
+}
+
+pub fn tree_size(prefix: &[u8], available: u32) -> Result<usize, Error> {
+    let size = word(prefix, 4).ok_or(Error::Tree)?;
+    if word(prefix, 0) != Some(0xd00d_feed) || !(40..=2 * 1024 * 1024).contains(&size)
+        || size > available as usize
+    {
+        return Err(Error::Tree);
+    }
+    Ok(size)
+}
+
+fn cstr(data: &[u8]) -> Option<&[u8]> {
+    let len = data.iter().position(|&b| b == 0)?;
+    Some(&data[..len])
+}
+
+#[derive(Default)]
+struct Fields {
+    marker: Option<usize>,
+    trace: Option<Range<usize>>,
+    sector: Option<Range<usize>>,
+    display: bool,
+}
+
+impl Fields {
+    fn property(&mut self, name: &[u8], offset: usize, data: &[u8]) -> Option<()> {
+        match name {
+            b"k0,probe" => {
+                let [b'0', b'-', nonce @ .., 0] = data else {
+                    return None;
+                };
+                if self.marker.is_some() || nonce.len() != 8
+                    || !nonce.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                {
+                    return None;
+                }
+                self.marker = Some(offset);
+            }
+            b"k0,trace" => {
+                if self.trace.is_some() || data.len() != 361 || data[360] != 0 {
+                    return None;
+                }
+                self.trace = Some(offset..offset + 360);
+            }
+            b"k0,sector" => {
+                if self.sector.is_some() || data.len() != 512 {
+                    return None;
+                }
+                self.sector = Some(offset..offset + 512);
+            }
+            b"k0,display" => {
+                if self.display || data != [0, 0, 0, 1] {
+                    return None;
+                }
+                self.display = true;
+            }
+            _ => {}
+        }
+        Some(())
+    }
+}
+
+fn scan(blob: &[u8]) -> Option<Fields> {
+    let start = word(blob, 8)?;
+    let names = word(blob, 12)?;
+    if word(blob, 20)? != 17 || start < 40 || start & 3 != 0 {
+        return None;
+    }
+    let strings = blob.get(names..)?.get(..word(blob, 32)?)?;
+    let structure = blob.get(start..names)?.get(..word(blob, 36)?)?;
+    let mut fields = Fields::default();
+    let (mut depth, mut root, mut chosen) = (0usize, false, false);
+    let mut pos = 0;
+    loop {
+        let token = word(structure, pos)?;
+        pos += 4;
+        match token {
+            1 => {
+                let name = cstr(&structure[pos..])?;
+                if depth == 0 {
+                    if root || !name.is_empty() {
+                        return None;
+                    }
+                    root = true;
+                } else if depth == 1 {
+                    chosen = name == b"chosen";
+                }
+                depth += 1;
+                pos += (name.len() + 1).next_multiple_of(4);
+            }
+            2 => depth = depth.checked_sub(1)?,
+            3 if depth != 0 => {
+                let len = word(structure, pos)?;
+                let key = word(structure, pos + 4)?;
+                pos += 8;
+                let data = structure.get(pos..)?.get(..len)?;
+                if depth == 2 && chosen {
+                    fields.property(cstr(strings.get(key..)?)?, start + pos, data)?;
+                }
+                pos += len.next_multiple_of(4);
+            }
+            4 => {}
+            9 if root && depth == 0 => return Some(fields),
+            _ => return None,
+        }
+    }
+}
+
+pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
+    let size = tree_size(blob, blob.len() as u32)?;
+    let blob = &mut blob[..size];
+    let fields = scan(blob).ok_or(Error::Tree)?;
+    let marker = fields.marker.ok_or(Error::Tree)?;
+    let [flag, trace, sector] = blob
+        .get_disjoint_mut([
+            marker..marker + 1,
+            fields.trace.unwrap_or(0..0),
+            fields.sector.unwrap_or(0..0),
+        ])
+        .map_err(|_| Error::Tree)?;
+    flag[0] = b'1';
+    Ok(Probe {
+        trace: trace.try_into().ok(),
+        sector: sector.try_into().ok(),
+        display: fields.display,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree() -> [u8; 121] {
+        let mut b = [0; 121];
+        for (off, value) in [
+            (0, 0xd00d_feedu32), (4, 121), (8, 56), (12, 112), (16, 40),
+            (20, 17), (24, 16), (32, 9), (36, 56), (56, 1), (64, 1),
+            (76, 3), (80, 11), (100, 2), (104, 2), (108, 9),
+        ] {
+            b[off..off + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        b[68..74].copy_from_slice(b"chosen");
+        b[88..98].copy_from_slice(b"0-0123abcd");
+        b[112..120].copy_from_slice(b"k0,probe");
+        b
+    }
+
+    #[test]
+    fn change_exactly_one_byte_once() {
+        let mut blob = tree();
+        let mut expected = blob;
+        expected[88] = b'1';
+        let fields = mark_handoff(&mut blob).unwrap();
+        assert!(fields.trace.is_none() && fields.sector.is_none() && !fields.display);
+        assert_eq!(blob, expected);
+        assert!(mark_handoff(&mut blob).is_err());
+    }
+
+    #[test]
+    fn reject_truncation_or_corruption_before_mutation() {
+        for end in 0..121 {
+            assert!(mark_handoff(&mut tree()[..end]).is_err());
+        }
+        for pos in [0, 8, 11, 15, 23, 39, 68, 80, 83, 87, 88, 97, 98, 111, 112] {
+            let mut blob = tree();
+            blob[pos] = 255;
+            let before = blob;
+            assert!(mark_handoff(&mut blob).is_err());
+            assert_eq!(blob, before);
+        }
+    }
+}

@@ -1,0 +1,31 @@
+mod fdt;
+
+pub use fdt::{Probe, mark_handoff, tree_size};
+
+pub fn valid_zimage(image: &[u8]) -> bool {
+    let Some(header) = image.get(36..48) else {
+        return false;
+    };
+    let word = |offset| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
+    word(0) == 0x016f_2818 && word(8).checked_sub(word(4)) == Some(image.len() as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_kernel_only() {
+        let mut image = [0; 64];
+        image[36..40].copy_from_slice(&0x016f_2818u32.to_le_bytes());
+        image[44] = 64;
+        assert!(valid_zimage(&image));
+        assert!(!valid_zimage(&image[..47]));
+        assert!(!valid_zimage(&image[..63]));
+        image[40] = 65;
+        assert!(!valid_zimage(&image));
+        image[40] = 0;
+        image[36] = 0;
+        assert!(!valid_zimage(&image));
+    }
+}

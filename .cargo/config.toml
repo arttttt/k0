@@ -1,0 +1,6 @@
+[build]
+target-dir = "out/cargo"
+
+[target.armv7a-none-eabi]
+# Firmware chooses the load address and enters with the MMU off.
+rustflags = ["-Crelocation-model=pic", "-Ctarget-feature=+strict-align"]
