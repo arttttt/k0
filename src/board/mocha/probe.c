@@ -58,6 +58,7 @@ void board_probe(struct probe_fields *fields)
         write32(CAR + 0x324, BIT(28));
     record(t, 20, read32(TIMERUS));
     if (fields->sector && (live & BIT(15)) && read32(CAR + 0x164) == 14) {
+        record(t, 29, read32(SDMMC4 + 0x3c));
         struct mmc_host host = { .base = SDMMC4 };
         bool ok = tegra_read_header(&host, fields->sector);
         record(t, 21, ok);

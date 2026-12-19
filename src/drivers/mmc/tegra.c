@@ -87,11 +87,14 @@ bool tegra_read_header(struct mmc_host *h, uint8_t block[512])
         (clk >> 24) || read32(b + IRQ) || !mmc_delay(10))
         return false;
 
+    uint16_t timing = read32(b + 0x3c) >> 16;
     write32(b + SIGNAL, 0);
     write32(b + ENABLE, 0x03ff0023);
     write32(b + CONTROL, ctrl & ~0x3eu); /* legacy, 1-bit */
     /* 51 MHz from PLLP, host divider 128 gives 398437.5 Hz. */
     write16(b + CLOCK, 0);
+    /* A card reset also leaves any DDR/high-speed mode. Match it on the host. */
+    write16(b + 0x3e, timing & ~0x80c7u);
     write16(b + CLOCK, 0x4001);
     bool ok = wait_mask(b + CLOCK, 2, 2);
     if (ok) {
@@ -108,6 +111,7 @@ bool tegra_read_header(struct mmc_host *h, uint8_t block[512])
     write32(b + IRQ, 0xffffffffu);
     write32(b + ENABLE, 0);
     write32(b + CONTROL, ctrl);
+    write16(b + 0x3e, timing);
     write16(b + CLOCK, clk & 0xffc1);
     return ok;
 }
