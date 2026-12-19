@@ -40,7 +40,9 @@ impl Trace<'_> {
                 inputs.pad,
             ],
         );
-        self.record_many(21, inputs.pins);
+        // Slots 21–24 are part of the panel-state trace format.
+        let pins = inputs.pins.map(|sample| (sample.mux << 8) | sample.gpio);
+        self.record_many(21, [pins.reset, pins.vsp, pins.vsn, pins.backlight_io]);
         let running = head.as_ref().is_some_and(|h| h.streaming(&inputs));
         self.record(37, u32::from(running));
         let [a, b] = inputs.lp_sources.map(|v| ((v >> 29) << 8) | (v & 255));

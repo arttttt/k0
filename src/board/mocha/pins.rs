@@ -1,6 +1,12 @@
-//! GPIO numbers and byte offsets in Tegra124's pinmux bank at 0x70003000.
-pub const RESET: (u8, u16) = (59, 0x21c); // PH3
-pub const VSP: (u8, u16) = (68, 0x24c); // PI4
-pub const VSN: (u8, u16) = (146, 0x2e4); // PS2
-pub const BL_IO: (u8, u16) = (220, 0x29c); // PBB4
-pub const PANEL: [(u8, u16); 4] = [RESET, VSP, VSN, BL_IO];
+//! Mocha display wiring shared by the entry probe and the power provider.
+use k0::drivers::{
+    display::tegra::state::PanelSignals,
+    gpio::tegra::{Pin, tegra124},
+};
+
+pub const PANEL: PanelSignals<Pin> = PanelSignals {
+    reset: tegra124::PH3,
+    vsp: tegra124::PI4,
+    vsn: tegra124::PS2,
+    backlight_io: tegra124::PBB4,
+};

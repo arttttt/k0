@@ -1,6 +1,26 @@
 //! Read-only evidence about a firmware display. No observation here grants
 //! exclusive ownership of the panel supplies.
-use crate::drivers::Registers;
+use crate::drivers::{Registers, gpio::tegra::Sample};
+
+/// Named signals keep the board wiring and its sampled state in sync.
+#[derive(Clone, Copy)]
+pub struct PanelSignals<T> {
+    pub reset: T,
+    pub vsp: T,
+    pub vsn: T,
+    pub backlight_io: T,
+}
+
+impl<T> PanelSignals<T> {
+    pub fn map<U>(self, mut read: impl FnMut(T) -> U) -> PanelSignals<U> {
+        PanelSignals {
+            reset: read(self.reset),
+            vsp: read(self.vsp),
+            vsn: read(self.vsn),
+            backlight_io: read(self.backlight_io),
+        }
+    }
+}
 
 pub struct Inputs {
     pub reset_h: u32,
@@ -10,8 +30,7 @@ pub struct Inputs {
     pub plld: u32,
     pub plld_misc: u32,
     pub pad: u32,
-    /// Reset, positive bias, negative bias and backlight enable.
-    pub pins: [u32; 4],
+    pub pins: PanelSignals<Sample>,
 }
 
 impl Inputs {
@@ -30,9 +49,10 @@ impl Inputs {
     }
 
     pub fn panel_requested(&self) -> bool {
-        // Require GPIO mode, output enable, high latch and no pad tristate.
-        // The input receiver can be disabled. This is no voltage reading.
-        self.pins[..3].iter().all(|pin| pin & 0x1007 == 7)
+        // A running panel can have its backlight turned off.
+        self.pins.reset.output() == Some(true)
+            && self.pins.vsp.output() == Some(true)
+            && self.pins.vsn.output() == Some(true)
     }
 }
 

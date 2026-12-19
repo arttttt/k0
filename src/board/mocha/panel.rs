@@ -1,6 +1,6 @@
 //! Mocha's independent power path. Only the board model constructs this
 //! until a cold entry can grant the required GPIO, bus and supply ownership.
-use super::pins::{BL_IO, PANEL, RESET, VSN, VSP};
+use super::pins::PANEL;
 use k0::drivers::{
     Registers, Timer,
     display::panel::sharp::lq079l1sx01::PowerResources,
@@ -20,26 +20,23 @@ impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B
     /// The caller has stopped DC, reserved the GPIOs and brought up
     /// the DSI supply. An active or unknown panel cannot enter here.
     pub fn from_idle(gpio: &'a mut G, mux: &'a M, pmic: &'a mut Palmas<'b, B, T>) -> Option<Self> {
-        let mut power = Self { gpio, mux, pmic };
-        if !PANEL
-            .iter()
-            .all(|&pin| power.output(pin).level() == Some(false))
-            || !matches!(
-                power.pmic.state(Rail::Ldo5),
-                Ok(Level::High | Level::SharedHigh)
-            )
+        let levels = PANEL.map(|pin| pin.sample(gpio, mux).output());
+        if levels.reset != Some(false)
+            || levels.vsp != Some(false)
+            || levels.vsn != Some(false)
+            || levels.backlight_io != Some(false)
+            || !matches!(pmic.state(Rail::Ldo5), Ok(Level::High | Level::SharedHigh))
         {
             return None;
         }
-        Some(power)
+        Some(Self { gpio, mux, pmic })
     }
 
-    fn output(&mut self, (number, pad): (u8, u16)) -> Output<'_, G, M> {
+    fn output(&mut self, pin: Pin) -> Output<'_, G, M> {
         Output {
             gpio: self.gpio,
             mux: self.mux,
-            pin: Pin(number),
-            pad,
+            pin,
         }
     }
 }
@@ -48,19 +45,15 @@ struct Output<'a, G, M> {
     gpio: &'a mut G,
     mux: &'a M,
     pin: Pin,
-    pad: u16,
 }
 
 impl<G: Registers, M: Registers> Output<'_, G, M> {
     fn level(&self) -> Option<bool> {
-        if self.mux.read(self.pad.into()) & (1 << 4) != 0 {
-            return None;
-        }
-        self.pin.output(self.gpio)
+        self.pin.sample(self.gpio, self.mux).output()
     }
 
     fn set(&mut self, high: bool) -> bool {
-        self.level().is_some() && self.pin.set(self.gpio, high) && self.level() == Some(high)
+        self.pin.set(self.gpio, self.mux, high)
     }
 }
 
@@ -129,7 +122,7 @@ impl<B: Bus, T: Timer> Supply for PanelIo<'_, '_, B, T> {
 
 impl<G: Registers, M: Registers, B: Bus, T: Timer> PowerResources for Power<'_, '_, G, M, B, T> {
     fn backlight_off(&mut self) -> bool {
-        self.output(BL_IO).level() == Some(false)
+        self.output(PANEL.backlight_io).level() == Some(false)
     }
 
     fn iovcc(&mut self) -> impl Supply + '_ {
@@ -137,14 +130,14 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> PowerResources for Power<'_, 
     }
 
     fn vsp(&mut self) -> impl Supply + '_ {
-        self.output(VSP)
+        self.output(PANEL.vsp)
     }
 
     fn vsn(&mut self) -> impl Supply + '_ {
-        self.output(VSN)
+        self.output(PANEL.vsn)
     }
 
     fn reset(&mut self) -> impl Reset + '_ {
-        self.output(RESET)
+        self.output(PANEL.reset)
     }
 }

@@ -1,13 +1,14 @@
 //! Sample the board's display signals without taking over any pins or links.
 use super::{Clocks, Mmio, Registers, Timer};
 use k0::drivers::display::tegra::Display;
-use k0::drivers::display::tegra::state::{HeadState, Inputs, Link};
+use k0::drivers::display::tegra::state::{HeadState, Inputs, Link, PanelSignals};
+use k0::drivers::gpio::tegra::Pin;
 
 impl Clocks {
     pub fn panel_state(
         &mut self,
         timer: &impl Timer,
-        pins: [(u8, u16); 4],
+        pins: PanelSignals<Pin>,
         mode: (u16, u16),
     ) -> (Inputs, Option<HeadState>) {
         let inputs = self.panel_inputs(pins);
@@ -26,7 +27,7 @@ impl Clocks {
         (inputs, head)
     }
 
-    fn panel_inputs(&self, pins: [(u8, u16); 4]) -> Inputs {
+    fn panel_inputs(&self, pins: PanelSignals<Pin>) -> Inputs {
         // SAFETY: the firmware entry keeps GPIO and APB_MISC accessible.
         // Sample only GPIO state, pinmux and the MIPI pad selector.
         let (gpio, misc, mux) = unsafe {
@@ -44,10 +45,7 @@ impl Clocks {
             plld: self.car.read(0xd0),
             plld_misc: self.car.read(0xdc),
             pad: misc.read(0x820),
-            pins: pins.map(|(pin, offset)| {
-                let pad = mux.read(usize::from(offset));
-                (pad << 8) | k0::drivers::gpio::tegra::Pin(pin).sample(&gpio)
-            }),
+            pins: pins.map(|pin| pin.sample(&gpio, &mux)),
         }
     }
 
