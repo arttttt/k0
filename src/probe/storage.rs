@@ -55,6 +55,7 @@ fn read_member<D: ReadBlocks>(
     path: &str,
     name: &str,
     sections: bool,
+    stream: bool,
     out: &mut [u8],
 ) -> Result<usize, crate::fs::Error<D::Error>> {
     use crate::{fs, storage::ReadAt, zip};
@@ -70,6 +71,33 @@ fn read_member<D: ReadBlocks>(
     }
 
     let mut scratch = [0; 512];
+    const MAX_BYTES: u32 = 20 * 1024 * 1024;
+    if stream {
+        // At most 16 pairs of local and central records, then a single
+        // forward pass. An unaligned member can touch one extra sector.
+        let mut source = fs::open_with_budget(part, path, &mut scratch, 256 + MAX_BYTES / 512 + 1)?;
+        let mut member = zip::open(&mut source, name).map_err(translate)?;
+        let size = member.size();
+        if !(1..=MAX_BYTES).contains(&size) || out.len() < 8 {
+            return Err(fs::Error::TooLarge);
+        }
+        let mut offset = 0;
+        let mut crc = !0;
+        while offset < size {
+            let count = out.len().min((size - offset) as usize);
+            let chunk = &mut out[..count];
+            member.read_at(offset, chunk).map_err(translate)?;
+            crc = crate::storage::crc32(crc, chunk);
+            offset += count as u32;
+        }
+        if !crc != member.crc32 {
+            return Err(fs::Error::Corrupt);
+        }
+        out.fill(0);
+        out[..4].copy_from_slice(&size.to_le_bytes());
+        out[4..8].copy_from_slice(&(!crc).to_le_bytes());
+        return Ok(8);
+    }
     let mut source = fs::open(part, path, &mut scratch)?;
     let mut member = zip::open(&mut source, name).map_err(translate)?;
     if sections {
@@ -104,7 +132,7 @@ fn read_file<D: ReadBlocks>(
         #[cfg(not(feature = "android"))]
         None => Err(FileError::Unsupported),
         #[cfg(feature = "zip")]
-        Some(name) => read_member(part, file.path, name, file.sections, data),
+        Some(name) => read_member(part, file.path, name, file.sections, file.stream, data),
         #[cfg(not(feature = "zip"))]
         Some(_) => Err(FileError::Unsupported),
     };
@@ -210,6 +238,6 @@ pub fn inspect<R: Port, T: Timer>(
     trace.record_many(26, controller.final_state());
     // An active color test owns slots 30–34. Preserve its measurements.
     if trace.0[30 * 9] == b'-' {
-        trace.record_many(30, [status.csd_speed.into(), status.fast.into()]);
+        trace.record_many(30, [status.csd_speed.into(), status.fast.into(), status.reads]);
     }
 }

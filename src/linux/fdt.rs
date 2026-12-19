@@ -7,6 +7,7 @@ use core::ops::Range;
 pub struct FileProbe<'a> {
     pub path: &'a str,
     pub sections: bool,
+    pub stream: bool,
     pub member: Option<&'a str>,
     pub result: &'a mut [u8; 4100],
 }
@@ -66,6 +67,7 @@ struct Fields {
     member: Option<Range<usize>>,
     result: Option<Range<usize>>,
     sections: bool,
+    stream: bool,
     display: bool,
 }
 
@@ -80,6 +82,7 @@ impl Fields {
                 | b"k0,file"
                 | b"k0,member"
                 | b"k0,sections"
+                | b"k0,stream"
                 | b"k0,file-data"
         );
         match name {
@@ -153,6 +156,13 @@ impl Fields {
                     return None;
                 }
                 self.member = Some(offset..offset + name.len());
+            }
+            #[cfg(feature = "ext4")]
+            b"k0,stream" => {
+                if self.stream || data != [0, 0, 0, 1] {
+                    return None;
+                }
+                self.stream = true;
             }
             #[cfg(feature = "ext4")]
             b"k0,sections" => {
@@ -248,6 +258,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     if (fields.source.is_some() && fields.storage_probe)
+        || (fields.stream && (fields.member.is_none() || fields.sections))
         || fields.path.is_some() != fields.result.is_some()
         || ((fields.member.is_some() || fields.sections) && fields.path.is_none())
         || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none()))
@@ -297,6 +308,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             } else {
                 Some(FileProbe {
                     sections: fields.sections,
+                    stream: fields.stream,
                     path: core::str::from_utf8(_path).map_err(|_| Error::Tree)?,
                     member: if _member.is_empty() {
                         None

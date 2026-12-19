@@ -17,6 +17,7 @@ pub struct Member<'a, R> {
     source: &'a mut R,
     start: u32,
     size: u32,
+    pub crc32: u32,
 }
 
 impl<R: ReadAt> ReadAt for Member<'_, R> {
@@ -130,18 +131,20 @@ pub fn open<'a, R: ReadAt>(
             return Err(Corrupt);
         }
         let start = take(&mut local, size, directory)?;
-        if central_name == name.as_bytes() && found.replace((start, size)).is_some() {
+        if central_name == name.as_bytes() &&
+            found.replace((start, size, word(&entry, 16))).is_some() {
             return Err(Corrupt);
         }
     }
     if index != end || local != directory {
         return Err(Corrupt);
     }
-    let (start, size) = found.ok_or(Missing)?;
+    let (start, size, crc32) = found.ok_or(Missing)?;
     Ok(Member {
         source,
         start,
         size,
+        crc32,
     })
 }
 

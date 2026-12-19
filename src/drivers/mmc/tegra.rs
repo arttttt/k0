@@ -31,6 +31,7 @@ pub struct Status {
     pub csd_speed: u8,
     /// The /8 divider was confirmed during this session.
     pub fast: bool,
+    pub reads: u32,
 }
 
 pub struct Session<'a, R: Port, T: Timer> {
@@ -41,9 +42,19 @@ pub struct Session<'a, R: Port, T: Timer> {
     clock: u16,
     timing: u16,
     complete: bool,
+    start: u32,
 }
 
 impl<R: Port, T: Timer> Session<'_, R, T> {
+    // Includes identification and all transfers. Individual waits also
+    // have poll bounds in case the microsecond counter stops.
+    fn check_deadline(&self) -> Result<(), Error> {
+        if self.timer.now().wrapping_sub(self.start) >= 60_000_000 {
+            return Err(Error::Timeout);
+        }
+        Ok(())
+    }
+
     fn wait(&self, reg: usize, mask: u32, expected: u32) -> Result<(), Error> {
         if self.timer.wait(|| self.io.read(reg) & mask == expected) {
             Ok(())
@@ -107,6 +118,10 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
         }
         self.io.write(ARG, arg);
         // Tegra consumes transfer mode and command in a single transaction.
+        self.check_deadline()?;
+        if cmd == Read {
+            self.status.reads += 1;
+        }
         self.io.write(COMMAND, flags);
         self.event(1)?;
         let response = if cmd == Csd {
@@ -133,6 +148,7 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
         } else if cmd == Select {
             self.wait(PRESENT, 2, 0)?;
         }
+        self.check_deadline()?;
         Ok(response)
     }
 }
@@ -202,6 +218,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
             clock: clock as u16,
             timing,
             complete: false,
+            start: timer.now(),
         };
         io.write(SIGNAL, 0);
         io.write(ENABLE, 0x03ff_0023);

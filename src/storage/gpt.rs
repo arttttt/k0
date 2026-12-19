@@ -1,7 +1,7 @@
 //! Bounded GPT reader for 512-byte sectors and 128-byte entries.
 //! Check the entire table before granting access to a partition.
 
-use super::{Block, ReadBlocks};
+use super::{Block, ReadBlocks, crc32};
 
 const MAX_ENTRIES: usize = 128;
 
@@ -17,16 +17,6 @@ pub enum Error<E> {
     Duplicate,
     Missing,
     Mismatch,
-}
-
-fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
-        }
-    }
-    crc
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {
