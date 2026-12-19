@@ -621,19 +621,43 @@ The test builds in a temporary directory with a fresh test public key.
 python3 -B tests/integration/split_kit.py "$BUILD" "$MKBOOTIMG"
 ```
 
-The test builds `MODULES="handoff split display fast-emmc"`. It uses
-`--kits kits.toml --select working --split` with and without `--handoff`.
-The same executable also handles the original ZIP request. The
-[example generator](../../docs/kit-layouts.md#reproduce) shows how to
+The test builds `MODULES="handoff split display fast-emmc"`. It packages
+both `working` and `trial` using one binary and two trusted request trees.
+The synthetic trial changes the gzip timestamp without changing the
+decompressed Linux Image. The same binary also handles the original ZIP.
+The [example generator](../../docs/kit-layouts.md#reproduce) shows how to
 inspect the files separately. The production key cannot authenticate
 the generated test record.
 
-The request uses the existing properties. The boot source names
-`APP` and `/kernels/kernel-1/zImage` with no member. The manifest is
-`/kernels/kernel-1/kit.bin`. The archive pin and successful report
-both identify the original ZIP. The authenticated record supplies the
-hash of each sibling file. A successful direct entry still uses the
-trusted USB initramfs. The model stops at the first Linux instruction.
+For `--kits split.toml --select working --split`, use the
+[manual selection](#manual-kit-selection) schema below and add
+`kit_sha256` to **both** tables. Supply 64 lowercase hex digits from
+the trusted release for each field. Use different directories, ZIP
+digests and descriptor digests for the two roles. ZIP requests continue
+to use the original two-field tables and reject the extra field.
+
+| TOML key | Trusted input in `/chosen` | SHA-256 covers |
+| --- | --- | --- |
+| `sha256` | `k0,archive-sha256` | Original ZIP |
+| `kit_sha256` | `k0,kit-sha256` | All 512 bytes of the signed `kit.bin` |
+
+Both properties contain 32 raw bytes. Use trusted host inputs for both
+digests. Repackage older split requests that only contain a ZIP digest.
+A malformed request fails before the handoff marker changes. A valid
+request whose disk record fails verification falls back to the embedded
+kernel.
+
+The working example uses `APP` and `/kernels/kernel-1/zImage` with no
+member. The manifest is `/kernels/kernel-1/kit.bin`. A successful report
+still contains the original ZIP digest. A direct entry uses the trusted
+USB initramfs. The model stops at the first Linux instruction.
+
+For each role the test changes only the sequence and signs the record
+again with the same test key. The ZIP and all three sections stay intact.
+The old request must reject that record before opening any section.
+Changing just the requested record digest must accept it. The model
+also reuses the working request while the substituted trial remains on
+the same disk.
 
 For split reads the model leaves archive RAM unmapped. It checks access
 to each file, rejects mismatched pins, signatures and boards, and tests

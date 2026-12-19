@@ -204,9 +204,9 @@ time. The disk cannot supply a new key. The diagnostic hashes alone
 grant no execution rights.
 
 For [manual kit selection](../tools/mocha/README.md#manual-kit-selection),
-the host resolves a role to one directory and an expected archive digest.
-Only the resulting request reaches k0. The file reader sees paths and
-the release policy sees the pin. Neither needs to know role names.
+the host resolves a role to a directory, the expected ZIP digest and,
+for split kits, the expected digest of the signed record. Only the
+chosen paths and digests reach k0. The reader does not know role names.
 A failure never triggers a search for a different kit.
 
 ### ZIP input
@@ -234,8 +234,11 @@ A failure never triggers a search for a different kit.
 A verification request without an archive member takes the optional
 [split reader](../src/release/split.rs). It requires a pinned
 [`kit.bin`](kit-layouts.md#experimental-kitbin-v1) beside `zImage`.
-The reader authenticates the record before asking the port to reserve
-three disjoint destinations. The command line borrows that record until
+The trusted request must provide both digests. The reader compares the
+SHA-256 of all 512 bytes with the selected record digest, verifies the
+signature over the first 448 bytes and checks the signed ZIP digest
+against the release selection. Only then may the port reserve three
+disjoint destinations. The command line borrows the same record until
 the tree edit finishes. The record cannot choose physical addresses.
 
 The reader owns the grants through all file reads and hash checks.

@@ -87,7 +87,8 @@ both its signed manifest and the digest supplied in the RAM image.
 
 An optional [split reader](tools/mocha/README.md#split-kit-model) loads
 a standalone zImage, initramfs and DTB directly into their destinations.
-The signed example uses a temporary test key and runs in an ARM model.
+The trusted selection pins both the original ZIP and the signed
+`kit.bin`. The two-role example uses a temporary key in an ARM model.
 Release packaging and Manager still use the original ZIP.
 
 There is no persistent installation or rollback state. Invalid mandatory

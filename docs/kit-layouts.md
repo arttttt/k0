@@ -8,14 +8,15 @@ path on an ARM model. Only the ZIP path has booted on Mocha.
 ## Measured cost
 
 The [ARM test](../tests/integration/split_kit.py) runs one k0 binary with
-both readers against the same GPT and 4 KiB ext4 image. The kernel-1
-sections are identical. Both descriptors use a temporary test identity.
+both readers against the same GPT and 64 MiB ext4 image with 4 KiB
+blocks. The table compares the working kernel-1 kit in both formats.
+Both descriptors use a temporary test identity.
 Each CMD17 reads one 512-byte sector.
 
 | Signed input | CMD17 | Bytes held in payload buffers | Stack watermark |
 | --- | ---: | ---: | ---: |
-| `latest.json` + `kernel.zip` | 21,018 | 20,573,162 | 12,552 |
-| `kit.bin` + three files | 19,234 | 9,830,016 | 12,552 |
+| `latest.json` + `kernel.zip` | 21,018 | 20,573,162 | 12,816 |
+| `kit.bin` + three files | 19,234 | 9,830,016 | 12,816 |
 
 The section buffers hold 7,944,712 bytes of zImage, 1,784,193 of initramfs,
 84,727 of DTB and 16,384 for edits. ZIP also needs a 10,743,146-byte copy.
@@ -25,12 +26,13 @@ reads (8.5%) measure I/O volume only. Timing on the tablet remains open.
 
 | Mocha build with `display fast-emmc` | ZIP | ZIP + split |
 | --- | ---: | ---: |
-| `verify` | 171,696 B | 174,920 B |
-| `handoff` | 171,744 B | 174,968 B |
+| `verify` | 172,216 B | 175,736 B |
+| `handoff` | 172,232 B | 175,784 B |
 
 Sizes are `k0.bin` minus the embedded zImage, including the 32 KiB stack.
-Adding the second reader costs 3,224 bytes in both builds. A build with
-`split` includes `verify` and keeps the existing readers.
+Adding the second reader costs 3,520 bytes for verification and 3,552
+bytes for handoff. A build with `split` includes `verify` and keeps the
+existing readers.
 
 ## Other layouts
 
@@ -93,9 +95,11 @@ addresses, filenames or algorithm choices.
 | 448 | 64 | Ed25519 signature over bytes [0, 448) |
 
 All digests are raw bytes. The three files must be nonempty and total
-at most 20 MiB, including at most 2 MiB of DTB. k0 verifies the signature,
-board, system and ZIP pin before reserving RAM. It verifies all three
-section hashes in their destinations before interpreting their contents.
+at most 20 MiB, including at most 2 MiB of DTB. The trusted request pins
+the SHA-256 of the entire 512-byte file, including its signature. k0
+checks this digest, the signature, board, system and ZIP pin before
+reserving RAM. It verifies all three section hashes in their destinations
+before interpreting their contents.
 The ZIP digest in the report identifies the signed release. The split
 reader never opens the ZIP or the module package. A release signer must
 bind the correct four artifacts to that identity.
@@ -115,12 +119,13 @@ Installing k0 there would require changing that update path first.
    digest, matching release metadata, the extracted bytes and module
    package identity, version and content. Stage into an inactive directory.
    Retain the working kit and its matching installed modules. Validate
-   readback before publishing a trial selection.
-3. For persistent operation, store a trusted selection outside the firmware
-   image and pin the exact record as well as the release. A ZIP pin alone
-   cannot distinguish two signed descriptions of the same ZIP. Keep the
-   first stage unchanged on kernel updates. Define who may update the
-   selection and how to recover from interrupted writes before enabling it.
+   readback against the trusted inputs before publishing a trial selection.
+3. The current RAM probe puts both digests in the trusted firmware tree.
+   For persistent operation, keep them together in the
+   [installation plan](trials.md#proposed-automatic-trials) outside the
+   firmware image. Give each new plan a fresh epoch. Keep the first stage
+   unchanged on kernel updates. Define who may update the selection and
+   how to recover from interrupted writes before enabling it.
 4. Promote a trial only after Linux confirms that release and its modules.
    Rollback selects the complete previous pair. Today's RAM probe uses
    [manual selection](../tools/mocha/README.md#manual-kit-selection).
@@ -146,7 +151,9 @@ done
 
 The example verifies the original signed envelope and pinned ZIP,
 generates a temporary Ed25519 key and writes `kit/` and `test-public.raw`.
-Only the public key survives. The signature changes between invocations.
+Only the public key survives. The generator prints both TOML digests.
+A fresh key changes the signature and `kit_sha256` on each invocation,
+while the original ZIP digest remains the same.
 The ARM test creates its own isolated example, checks the firmware entry
 registers and stops before Linux executes. See the
 [model instructions](../tools/mocha/README.md#split-kit-model) for tools.
