@@ -107,8 +107,11 @@ bool fdt_mark_handoff(void *blob, uint32_t available, struct probe_fields *out)
             if (!root || depth || !marker)
                 return false;
             *marker = '1';
-            if (out)
-                *out = fields;
+            if (out) {
+                out->trace = fields.trace;
+                out->sector = fields.sector;
+                out->display = fields.display;
+            }
             return true;
         default:
             return false;
