@@ -8,7 +8,7 @@ use crate::{
 };
 use ed25519_dalek::{Signature, VerifyingKey};
 
-const NAMES: [&str; 3] = ["/zImage", "/initramfs.cpio.gz", "/board.dtb"];
+const KERNEL: &str = "/zImage";
 
 struct Header<'a> {
     command: &'a str,
@@ -85,23 +85,27 @@ fn read_parts<D: ReadBlocks>(
     buffers: &mut Buffers<'_>,
 ) -> Result<(), fs::Error<D::Error>> {
     let mut path = [0; 255];
-    let mut scratch = [0; 512];
     path[..dir.len()].copy_from_slice(dir.as_bytes());
-    for (i, name) in NAMES.iter().enumerate() {
+    // This image is loaded at an arbitrary address without relocations.
+    // Keep the names PC-relative instead of storing a table of pointers.
+    let mut read = |i: usize, name: &str| {
         let end = dir.len() + name.len();
         let full = path.get_mut(..end).ok_or(fs::Error::InvalidPath)?;
         full[dir.len()..].copy_from_slice(name.as_bytes());
         let file = core::str::from_utf8(full).map_err(|_| fs::Error::InvalidPath)?;
         let size = sizes[i];
+        let mut scratch = [0; 512];
         let mut input = fs::open_with_budget(disk, file, &mut scratch, size.div_ceil(512))?;
         let dst = &mut buffers.parts[i];
         if input.size() != size || (i != 2 && dst.len() != size as usize) {
             return Err(fs::Error::Format);
         }
         let bytes = dst.get_mut(..size as usize).ok_or(fs::Error::TooLarge)?;
-        input.read_at(0, bytes)?;
-    }
-    Ok(())
+        input.read_at(0, bytes)
+    };
+    read(0, KERNEL)?;
+    read(1, "/initramfs.cpio.gz")?;
+    read(2, "/board.dtb")
 }
 
 pub fn fetch<'a, D: ReadBlocks>(
@@ -112,7 +116,7 @@ pub fn fetch<'a, D: ReadBlocks>(
     record: &'a mut [u8; 512],
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
 ) -> Result<Option<Download<'a>>, D::Error> {
-    let Some(dir) = source.path().strip_suffix(NAMES[0]) else {
+    let Some(dir) = source.path().strip_suffix(KERNEL) else {
         return Ok(None);
     };
     if source.member().is_some() || path.strip_suffix("/kit.bin") != Some(dir) {

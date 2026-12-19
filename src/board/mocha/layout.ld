@@ -10,6 +10,8 @@ SECTIONS
         *(.text .text.*)
     }
     .rodata : { *(.rodata .rodata.*) }
+    .data.rel.ro : { *(.data.rel.ro .data.rel.ro.*) }
+    ASSERT(SIZEOF(.data.rel.ro) == 0, "Absolute data pointers require runtime relocation")
     .data : { *(.data .data.*) }
     .bss : { *(.bss .bss.*) *(COMMON) }
     ASSERT(SIZEOF(.bss) == 0, "Add BSS initialization before using static storage")
