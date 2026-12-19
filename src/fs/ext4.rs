@@ -63,9 +63,9 @@ impl Geometry {
         }
         let log = le32(sb, 24);
         let flags = le32(sb, 96);
-        // FILETYPE, EXTENTS, 64BIT and FLEX_BG. Refuse recovery and
+        // FILETYPE, EXTENTS, 64BIT, FLEX_BG and CSUM_SEED. Refuse recovery and
         // layouts with relocated descriptor blocks or nonstandard clusters.
-        if log > 2 || flags & 0x42 != 0x42 || flags & !0x2c2 != 0
+        if log > 2 || flags & 0x42 != 0x42 || flags & !0x22c2 != 0
             || le16(sb, 58) != 1 || le32(sb, 100) & 0x200 != 0
         {
             return Err(Error::Unsupported);
