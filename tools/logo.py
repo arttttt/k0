@@ -1,0 +1,64 @@
+"""Convert a trusted local SVG or PNG to the fixed RGBA8 boot logo."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import xml.etree.ElementTree as ET
+
+
+WIDTH, HEIGHT = 512, 256
+SIZE = f"{WIDTH}x{HEIGHT}"
+
+
+def render(path: Path) -> bytes:
+    if not path.is_file():
+        raise ValueError("Expected a local logo file")
+    data = path.read_bytes()
+    suffix = path.suffix.lower()
+    if suffix == ".svg" and ET.fromstring(data).tag in ("svg", "{http://www.w3.org/2000/svg}svg"):
+        source = ["-density", "384", "svg:-"]
+    elif suffix == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n"):
+        source = ["png:-"]
+    else:
+        raise ValueError("Expected an SVG or PNG with its matching extension")
+
+    # Pass bytes on stdin so ImageMagick never interprets the filename.
+    # Composite first to keep hidden RGB values out of the resized edges.
+    pixels = subprocess.check_output([
+        "magick", "-background", "none", *source, "-colorspace", "sRGB",
+        "-background", "black", "-alpha", "remove", "-resize", SIZE,
+        "-gravity", "center", "-extent", SIZE, "-alpha", "opaque",
+        "-depth", "8", "rgba:-",
+    ], input=data)
+    if len(pixels) != WIDTH * HEIGHT * 4 or pixels[3::4] != b"\xff" * (WIDTH * HEIGHT):
+        raise ValueError("Expected a single opaque RGBA8 image")
+    return pixels
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path, metavar="INPUT")
+    parser.add_argument("output", type=Path, metavar="OUTPUT")
+    parser.add_argument("--preview", type=Path, metavar="FILE.png",
+                        help="also save the converted pixels as PNG")
+    args = parser.parse_args()
+    paths = [args.input, args.output]
+    if args.preview:
+        if args.preview.suffix.lower() != ".png":
+            parser.error("Expected a .png preview path")
+        paths.append(args.preview)
+    if len({path.resolve() for path in paths}) != len(paths):
+        parser.error("Use separate paths for input, output and preview")
+    try:
+        pixels = render(args.input)
+        if args.preview:
+            preview = subprocess.check_output(
+                ["magick", "-size", SIZE, "-depth", "8", "rgba:-", "png32:-"], input=pixels)
+            args.preview.write_bytes(preview)
+        args.output.write_bytes(pixels)
+    except (OSError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()
