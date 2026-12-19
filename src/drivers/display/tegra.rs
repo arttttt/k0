@@ -1,6 +1,10 @@
 //! Exercise the active DSI head without using the firmware framebuffer address.
 use crate::drivers::{Registers, Timer};
 
+#[cfg(feature = "panel")]
+pub mod calibration;
+#[cfg(feature = "panel")]
+pub mod command;
 pub mod state;
 
 #[cfg(feature = "logo")]

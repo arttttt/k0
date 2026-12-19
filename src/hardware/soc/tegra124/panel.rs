@@ -41,14 +41,7 @@ impl Clocks {
             plld: self.car.read(0xd0),
             plld_misc: self.car.read(0xdc),
             pad: misc.read(0x820),
-            pins: pins.map(|pin| {
-                let pin = usize::from(pin);
-                let port = (pin / 32) * 0x100 + (pin / 8 % 4) * 4;
-                (0..4).fold(0, |value, field| {
-                    let bit = gpio.read(port + 0x10 * field) >> (pin % 8) & 1;
-                    value | (bit << field)
-                })
-            }),
+            pins: pins.map(|pin| k0::drivers::gpio::tegra::Pin(pin).sample(&gpio)),
         }
     }
 

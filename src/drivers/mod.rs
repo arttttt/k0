@@ -2,8 +2,14 @@
 
 #[cfg(feature = "display")]
 pub mod display;
+#[cfg(feature = "display")]
+pub mod gpio;
+#[cfg(feature = "panel")]
+pub mod i2c;
 #[cfg(feature = "storage")]
 pub mod mmc;
+#[cfg(feature = "panel")]
+pub mod pmic;
 
 pub trait Registers {
     fn read(&self, offset: usize) -> u32;
