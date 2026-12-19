@@ -23,6 +23,8 @@ library
   drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
   drivers/display   → drivers::{Registers, Timer}
   linux             → boot, source, fs::valid_path (when enabled)
+  manifest          → ed25519-dalek, base64ct
+  release           → manifest, stage, storage, source, fs, zip, sha2
   stage             → storage, source, fs, zip, android, linux, sha2
   source            → fs::valid_path, zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
@@ -184,6 +186,34 @@ publishes all three ranges and hashes together and returns to the
 embedded kernel. The hashes describe the observed data. Authorization
 to execute that data requires a separate trust decision.
 
+## Release verification
+
+The trusted inputs are the firmware RAM contract, the temporary
+image including its test initramfs, and the public key selected at build
+time. The disk cannot supply a new key. The diagnostic hashes alone
+grant no execution rights.
+
+1. [The manifest reader](../src/manifest.rs) checks the selected
+   profile and verifies the signature over the exact payload bytes.
+   It returns a length and a SHA-256 digest.
+2. [The release reader](../src/release.rs) reads the named archive once
+   into a separate RAM grant. After the controller closes, it compares
+   the digest of **all** the bytes with the signed digest. An immutable
+   borrow of that copy is the only input to archive extraction.
+3. [The staging code](../src/stage.rs) checks the image layout and asks
+   the port for destinations. Copying or parsing a section cannot
+   authorize a jump. The port verifies board compatibility, selects
+   firmware arguments and edits the copied DTB within its capacity.
+4. Only the release profile can construct a checked entry. Assembly
+   receives the kernel and tree addresses together. A failed operation
+   returns to the embedded path. No execution decision depends on a
+   diagnostic buffer or a second disk read.
+
+This bounded snapshot trades RAM for a simple ownership rule.
+The low-memory streaming diagnostic remains independent of verification.
+An accepted signature does not establish freshness. There is no stored
+rollback counter.
+
 ## Configuration and failure policy
 
 - **Build time** selects one port, a set of compiled capabilities and the
@@ -195,10 +225,10 @@ to execute that data requires a separate trust decision.
   or malformed required tree stops the handoff. Once the tree is valid,
   a failed optional device read can be reported while Linux still starts.
 
-The only executable input today is the embedded standalone zImage with
-a separate DTB. Reading a file does not authorize or select it for boot.
-External boot selection, a configuration file and appended DTBs remain
-future work.
+The default path starts the embedded standalone zImage with a separate
+DTB. The optional handoff uses a verified standalone zImage and its
+own DTB. Both paths keep the temporary USB initramfs. Appended DTBs
+and a configuration file remain future work.
 
 See the [Mocha port](mocha.md) for the actual entry sequence, physical
 layout and peripheral wiring.

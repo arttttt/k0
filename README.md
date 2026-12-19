@@ -64,14 +64,19 @@ the DTB. A single binary accepts a partition label, a path and an optional
 archive member. The default operation validates the location. The optional
 [staging diagnostic](tools/mocha/README.md#stage-sections-in-ram)
 copies sections into checked RAM and reports SHA-256 digests before
-starting the embedded kernel. It does not execute external input yet.
+starting the embedded kernel. The experimental [release path](tools/mocha/README.md#signed-release)
+can verify a signed archive. A separate `handoff` feature and explicit
+DTB request are both required to enter its kernel.
 
 ## Development status
 
 The current port expects trusted firmware inputs and a dedicated
 `/chosen/k0,probe` marker. The storage path checks both GPT copies and
-can inspect a partition sector or file. Linux still comes from RAM.
-There is no persistent installation, image
-authentication or automatic recovery yet. Invalid boot inputs leave
-the CPU waiting. Use the paired test procedure and keep a way to
-return to fastboot.
+can inspect a partition sector or file. Staging from APP has been
+tested on hardware. Direct entry into a verified release has been
+tested in the ARM model only. The first hardware verification probe
+did not return over USB. Keep a way to return to fastboot.
+
+The release path accepts the original kernel-1 format and retains the
+trusted USB initramfs. There is no persistent installation or rollback
+state. Invalid mandatory firmware inputs leave the CPU waiting.

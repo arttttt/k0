@@ -8,7 +8,7 @@ hardware checks even if the packaged DTB requests them.
 Use an ARM32 Linux test build with a standalone initramfs and USB CDC ACM
 control. The probe expects a trusted firmware entry in privileged ARM state
 with the MMU and data cache off. The payload must be 8-byte aligned and
-within the first 128 MiB of DRAM. The stack occupies 8 KiB below the
+within the first 128 MiB of DRAM. The stack occupies 8 KiB (32 KiB with `verify`) below the
 embedded kernel. k0 forwards the machine ID and DTB from r1 and r2.
 
 ## Prepare a matched pair
@@ -389,6 +389,78 @@ excludes spare edit capacity. The 60-second transport deadline and
 120-second digest deadline are separate. Slot 33 records the stack
 watermark and slot 34 records the time after hashing. Neither image
 executes the staged bytes.
+
+### Signed release
+
+This experimental profile targets the original SmokeMainline kernel-1
+manifest and its `boot.img` member. The calendar-tag format is rejected.
+The firmware checks the Ed25519 signature, archive length and SHA-256,
+then extracts from the same bytes. It never follows the release URL.
+
+Use a trusted raw 32-byte Ed25519 public key for `K0_PUBLIC_KEY`. The
+key must come from the trusted build inputs. The following example
+expects a trusted SmokeMainline checkout in `RECIPE`. Use the separate
+release directory for the two reference files. Keep them out of Git.
+
+```sh
+mkdir -p out/release
+openssl pkey -pubin -in "$RECIPE/rootfs/apps/mipad-manager/release.pub" \
+    -outform DER -out out/release/public.der
+python3 - <<'PY'
+from pathlib import Path
+data = Path("out/release/public.der").read_bytes()
+assert len(data) == 44 and data[:12] == bytes.fromhex("302a300506032b6570032100")
+Path("out/release/public.raw").write_bytes(data[12:])
+PY
+export K0_PUBLIC_KEY="$PWD/out/release/public.raw"
+export K0_TEST_KEY="$K0_PUBLIC_KEY"
+export K0_TEST_MANIFEST="$RELEASE/components/kernel-1/latest.json"
+export K0_TEST_ARCHIVE="$RELEASE/components/kernel-1/kernel.zip"
+export MODULES="verify display fast-emmc"
+make host-test
+make lint ZIMAGE="$BUILD/zImage"
+make ZIMAGE="$BUILD/zImage"
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --acm \
+    --verify /kernels/kernel-1/latest.json \
+    --boot-source APP /kernels/kernel-1/kernel.zip boot.img
+python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/release.py "out/probe/$NONCE"
+```
+
+The host archive fixture runs when `K0_TEST_ARCHIVE` is set. To compare
+the real DTB before and after the edit, set `K0_TEST_DTB` to the unmodified
+release DTB and `K0_TEST_OUTPUT` to an output file. Run
+`cargo test --locked --test release_tree -- --ignored` and decompile both
+with `dtc -I dtb -O dts`. Only the four chosen properties should differ.
+
+The `verify` build returns to the embedded Linux image. Compare the first
+32 bytes of `k0.verify` with the release archive SHA-256. The remaining
+two big-endian cells hold the edited tree address and length. All zeros
+mean no completed result. Slots 35–37 contain the firmware argument
+status, property length and first string length. Status 1 means usable,
+0 absent, 2 duplicate, 3 unterminated, 4 trailing data and 5 empty or
+invalid UTF-8. Slot 39 records the last completed step.
+
+| Value | Step |
+| --- | --- |
+| 1 | Received a verification request |
+| 2 | Verified the signed manifest and read the complete archive |
+| 3 | Matched the archive digest and extracted sections |
+| 4 | Checked platform compatibility and edited the tree |
+
+The `--acm` option adds [a configfs ACM helper](acm.sh) to the temporary
+USB initramfs. It uses the existing serial gadget if present. Otherwise
+it configures a single ACM function following the
+[Linux gadget procedure](https://docs.kernel.org/usb/gadget_configfs.html).
+This is needed for the release kernel without `CONFIG_USB_G_SERIAL`.
+
+For the direct-entry **ARM model**, repeat the build with
+`MODULES="handoff display fast-emmc"`, add `--handoff` to the packaging
+command, and run `release.py` with the new pair and `--handoff`. The
+model stops at the first Linux instruction. It checks registers, kernel
+bytes, USB initramfs bounds, tree contents, failure paths and controller
+cleanup. It cannot confirm Linux startup or USB enumeration. Direct
+entry has not yet been confirmed on hardware.
 
 ### Trace fields
 

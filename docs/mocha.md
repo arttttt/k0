@@ -11,13 +11,14 @@ ARM _start
   ├─ board_main                         constructs Firmware once
   │   └─ board::start(entry)            selects the board's MemoryMap
   │       └─ entry.prepare(...)         validates RAM, zImage and DTB
-  │           └─ inspect(inputs, access)
+  │           └─ inspect(inputs, access, memory)
   │               ├─ acquire(access)    → Clocks, Counter
   │               ├─ with_display       → Display  → display probe
   │               └─ with_sdmmc4        → Controller → storage probe
   └─ back in _start
-      ├─ status == 0                    → jump to the embedded zImage
-      └─ status != 0                    → wait
+      ├─ r1 != 0                        → checked kernel and tree in r0 and r1
+      ├─ r1 == 0 and r0 == 0            → embedded zImage
+      └─ r1 == 0 and r0 != 0            → invalid firmware input, wait
 ```
 
 With no trace buffer the board skips device acquisition. With
@@ -67,13 +68,14 @@ does not configure the memory controller.
 ```text
 load address                           _start, first instruction
     │                                  code and read-only data
-    ├── __kernel_offset − 8192         bottom of private stack
+    ├── __stack_bottom                 bottom of private stack
     ├── __kernel_offset                initial SP and first byte of zImage
     └── __image_size                   exclusive end of loaded image
 ```
 
 Offsets are relative to the runtime load address. The stack grows
-downward. The linker rejects nonempty BSS because the entry has no BSS
+downward. It reserves 8 KiB by default and 32 KiB with `verify`.
+The linker rejects nonempty BSS because the entry has no BSS
 clear loop. The entry code saves the machine ID and DTB pointer across
 Rust, then enters Linux with r0 zero, r1 restored and r2 pointing at the
 updated tree. Porting the entry requires checking both the firmware ABI
@@ -105,3 +107,26 @@ the /128 divider in one-bit SDR. With `fast-emmc` the host switches to
 /8 (6.375 MHz) after EXT_CSD if CSD TRAN_SPEED permits it. Unknown or
 slower encodings keep /128. A failed clock readback aborts the session.
 The host restores the original clock and timing before Linux entry.
+
+## Temporary release entry
+
+The [release profile](../src/board/mocha/release.rs) reserves the upper
+half of the staging window for one archive of at most 20 MiB. The lower
+half holds the sections and up to 16 KiB for DTB growth. The firmware
+inputs must be clear of the entire window. The port currently requires
+an empty FDT reservation map and checks the release's named reservations,
+memory geometry, board compatibility and PSCI method.
+
+Verification alone prepares the release ramdisk addresses. Direct entry
+instead preserves the temporary USB initramfs at `0x82000000` and limits
+its end to `0x83400000`. The release initramfs is never executed in this
+mode. The release tree receives four properties in its empty chosen node.
+The [argument policy](../src/board/mocha/args.rs) checks the known release
+command line and imports only the firmware memory limit, LP0 vector and
+device serial number.
+
+The assembly entry preserves the firmware machine ID. For freshly copied
+code it checks that the MMU and data cache are off, issues barriers and
+invalidates the instruction cache. Linux receives zero in r0, the
+machine ID in r1 and the edited DTB address in r2, following the
+[ARM Linux entry protocol](https://docs.kernel.org/arch/arm/booting.html).
