@@ -2,9 +2,17 @@
 use crate::boot::Error;
 use core::ops::Range;
 
+#[cfg(feature = "ext4")]
+pub struct FileProbe<'a> {
+    pub path: &'a str,
+    pub result: &'a mut [u8; 4100],
+}
+
 pub struct PartitionProbe<'a> {
     pub name: &'a str,
     pub block: &'a mut [u8; 512],
+    #[cfg(feature = "ext4")]
+    pub file: Option<FileProbe<'a>>,
 }
 
 pub struct Probe<'a> {
@@ -42,6 +50,8 @@ struct Fields {
     sector: Option<Range<usize>>,
     app: Option<Range<usize>>,
     label: Option<Range<usize>>,
+    path: Option<Range<usize>>,
+    result: Option<Range<usize>>,
     display: bool,
 }
 
@@ -95,6 +105,21 @@ impl Fields {
                     return None;
                 }
                 self.app = Some(offset..offset + 512);
+            }
+            #[cfg(feature = "ext4")]
+            b"k0,file" => {
+                let path = core::str::from_utf8(data.strip_suffix(&[0])?).ok()?;
+                if self.path.is_some() || !crate::fs::valid_path(path) {
+                    return None;
+                }
+                self.path = Some(offset..offset + path.len());
+            }
+            #[cfg(feature = "ext4")]
+            b"k0,file-data" => {
+                if self.result.is_some() || data.len() != 4100 || data.iter().any(|&v| v != 0) {
+                    return None;
+                }
+                self.result = Some(offset..offset + data.len());
             }
             #[cfg(feature = "display")]
             b"k0,display" => {
@@ -160,13 +185,19 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
     let blob = &mut blob[..size];
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
-    let [flag, trace, sector, app, label] = blob
+    if fields.path.is_some() != fields.result.is_some()
+        || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none())) {
+        return Err(Error::Tree);
+    }
+    let [flag, trace, sector, app, label, _path, _result] = blob
         .get_disjoint_mut([
             marker..marker + 1,
             fields.trace.unwrap_or(0..0),
             fields.sector.unwrap_or(0..0),
             fields.app.unwrap_or(0..0),
             fields.label.unwrap_or(0..0),
+            fields.path.unwrap_or(0..0),
+            fields.result.unwrap_or(0..0),
         ])
         .map_err(|_| Error::Tree)?;
     // Older trees may carry only the output buffer. Leave it untouched.
@@ -176,6 +207,15 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
         Some(PartitionProbe {
             name: core::str::from_utf8(label).map_err(|_| Error::Tree)?,
             block: app.try_into().map_err(|_| Error::Tree)?,
+            #[cfg(feature = "ext4")]
+            file: if _path.is_empty() {
+                None
+            } else {
+                Some(FileProbe {
+                    path: core::str::from_utf8(_path).map_err(|_| Error::Tree)?,
+                    result: _result.try_into().map_err(|_| Error::Tree)?,
+                })
+            },
         })
     };
     flag[0] = b'1';

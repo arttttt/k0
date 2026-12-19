@@ -78,6 +78,24 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                             4546492050415254*) reply "data linux.gpt.1=$header" ;;
                             *) reply "data linux.gpt.1=unavailable" ;;
                         esac
+                        [ -r "$chosen/k0,file" ] || continue
+                        path=$("$bb" cat "$chosen/k0,file")
+                        reply "data linux.file.path=$path"
+                        if "$bb" timeout -t 4 "$bb" mount -t ext4 -o ro,noload,nodev,nosuid,noexec \
+                            "/dev/${app##*/}" /reference; then
+                            file=/reference$path
+                            if [ -f "$file" ] && [ ! -L "$file" ]; then
+                                size=$("$bb" stat -c %s "$file")
+                                reply "data linux.file.size=$size"
+                                if [ "$size" -gt 0 ] && [ "$size" -le 4096 ]; then
+                                    digest=$("$bb" timeout -t 3 "$bb" sha256sum "$file")
+                                    reply "data linux.file.sha256=${digest%% *}"
+                                fi
+                            fi
+                            "$bb" umount /reference && reply "data linux.file.unmounted=1"
+                        else
+                            reply "data linux.file.mount=failed"
+                        fi
                     done
                 fi
                 if [ -r "$chosen/k0,sector" ]; then
@@ -88,11 +106,22 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                     result=$("$bb" sha256sum "$chosen/k0,app")
                     reply "data k0.app.block2=${result%% *}"
                 fi
+                if [ -r "$chosen/k0,file-data" ]; then
+                    buf="$chosen/k0,file-data"
+                    size=$("$bb" hexdump -n 4 -e '1/4 "%u"' "$buf")
+                    reply "data k0.file.result=$size"
+                    if [ "$size" -gt 0 ] && [ "$size" -le 4096 ]; then
+                        digest=$("$bb" dd if="$buf" bs=4 skip=1 2>/dev/null |
+                            "$bb" head -c "$size" | "$bb" sha256sum)
+                        reply "data k0.file.sha256=${digest%% *}"
+                    fi
+                fi
                 """)
         (work / short).write_bytes(data)
     manifest = b"""dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
 nod /dev/kmsg 0600 0 0 c 1 11
+dir /reference 0755 0 0
 dir /proc 0555 0 0
 dir /sys 0555 0 0
 dir /bin 0755 0 0
@@ -117,10 +146,17 @@ def main():
     target.add_argument("--read-app", dest="partition", action="store_const", const="APP",
                         help="shorthand for --partition APP")
     target.add_argument("--partition", metavar="NAME", help="compare GPT sector +2 with Linux")
+    parser.add_argument("--file", help="compare a small file on the selected partition")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
     if args.partition is not None and not re.fullmatch(r"[a-zA-Z0-9._-]{1,36}", args.partition):
         parser.error("invalid GPT partition name")
+    if args.file is not None:
+        parts = args.file.split("/")
+        if (not args.partition or len(args.file) > 255 or not 2 <= len(parts) <= 9 or parts[0]
+                or any(c in (".", "..") or not re.fullmatch(r"[a-zA-Z0-9._-]+", c)
+                       for c in parts[1:])):
+            parser.error("--file needs a partition and a simple absolute path")
     build = args.build.resolve()
     recipe = build.parent.parent
     obj = recipe / ".smoke/obj"
@@ -164,6 +200,9 @@ def main():
         if args.partition:
             extra += b'k0,partition = "' + args.partition.encode("ascii") + b'";'
             extra += b'k0,app = [' + b'00 ' * 512 + b'];'
+        if args.file:
+            extra += b'k0,file = "' + args.file.encode("ascii") + b'";'
+            extra += b'k0,file-data = [' + b'00 ' * 4100 + b'];'
         overlay = b'''/dts-v1/; /plugin/;
         / { fragment@0 { target-path = "/chosen";
             __overlay__ { k0,probe = "0-%s"; %s }; }; };
