@@ -166,3 +166,97 @@ impl<'a> Download<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> Policy<'static> {
+        Policy {
+            key: &[0; 32],
+            device: "board",
+            system: "os",
+            archive_sha256: Some([1; 32]),
+        }
+    }
+
+    fn header() -> [u8; 448] {
+        let mut data = [0; 448];
+        data[..8].copy_from_slice(b"K0KIT\0\x01\0");
+        data[8] = 1;
+        data[20..25].copy_from_slice(b"board");
+        data[52..54].copy_from_slice(b"os");
+        data[84..87].copy_from_slice(b"1.0");
+        data[148..153].copy_from_slice(b"quiet");
+        data[276..308].fill(1);
+        data[308..340].fill(2);
+        for i in [340, 376, 412] {
+            data[i] = 64;
+        }
+        data
+    }
+
+    #[test]
+    fn header_requires_one_canonical_profile_and_a_pin() {
+        let data = header();
+        let parsed = parse(&data, &policy()).unwrap();
+        assert_eq!(parsed.command, "quiet");
+        assert_eq!(parsed.sizes, [64; 3]);
+        let mut unpinned = policy();
+        unpinned.archive_sha256 = None;
+        assert!(parse(&data, &unpinned).is_none());
+        for i in [0, 6, 12, 19, 20, 26, 52, 83, 88, 154, 275, 276] {
+            let mut bad = data;
+            bad[i] ^= 1;
+            assert!(parse(&bad, &policy()).is_none(), "offset {i}");
+        }
+        for (range, value) in [(84..85, b'/'), (148..149, 10), (148..276, 65), (308..340, 0)] {
+            let mut bad = data;
+            bad[range].fill(value);
+            assert!(parse(&bad, &policy()).is_none());
+        }
+    }
+
+    #[test]
+    fn lengths_are_bounded_before_reservation() {
+        for (offset, number) in [
+            (8, 0),
+            (8, i32::MAX as u32 + 1),
+            (340, stage::LIMIT),
+            (376, u32::MAX),
+            (412, 2 * 1024 * 1024 + 1),
+            (340, 0),
+            (376, 0),
+            (412, 0),
+        ] {
+            let mut bad = header();
+            bad[offset..offset + 4].copy_from_slice(&number.to_le_bytes());
+            assert!(parse(&bad, &policy()).is_none());
+        }
+    }
+
+    #[test]
+    fn timeout_during_last_hash_clears_all_grants_including_edit_space() {
+        let data = header();
+        let mut header = parse(&data, &policy()).unwrap();
+        let mut kernel = [1; 64];
+        let mut ramdisk = [2; 64];
+        let mut tree = [3; 96];
+        header.hashes = [1, 2, 3].map(|b| digest(&[b; 64], || false).unwrap());
+        let buffers = Buffers {
+            starts: [0; 3],
+            parts: [&mut kernel, &mut ramdisk, &mut tree],
+        };
+        let download = Download { header, buffers };
+        let calls = core::cell::Cell::new(0);
+        let result = download.prepare(|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 3
+        });
+        assert!(result.is_none());
+        assert_eq!(calls.get(), 3);
+        assert_eq!(kernel, [0; 64]);
+        assert_eq!(ramdisk, [0; 64]);
+        assert_eq!(tree, [0; 96]);
+    }
+}
