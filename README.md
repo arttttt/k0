@@ -13,6 +13,7 @@ exercise the running display.
 
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
+- [Compare kernel kit layouts and sector reads](docs/kit-layouts.md)
 - [Build paired test images and verify on Mocha](tools/mocha/README.md)
 
 ## Build
