@@ -18,6 +18,7 @@ mocha = ["firmware"]
 storage = []
 ext4 = ["storage"]
 zip = ["storage"]
+android = ["storage"]
 display = []
 
 [profile.release]

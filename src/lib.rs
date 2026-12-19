@@ -2,6 +2,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "android")]
+pub mod android;
 pub mod boot;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod drivers;
