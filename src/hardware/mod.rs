@@ -5,3 +5,6 @@ mod entry;
 pub(crate) mod soc;
 
 pub(crate) use entry::Firmware;
+
+#[cfg(feature = "ext4")]
+pub(crate) use arch::stack_used;

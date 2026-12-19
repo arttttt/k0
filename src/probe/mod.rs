@@ -18,6 +18,13 @@ impl<'a> Trace<'a> {
         self.record(20, now);
     }
 
+    #[cfg(feature = "ext4")]
+    pub fn stack_used(&mut self, bytes: u32) {
+        if self.0[32 * 9] != b'-' {
+            self.record(33, bytes);
+        }
+    }
+
     fn record_many<const N: usize>(&mut self, start: usize, values: [u32; N]) {
         for (i, value) in values.into_iter().enumerate() {
             self.record(start + i, value);

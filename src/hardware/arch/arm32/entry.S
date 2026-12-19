@@ -42,4 +42,31 @@ _start:
 .Lsize:
     .word __image_size
 
+@ Scan the unused part of the private stack without reading a live frame.
+@ Return the distance from the stack top to the first changed word or SP.
+.global k0_stack_used
+.type k0_stack_used, %function
+k0_stack_used:
+    adr     r0, _start
+    ldr     r1, .Lbottom
+    add     r1, r0, r1
+    ldr     r2, .Lkernel
+    add     r0, r0, r2
+    ldr     r2, .Lfill
+.Lscan:
+    cmp     r1, sp
+    bhs     .Lused
+    ldr     r3, [r1]
+    cmp     r3, r2
+    addeq   r1, r1, #4
+    beq     .Lscan
+.Lused:
+    sub     r0, r0, r1
+    bx      lr
+.size k0_stack_used, . - k0_stack_used
+.Lbottom:
+    .word __stack_bottom
+.Lfill:
+    .word 0xa5a5a5a5
+
 .section .note.GNU-stack, "", %progbits

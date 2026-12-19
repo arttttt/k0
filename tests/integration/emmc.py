@@ -66,15 +66,18 @@ def boot_image():
 
 
 MEMBER, REPORT = boot_image()
+# Mark the payload sectors independently of the ext4 allocation and ZIP index.
+MIDDLE, LAST = b"k0-stream-middle", b"k0-stream-end"
+STREAM = DATA * 38 + MIDDLE + DATA * 38 + LAST
 
 
-def volume(path, missing, archived, inspect, broken):
+def volume(path, missing, archived, inspect, broken, stream):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "root"
         item = root / path
         item.parent.mkdir(parents=True)
-        image_bytes = bytearray(MEMBER)
-        if broken:
+        image_bytes = bytearray(STREAM if stream else MEMBER)
+        if broken and not stream:
             # Damage the last prefix after two successful reads.
             image_bytes[struct.unpack_from("<I", REPORT, 16)[0]] ^= 1
         if archived:
@@ -84,6 +87,15 @@ def volume(path, missing, archived, inspect, broken):
                 archive.writestr("other.bin", DATA * 90)
                 if not missing:
                     archive.writestr("boot.img", image_bytes)
+            if stream and not missing:
+                with zipfile.ZipFile(item) as archive:
+                    assert archive.read("boot.img") == STREAM
+                    assert archive.getinfo("boot.img").CRC == zlib.crc32(STREAM)
+                if broken:
+                    # Preserve both ZIP headers so only a full CRC check fails.
+                    raw = bytearray(item.read_bytes())
+                    raw[raw.index(MIDDLE) - 1] ^= 1
+                    item.write_bytes(raw)
         elif not missing:
             item.write_bytes(image_bytes if inspect else DATA)
         image = Path(tmp) / "image"
@@ -142,15 +154,22 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     file = b"k0,file-data\0" in tree
     archived = b"k0,member\0" in tree
     inspect = b"k0,sections\0" in tree
-    check_file = file and not (fault or corrupt or mismatch)
+    stream = b"k0,stream\0" in tree
+    late = fault in ("middle", "last", "timeout")
+    assert not stream or (file and archived and not inspect)
+    assert not late or stream
+    check_file = file and (not fault or late) and not (corrupt or mismatch)
     if check_file:
         path = ARCHIVE if archived else (IMAGE if inspect else FILE)
         assert app and b"/" + path.encode() + b"\0" in tree
         if archived:
             assert b"boot.img\0" in tree
-        image = volume(path, missing, archived, inspect, broken)
+        image = volume(path, missing, archived, inspect, broken, stream)
         blocks.update({2048 + i: image[i * 512:(i + 1) * 512] for i in range(4096)})
         sector = blocks[2050]
+        if stream and not missing:
+            middle = 2048 + image.index(MIDDLE) // 512
+            last = 2048 + image.index(LAST) // 512
     if app and not corrupt and not mismatch:
         blocks[2050] = sector
         expected.append(2050)
@@ -159,6 +178,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     clocks = []
     fifo = b""
     irq = now = depth = 0
+    injected = None
     resets = []
 
     def stack(cpu, access, addr, size, value, data):
@@ -167,7 +187,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         depth = max(depth, entry - addr)
 
     def io(cpu, access, addr, size, value, data):
-        nonlocal now, irq, fifo
+        nonlocal now, irq, fifo, injected
         offset = addr - mmc
         if access == UC_MEM_READ:
             if addr == timer:
@@ -188,6 +208,19 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
                 fifo = fifo[4:]
                 if not fifo:
                     irq |= 2
+                    if late and commands[-1] == 17 and injected is None:
+                        # The directory may share the last payload sector.
+                        # Wait for the stream to reach its midpoint first.
+                        if fault == "timeout" and reads[-1] == middle and reads.count(middle) == 1:
+                            # Neither delay alone exhausts the session deadline.
+                            now += 30_000_000
+                        target = middle if fault == "middle" else last
+                        if reads[-1] == target and middle in reads:
+                            injected = len(reads)
+                            if fault == "timeout":
+                                now += 30_000_000
+                            else:
+                                irq |= 0x00208000  # Data CRC at transfer complete.
             return
         if offset == 0x30:
             irq &= ~value
@@ -234,14 +267,22 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     cpu.hook_add(UC_HOOK_MEM_WRITE, stack, begin=base, end=base + len(payload) - 1)
     for start, end in ((mmc, mmc + 511), (timer, timer + 3)):
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, io, begin=start, end=end)
-    cpu.emu_start(base, entry, count=6000000)
+    cpu.emu_start(base, entry, count=32_000_000 if stream else 6_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == entry
     if fault == "read":
         assert reads == expected[:1]
     elif check_file:
         assert reads[:len(expected)] == expected
         extra = reads[len(expected):]
-        assert 0 < len(extra) <= 256 and all(2048 <= lba <= 6143 for lba in extra)
+        assert extra and all(2048 <= lba <= 6143 for lba in extra)
+        if stream and not missing:
+            if late:
+                assert injected == len(reads)
+            if fault != "middle":
+                assert len(STREAM) > 256 * 512 and len(extra) > 256
+                assert last in extra[extra.index(middle) + 1:]
+        else:
+            assert len(extra) <= 256
     else:
         assert reads == ([] if fault else expected), reads
     assert commands == [0, 1, 2, 3, 9, 7, 13, 8] + [17] * len(reads)
@@ -255,12 +296,19 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     assert reg(0x2c) & 0xffff == 0x103
     assert reg(0x34) == reg(0x38) == 0
     result = cpu.mem_read(dt, len(tree))
+    if stream:
+        start = tree.index(b"-------- " * 40)
+        trace = result[start:start + 360].split()
+        assert int(trace[32], 16) == len(reads)
     if fault in ("clock", "area"):
         assert sector not in result and b"00000000 00000008 00000002" in result
     elif fault == "read":
         assert sector not in result and b"00000000 00000011 00608021" in result
     elif fault == "ext":
         assert sector not in result and b"00000000 00000008 00608021" in result
+    elif late:
+        assert sector in result and trace[21:23] == [b"00000000", b"00000011"]
+        assert trace[23] == (b"00000002" if fault == "timeout" else b"00208002")
     elif corrupt or mismatch:
         assert sector not in result
         code = 9 if mismatch else 4
@@ -272,10 +320,16 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
             assert b"00000001 00000800 00001000 00000000 0000ef53" in result
     if file:
         sample = REPORT if inspect else (MEMBER[:4096] if archived else DATA)
-        code = (0x10005 if missing else len(sample)) if check_file else 0
-        data = sample if check_file and not missing else b""
-        if broken:
-            code, data = 0x10002, b""
+        if stream:
+            sample = struct.pack("<II", len(STREAM), zlib.crc32(STREAM))
+        if not check_file or late:
+            code, data = 0, b""
+        elif missing:
+            code, data = 0x10005, b""
+        elif broken:
+            code, data = (0x10004 if stream else 0x10002), b""
+        else:
+            code, data = len(sample), sample
         slot = struct.pack(">II", 3, 4100)
         assert tree.count(slot) == 1
         start = tree.index(slot) + 12
@@ -308,4 +362,9 @@ if __name__ == "__main__":
     if b"k0,sections\0" in tree:
         depth = max(depth, check(args, broken=True))
         print("Section bounds, prefixes and failure cleanup verified")
+    if b"k0,stream\0" in tree:
+        depth = max(depth, check(args, broken=True))
+        for fault in ("middle", "last", "timeout"):
+            depth = max(depth, check(args, fault))
+        print("Full member CRC, CMD17 count, late failures and session deadline verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")

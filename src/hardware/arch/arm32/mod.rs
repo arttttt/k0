@@ -13,3 +13,13 @@ unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) ->
         Err(status) => status as u32,
     }
 }
+
+#[cfg(feature = "ext4")]
+pub(crate) fn stack_used() -> u32 {
+    unsafe extern "C" {
+        fn k0_stack_used() -> u32;
+    }
+    // SAFETY: this entry owns the private stack. The leaf routine reads
+    // only the aligned words between its link-time bottom and SP.
+    unsafe { k0_stack_used() }
+}

@@ -26,6 +26,13 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
             });
 
             trace.after_display(timer.now());
+            #[cfg(feature = "ext4")]
+            let measure = !_fields.display
+                && _fields
+                    .partition
+                    .as_ref()
+                    .and_then(|part| part.file.as_ref())
+                    .is_some_and(|file| file.stream);
             #[cfg(feature = "storage")]
             clocks.with_sdmmc4(|io, ready| {
                 let controller = k0::drivers::mmc::tegra::Controller::new(io, &timer);
@@ -37,6 +44,10 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
                     &mut trace,
                 );
             });
+            #[cfg(feature = "ext4")]
+            if measure {
+                trace.stack_used(crate::hardware::stack_used());
+            }
         }
     })
 }

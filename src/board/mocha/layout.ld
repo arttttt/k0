@@ -16,8 +16,10 @@ SECTIONS
 
     /* Include the stack in the file so it cannot spill past the payload. */
     .stack ALIGN(8) : {
+        __stack_bottom = .;
+        FILL(0xa5a5a5a5)
         . += 4092;
-        LONG(0)
+        LONG(0xa5a5a5a5)
     }
     __kernel_offset = .;
     .kernel : { KEEP(*(.kernel)) }
