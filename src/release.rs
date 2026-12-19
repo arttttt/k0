@@ -8,6 +8,9 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
+#[cfg(feature = "split")]
+pub mod split;
+
 pub struct Policy<'a> {
     pub key: &'a [u8; 32],
     pub device: &'a str,
@@ -111,20 +114,24 @@ impl ReadAt for Bytes<'_> {
     }
 }
 
+fn digest(bytes: &[u8], expired: impl Fn() -> bool) -> Option<[u8; 32]> {
+    let mut hash = Sha256::new();
+    for chunk in bytes.chunks(4096) {
+        hash.update(chunk);
+        if expired() {
+            return None;
+        }
+    }
+    Some(hash.finalize().into())
+}
+
 impl<'a> Download<'a> {
     pub fn prepare(
         self,
         reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
         expired: impl Fn() -> bool,
     ) -> Option<Prepared<'a>> {
-        let mut hash = Sha256::new();
-        for chunk in self.archive.chunks(4096) {
-            hash.update(chunk);
-            if expired() {
-                return None;
-            }
-        }
-        let digest: [u8; 32] = hash.finalize().into();
+        let digest = digest(self.archive, expired)?;
         if digest != self.expected {
             return None;
         }

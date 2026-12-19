@@ -11,6 +11,7 @@ use k0::{
     probe::{Trace, storage::with_disk},
     release::{Policy, fetch},
     source::BootSource,
+    stage::Buffers,
 };
 
 /// Only this module can construct a checked entry.
@@ -32,6 +33,16 @@ pub(super) struct Job<'a, 'b> {
     pub initrd: Range<u32>,
 }
 
+fn reserve(
+    ram: EntryMemory<'_>,
+    initrd: Range<u32>,
+    mut sizes: [u32; 3],
+) -> Option<Buffers<'_>> {
+    let plan = memory::plan(ram.image(), ram.tree(), initrd, sizes).ok()?;
+    sizes[2] = plan.tree.end - plan.tree.start;
+    ram.reserve(plan, sizes)
+}
+
 impl Job<'_, '_> {
     pub fn check<R: Port, T: Timer>(
         mut self,
@@ -49,28 +60,42 @@ impl Job<'_, '_> {
             system: "smokemainline-armhf-v1",
             archive_sha256: self.request.archive_sha256,
         };
-        let downloaded = with_disk(controller, ready, trace, |disk, _| {
-            fetch(disk, self.source, self.request.manifest, policy, |size| {
-                self.ram.archive(size)
-            })
-        })??;
-        trace.release_progress(2);
-        let start = timer.now();
-        let expired = || timer.now().wrapping_sub(start) >= 120_000_000;
-        let mut prepared = downloaded.prepare(
-            |mut sizes| {
-                let plan = memory::plan(
-                    self.ram.image(),
-                    self.ram.tree(),
-                    self.initrd.clone(),
-                    sizes,
-                )
-                .ok()?;
-                sizes[2] = plan.tree.end - plan.tree.start;
-                self.ram.reserve(plan, sizes)
-            },
-            expired,
-        )?;
+        let start;
+        let expired = |since| timer.now().wrapping_sub(since) >= 120_000_000;
+        #[cfg(feature = "split")]
+        let mut record = [0; 512];
+        let mut prepared = if self.source.member().is_none() {
+            #[cfg(not(feature = "split"))]
+            return None;
+            #[cfg(feature = "split")]
+            {
+                let downloaded = with_disk(controller, ready, trace, |disk, _| {
+                    k0::release::split::fetch(
+                        disk,
+                        self.source,
+                        self.request.manifest,
+                        policy,
+                        &mut record,
+                        |sizes| reserve(self.ram, self.initrd.clone(), sizes),
+                    )
+                })??;
+                trace.release_progress(2);
+                start = timer.now();
+                downloaded.prepare(|| expired(start))?
+            }
+        } else {
+            let downloaded = with_disk(controller, ready, trace, |disk, _| {
+                fetch(disk, self.source, self.request.manifest, policy, |size| {
+                    self.ram.archive(size)
+                })
+            })??;
+            trace.release_progress(2);
+            start = timer.now();
+            downloaded.prepare(
+                |sizes| reserve(self.ram, self.initrd.clone(), sizes),
+                || expired(start),
+            )?
+        };
         trace.release_progress(3);
         let buffers = &mut prepared.buffers;
         let [_, rd, dt] = buffers.starts;
@@ -91,7 +116,7 @@ impl Job<'_, '_> {
             .and_then(|line| {
                 chosen::prepare(buffers.parts[2], line, initrd, self.request.marker).ok()
             })
-            .filter(|_| !expired());
+            .filter(|_| !expired(start));
         let Some(len) = edited else {
             buffers.clear();
             return None;

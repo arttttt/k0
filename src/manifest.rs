@@ -12,7 +12,7 @@ pub struct Manifest {
     pub sha256: [u8; 32],
 }
 
-fn identifier(value: &str) -> bool {
+pub(crate) fn identifier(value: &str) -> bool {
     value
         .as_bytes()
         .first()

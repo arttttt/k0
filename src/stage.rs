@@ -7,7 +7,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
-const LIMIT: u32 = 20 * 1024 * 1024;
+pub(crate) const LIMIT: u32 = 20 * 1024 * 1024;
 
 pub struct Buffers<'a> {
     pub starts: [u32; 3],
@@ -73,15 +73,18 @@ pub(crate) fn copy<'a, R: ReadAt>(
             return Err(e);
         }
     }
-    let [kernel, ramdisk, tree] = &buffers.parts;
-    if !linux::valid_zimage(kernel)
-        || !ramdisk.starts_with(&[0x1f, 0x8b, 8])
-        || linux::tree_size(tree, layout.tree.size) != Ok(layout.tree.size as usize)
-    {
+    if !valid(&buffers.parts, layout.tree.size) {
         buffers.clear();
         return Ok(None);
     }
     Ok(Some(buffers))
+}
+
+pub(crate) fn valid(parts: &[&mut [u8]; 3], tree_size: u32) -> bool {
+    let [kernel, ramdisk, tree] = parts;
+    linux::valid_zimage(kernel)
+        && ramdisk.starts_with(&[0x1f, 0x8b, 8])
+        && linux::tree_size(tree, tree_size) == Ok(tree_size as usize)
 }
 
 /// Only transport errors reach the host's reset path. A rejected file

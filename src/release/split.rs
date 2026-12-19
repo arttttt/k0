@@ -1,0 +1,164 @@
+//! Signed, fixed-layout kit. Read each section directly into its final grant.
+use super::{Policy, Prepared, digest};
+use crate::{
+    fs, manifest,
+    source::BootSource,
+    stage::{self, Buffers},
+    storage::{ReadAt, ReadBlocks, gpt},
+};
+use ed25519_dalek::{Signature, VerifyingKey};
+
+const NAMES: [&str; 3] = ["/zImage", "/initramfs.cpio.gz", "/board.dtb"];
+
+struct Header<'a> {
+    command: &'a str,
+    archive: [u8; 32],
+    sizes: [u32; 3],
+    hashes: [[u8; 32]; 3],
+}
+
+/// The header has been authenticated. The section data is still untrusted.
+pub struct Download<'a> {
+    header: Header<'a>,
+    buffers: Buffers<'a>,
+}
+
+fn string(field: &[u8]) -> Option<&str> {
+    let end = field.iter().position(|&b| b == 0)?;
+    if end == 0 || field[end..].iter().any(|&b| b != 0) {
+        return None;
+    }
+    let text = &field[..end];
+    if !text.iter().all(|b| (32..=126).contains(b)) {
+        return None;
+    }
+    core::str::from_utf8(text).ok()
+}
+
+fn parse<'a>(data: &'a [u8; 448], policy: &Policy<'_>) -> Option<Header<'a>> {
+    let sequence = u32::from_le_bytes(data[8..12].try_into().ok()?);
+    let archive = policy.archive_sha256?;
+    if &data[..8] != b"K0KIT\0\x01\0"
+        || !(1..=i32::MAX as u32).contains(&sequence)
+        || data[12..20] != [0; 8]
+        || string(&data[20..52])? != policy.device
+        || string(&data[52..84])? != policy.system
+        || !manifest::identifier(string(&data[84..148])?)
+        || data[276..308] != archive
+        || data[308..340] == [0; 32]
+    {
+        return None;
+    }
+    let mut sizes = [0; 3];
+    let mut hashes = [[0; 32]; 3];
+    let mut remaining = stage::LIMIT;
+    for (i, section) in data[340..].chunks_exact(36).enumerate() {
+        sizes[i] = u32::from_le_bytes(section[..4].try_into().ok()?);
+        remaining = remaining.checked_sub(sizes[i])?;
+        hashes[i].copy_from_slice(&section[4..]);
+    }
+    if sizes.contains(&0) || sizes[2] > 2 * 1024 * 1024 {
+        return None;
+    }
+    Some(Header {
+        command: string(&data[148..276])?,
+        archive,
+        sizes,
+        hashes,
+    })
+}
+
+fn verify<'a>(record: &'a [u8; 512], policy: &Policy<'_>) -> Option<Header<'a>> {
+    let (data, signature) = record.split_first_chunk::<448>()?;
+    let signature = Signature::from_slice(signature).ok()?;
+    VerifyingKey::from_bytes(policy.key)
+        .ok()?
+        .verify_strict(data, &signature)
+        .ok()?;
+    parse(data, policy)
+}
+
+fn read_parts<D: ReadBlocks>(
+    disk: &mut D,
+    dir: &str,
+    sizes: [u32; 3],
+    buffers: &mut Buffers<'_>,
+) -> Result<(), fs::Error<D::Error>> {
+    let mut path = [0; 255];
+    let mut scratch = [0; 512];
+    path[..dir.len()].copy_from_slice(dir.as_bytes());
+    for (i, name) in NAMES.iter().enumerate() {
+        let end = dir.len() + name.len();
+        let full = path.get_mut(..end).ok_or(fs::Error::InvalidPath)?;
+        full[dir.len()..].copy_from_slice(name.as_bytes());
+        let file = core::str::from_utf8(full).map_err(|_| fs::Error::InvalidPath)?;
+        let size = sizes[i];
+        let mut input = fs::open_with_budget(disk, file, &mut scratch, size.div_ceil(512))?;
+        let dst = &mut buffers.parts[i];
+        if input.size() != size || (i != 2 && dst.len() != size as usize) {
+            return Err(fs::Error::Format);
+        }
+        let bytes = dst.get_mut(..size as usize).ok_or(fs::Error::TooLarge)?;
+        input.read_at(0, bytes)?;
+    }
+    Ok(())
+}
+
+pub fn fetch<'a, D: ReadBlocks>(
+    disk: &mut D,
+    source: &BootSource<'_>,
+    path: &str,
+    policy: Policy<'_>,
+    record: &'a mut [u8; 512],
+    reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
+) -> Result<Option<Download<'a>>, D::Error> {
+    let Some(dir) = source.path().strip_suffix(NAMES[0]) else {
+        return Ok(None);
+    };
+    if source.member().is_some() || path.strip_suffix("/kit.bin") != Some(dir) {
+        return Ok(None);
+    }
+    let mut part = match gpt::open(disk, source.partition()) {
+        Ok(part) => part,
+        Err(gpt::Error::Io(e)) => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    match fs::read_file(&mut part, path, record) {
+        Ok(512) => {}
+        Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
+        _ => return Ok(None),
+    }
+    let Some(header) = verify(record, &policy) else {
+        return Ok(None);
+    };
+    let Some(mut buffers) = reserve(header.sizes) else {
+        return Ok(None);
+    };
+    if let Err(error) = read_parts(&mut part, dir, header.sizes, &mut buffers) {
+        buffers.clear();
+        if let fs::Error::Io(gpt::Error::Io(e)) = error {
+            return Err(e);
+        }
+        return Ok(None);
+    }
+    Ok(Some(Download { header, buffers }))
+}
+
+impl<'a> Download<'a> {
+    /// Run after closing the controller. Never hash the extra DTB edit space.
+    pub fn prepare(mut self, expired: impl Fn() -> bool) -> Option<Prepared<'a>> {
+        let header = self.header;
+        let valid = self.buffers.parts.iter().enumerate().all(|(i, part)| {
+            digest(&part[..header.sizes[i] as usize], &expired) == Some(header.hashes[i])
+        });
+        if !valid || !stage::valid(&self.buffers.parts, header.sizes[2]) {
+            self.buffers.clear();
+            return None;
+        }
+        Some(Prepared {
+            buffers: self.buffers,
+            command: header.command,
+            digest: header.archive,
+        })
+    }
+}
