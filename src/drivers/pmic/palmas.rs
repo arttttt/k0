@@ -294,7 +294,8 @@ mod tests {
             }
             match (device, reg) {
                 (PMIC_PAGE, LDO2_CTRL | LDO5_CTRL) => {
-                    self.pmic[reg as usize] = (value & !STATUS) | if value & ACTIVE != 0 { STATUS } else { 0 };
+                    self.pmic[reg as usize] =
+                        (value & !STATUS) | if value & ACTIVE != 0 { STATUS } else { 0 };
                 }
                 (GPIO_PAGE, SET_OUT) => self.gpio[DATA_OUT as usize] |= value,
                 (GPIO_PAGE, CLEAR_OUT) => self.gpio[DATA_OUT as usize] &= !value,

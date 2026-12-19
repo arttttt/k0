@@ -360,7 +360,7 @@ mod tests {
             // T124 readback fields. START and DONE use the special
             // trigger and write-one-to-clear behavior below.
             let mask = match reg {
-                CTRL => 0x3f00_0013, // Filter, prescaler, override, AUTO and START.
+                CTRL => 0x3f00_0013,   // Filter, prescaler, override, AUTO and START.
                 STATUS => 0x31f1_0000, // Completion flags, write one to clear.
                 0x14..=0x24 | DSI_A | DSI_B => 0x403f_1f1f,
                 BIAS0 => 3,

@@ -96,7 +96,11 @@ and restores the DC read selector. It sends no panel commands.
 Run `make MODULES=panel host-test` to exercise the optional drivers.
 [Mocha tests](../tests/mocha_panel.rs) connect the board pins and Palmas
 to the Sharp power sequence and exercise the two DSI register banks
-through command mode, video and shutdown. Separate models check frame
+through command mode, video and shutdown. The [DSI preparation tests](../tests/mocha_panel/prepare.rs)
+also exercise this model with missing writes and a busy host. The
+[Palmas model](../tests/mocha_panel/supplies.rs) distinguishes a lost
+acknowledgement with working readback from a bus that stays unavailable.
+The second case leaves power unresolved. Separate models check frame
 progress, backlight control and release of frame memory. Completion of
 a host transfer alone cannot confirm that the panel accepted a command.
 

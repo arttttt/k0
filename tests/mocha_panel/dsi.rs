@@ -230,3 +230,33 @@ impl Registers for DsiHost {
         self.regs.set(offset, value);
     }
 }
+
+#[test]
+fn trigger_is_observable_once_and_calibration_done_is_sticky() {
+    // Exercise byte addresses independently of the model's word table.
+    const HOST_CONTROL_BYTE: usize = 0x3c;
+    const CONTROL_BYTE: usize = 0x40;
+    const POWER_BYTE: usize = 0x2c;
+    const TRIGGER_BYTE: usize = 0x4c;
+    const DATA_BYTE: usize = 0x28;
+    let host = DsiHost::reset();
+    host.write(POWER_BYTE, 1);
+    host.write(HOST_CONTROL_BYTE, LP_HOST_CONTROL);
+    host.write(CONTROL_BYTE, HOST_ENABLE);
+    host.write(DATA_BYTE, EXIT_SLEEP);
+    host.write(TRIGGER_BYTE, HOST_TRIGGER);
+    assert_eq!(host.read(TRIGGER_BYTE), HOST_TRIGGER);
+    assert_eq!(host.read(TRIGGER_BYTE), 0);
+    host.expect_packets(&[EXIT_SLEEP]);
+
+    let calibration = MipiCalibration::default();
+    const START: u32 = 1;
+    const DONE: u32 = 1 << 16;
+    calibration.write(CAL_CONTROL, START);
+    assert_eq!(calibration.read(CAL_CONTROL) & START, 0);
+    assert_eq!(calibration.read(CAL_STATUS), DONE);
+    calibration.write(CAL_STATUS, 0);
+    assert_eq!(calibration.read(CAL_STATUS), DONE);
+    calibration.write(CAL_STATUS, DONE);
+    assert_eq!(calibration.read(CAL_STATUS), 0);
+}
