@@ -30,45 +30,58 @@ impl Timer for Clock {
     }
 }
 
+// Check the physical write sequence independently of the board descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pad {
+    Ph3,
+    Pi4,
+    Ps2,
+    Pbb4,
+}
+
+use Pad::*;
+
 #[derive(Default)]
 struct Gpio {
     output: RefCell<[bool; 4]>,
-    writes: Cell<usize>,
+    writes: RefCell<Vec<(Pad, bool)>>,
 }
 
 impl Registers for Gpio {
     fn read(&self, offset: usize) -> u32 {
-        let (index, bit) = match offset & !0x30 {
-            0x10c => (0, 3),
-            0x200 => (1, 4),
-            0x408 => (2, 2),
-            0x60c => (3, 4),
+        let (pad, bit) = match offset & !0x30 {
+            0x10c => (Ph3, 3),
+            0x200 => (Pi4, 4),
+            0x408 => (Ps2, 2),
+            0x60c => (Pbb4, 4),
             _ => panic!("unexpected pin"),
         };
         match offset & 0x30 {
             0x00 | 0x10 => 1 << bit,
-            0x20 => u32::from(self.output.borrow()[index]) << bit,
+            0x20 => u32::from(self.output.borrow()[pad as usize]) << bit,
             _ => 0,
         }
     }
 
     fn write(&self, offset: usize, value: u32) {
-        let (index, bit) = match offset {
-            0x1ac => (0, 3),
-            0x2a0 => (1, 4),
-            0x4a8 => (2, 2),
+        let (pad, bit) = match offset {
+            0x1ac => (Ph3, 3),
+            0x2a0 => (Pi4, 4),
+            0x4a8 => (Ps2, 2),
             _ => panic!("only the three masked GPIO latches may change"),
         };
         assert!(value == 0x100 << bit || value == 0x101 << bit);
-        self.output.borrow_mut()[index] = value & (1 << bit) != 0;
-        self.writes.set(self.writes.get() + 1);
+        let high = value & (1 << bit) != 0;
+        self.output.borrow_mut()[pad as usize] = high;
+        self.writes.borrow_mut().push((pad, high));
     }
 }
 
 struct Mux(bool);
 impl Registers for Mux {
     fn read(&self, offset: usize) -> u32 {
-        assert!(matches!(offset, 0x21c | 0x24c | 0x2e4 | 0x29c));
+        // The ARM replay checks each exact pinmux address separately.
+        assert!(offset < 0x1000 && offset.is_multiple_of(4));
         u32::from(self.0) << 4
     }
 
@@ -215,7 +228,19 @@ fn command_cycle_releases_only_the_panel_supplies() {
         );
     }
     assert_eq!(clock.now(), 667_250);
-    assert_eq!(gpio.writes.get(), 8);
+    assert_eq!(
+        *gpio.writes.borrow(),
+        [
+            (Pi4, true),
+            (Ps2, true),
+            (Ph3, true),
+            (Ph3, false),
+            (Ph3, true),
+            (Ph3, false),
+            (Ps2, false),
+            (Pi4, false),
+        ]
+    );
     assert_eq!(*gpio.output.borrow(), [false; 4]);
     assert!(!bus.avdd && !bus.vio);
     assert_eq!(bus.writes.len(), 4);
@@ -243,7 +268,7 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
         } else {
             assert!(lq079l1sx01::power_on(&mut power.unwrap(), &clock).is_err());
         }
-        assert_eq!(gpio.writes.get(), 0);
+        assert!(gpio.writes.borrow().is_empty());
         assert!(bus.writes.is_empty());
     }
 }
@@ -285,7 +310,7 @@ fn uncertain_io_write_unwinds_only_acquired_sources_in_reverse() {
         let mut power = panel::Power::from_idle(&mut gpio, &Mux(false), &mut pmic).unwrap();
         let err = lq079l1sx01::power_on(&mut power, &clock).err().unwrap();
         assert_eq!(err.rollback.is_some(), stuck);
-        assert_eq!(gpio.writes.get(), 0);
+        assert!(gpio.writes.borrow().is_empty());
         assert_eq!((bus.avdd, bus.vio), (stuck, stuck));
         let registers: Vec<_> = bus.writes.iter().map(|&(_, reg, _)| reg).collect();
         match (write, stuck) {

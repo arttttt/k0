@@ -1,6 +1,7 @@
 """Replay a read-only --panel-state probe on the Mocha firmware path."""
 
 import argparse
+from dataclasses import dataclass
 from pathlib import Path
 import struct
 import tempfile
@@ -19,16 +20,32 @@ from release import BASE, BOOTARGS, IN_TREE, USB_INITRD, chosen_overlay
 GPIO, APB, MUX = 0x6000d000, 0x70000000, 0x70003000
 DSI = (0x54300000, 0x54400000)
 WORDS = (0x0b, 0x10, 0x15, 0x53, 0x54, 0x55)
-PINS = ((0x10c, 3), (0x200, 4), (0x408, 2), (0x60c, 4))
+
+@dataclass(frozen=True)
+class Pin:
+    port: int
+    bit: int
+    mux: int
+
+
+# Independent register expectations for the four Mocha trace slots.
+RESET = Pin(port=0x10c, bit=3, mux=0x21c)  # PH3
+VSP = Pin(port=0x200, bit=4, mux=0x24c)  # PI4
+VSN = Pin(port=0x408, bit=2, mux=0x2e4)  # PS2
+BACKLIGHT_IO = Pin(port=0x60c, bit=4, mux=0x29c)  # PBB4
+TRACE_PINS = (RESET, VSP, VSN, BACKLIGHT_IO)
+TRISTATE = {"reset-tristate": RESET, "vsp-tristate": VSP, "vsn-tristate": VSN,
+            "backlight-tristate": BACKLIGHT_IO}
+
 LP_A, LP_B = 1 << 19, 1 << 20
 DIS, SOR = 1 << 18, 1 << 17
 NO_DC = ("dc-off", "dc-reset", "dis-off", "host-reset", "host-stuck")
 NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off",
           "lp-a-off", "lp-b-off", "lp-unknown", "plld-unlocked", "plld-bypass", "plld-off",
           "plld-output-off", "mux-off")
-RUNNING = ("live", "host-on", "backlight-low", "inputs-disabled")
+RUNNING = ("live", "host-on", "backlight-low", "backlight-tristate", "inputs-disabled")
 CASES = (*RUNNING, "busy", "inactive", "active-stopped", "mode", "shadow-mode", "reset-low",
-         "tristate", "vsp-floating", "vsn-muxed", "stream-off", "same-half", "link-error", *NO_DC, *NO_DSI)
+         "reset-tristate", "vsp-tristate", "vsn-tristate", "vsp-floating", "vsn-muxed", "stream-off", "same-half", "link-error", *NO_DC, *NO_DSI)
 
 
 class Panel(Head):
@@ -58,26 +75,25 @@ class Panel(Head):
         if case == "shadow-mode":
             self.shadow[0x409] = self.original_shadow[0x409] = 0x07000600
         self.original_active = self.active.copy()
-        self.pins = [0xf, 0xf, 0xf, 0xf]
+        levels = dict.fromkeys(TRACE_PINS, 7 if case == "inputs-disabled" else 0xf)
         if case == "reset-low":
-            self.pins[0] &= ~4  # PH3 OUT
+            levels[RESET] &= ~4
         if case == "vsp-floating":
-            self.pins[1] &= ~2  # PI4 OE
+            levels[VSP] &= ~2
         if case == "vsn-muxed":
-            self.pins[2] &= ~1  # PS2 CNF
+            levels[VSN] &= ~1
         if case == "backlight-low":
-            self.pins[3] = 3  # PBB4 OUT and IN
-        if case == "inputs-disabled":
-            self.pins = [7] * 4
-        for (port, bit), state in zip(PINS, self.pins):
+            levels[BACKLIGHT_IO] = 3
+        self.pins = []
+        for pin in TRACE_PINS:
             for i in range(4):
                 # Set unrelated pins high whenever the selected bit is clear.
-                value = (1 << bit) if state & (1 << i) else 0xff ^ (1 << bit)
-                self.reg[GPIO + port + i * 0x10] = value
-        for i, offset in enumerate((0x21c, 0x24c, 0x2e4, 0x29c)):
-            mux = 0x10 if case == "tristate" and i == 1 else 0x0a
-            self.reg[MUX + offset] = mux
-            self.pins[i] |= mux << 8
+                mask = 1 << pin.bit
+                value = mask if levels[pin] & (1 << i) else 0xff ^ mask
+                self.reg[GPIO + pin.port + i * 0x10] = value
+            mux = 0x10 if TRISTATE.get(case) == pin else 0x0a
+            self.reg[MUX + pin.mux] = mux
+            self.pins.append(levels[pin] | mux << 8)
         self.links = [[1, 0x3032, 0, 1, start, 0x03000300] for start in (0, 768)]
         if case == "same-half":
             self.links[1][4] = 0
@@ -119,7 +135,8 @@ class Panel(Head):
         assert self.before == self.reg and self.selector == (self.access, self.header, self.pending)
         assert self.active == self.original_active and self.shadow == self.original_shadow
         assert not self.commits and self.armed is None
-        required = {GPIO + port + i * 0x10 for port, _ in PINS for i in range(4)}
+        required = {GPIO + pin.port + i * 0x10 for pin in TRACE_PINS for i in range(4)}
+        required.update(MUX + pin.mux for pin in TRACE_PINS)
         if self.dc:
             snapshot = (0x032, 0x036, ACCESS, ACTIVATE, HEADER, 0x402, 0x409, 0x4e4)
             required.update(DC + 4 * word for word in snapshot)

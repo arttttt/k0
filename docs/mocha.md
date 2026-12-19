@@ -47,7 +47,11 @@ The color check can run alongside SDMMC4. Window inspection, panel
 diagnostics and the logo each use a standalone trace and skip storage.
 [Panel diagnostics](../src/hardware/soc/tegra124/panel.rs) read the
 [Mocha pins](../src/board/mocha/pins.rs) and both DSI banks when the
-power and clock checks permit it. See
+power and clock checks permit it. The [Tegra124 pin table](../src/drivers/gpio/tegra/tegra124.rs)
+associates each GPIO with its pinmux register. Mocha assigns those pins
+to reset, VSP, VSN and backlight I/O. Both the probe and the power
+provider use that assignment. Only the trace encoder orders the four
+samples into slots 21–24. See
 [display ownership](display.md) for the measured register values and
 the separate work required to start a powered-off panel.
 
