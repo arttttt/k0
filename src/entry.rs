@@ -5,7 +5,10 @@ use k0::linux::{Probe, mark_handoff, tree_size, valid_zimage};
 
 #[cfg(embedded_kernel)]
 #[used]
-#[expect(unsafe_code, reason = "the linker places the embedded kernel above the stack")]
+#[expect(
+    unsafe_code,
+    reason = "the linker places the embedded kernel above the stack"
+)]
 #[unsafe(link_section = ".kernel")]
 static ZIMAGE: [u8; include_bytes!(env!("K0_ZIMAGE")).len()] = *include_bytes!(env!("K0_ZIMAGE"));
 
@@ -23,12 +26,19 @@ impl<'a> Firmware<'a> {
     /// # Safety
     /// The caller enters once with a loaded image, a writable firmware tree
     /// covering its declared length and exclusive peripheral access until handoff.
-    #[expect(unsafe_code, reason = "physical inputs and exclusive entry are firmware guarantees")]
+    #[expect(
+        unsafe_code,
+        reason = "physical inputs and exclusive entry are firmware guarantees"
+    )]
     pub unsafe fn new(image: &'a Image, kernel: u32, dtb: u32) -> Self {
         Self { image, kernel, dtb }
     }
 
-    pub fn prepare(self, memory: MemoryMap, inspect: impl FnOnce(Probe<'_>, PeripheralAccess)) -> Result<(), Error> {
+    pub fn prepare(
+        self,
+        memory: MemoryMap,
+        inspect: impl FnOnce(Probe<'_>, PeripheralAccess),
+    ) -> Result<(), Error> {
         let (size, room) = memory.check(self.image, self.kernel, self.dtb)?;
         // SAFETY: the checked payload follows the live stack in the loaded image.
         #[expect(unsafe_code, reason = "borrow the checked embedded image")]

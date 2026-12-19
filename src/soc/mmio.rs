@@ -33,7 +33,9 @@ impl<const BASE: usize, const SIZE: usize> Registers for Mmio<BASE, SIZE> {
     fn read(&self, offset: usize) -> u32 {
         // SAFETY: take establishes MMIO access. address checks the range.
         #[expect(unsafe_code, reason = "volatile MMIO read")]
-        unsafe { self.address::<u32>(offset).read_volatile() }
+        unsafe {
+            self.address::<u32>(offset).read_volatile()
+        }
     }
 
     fn write(&self, offset: usize, value: u32) {
