@@ -34,7 +34,10 @@ pub fn inspect(tree: &[u8], visit: impl FnMut(&[&[u8]], Item<'_>) -> bool) -> Re
     layout(tree, visit).map(|_| ())
 }
 
-fn layout(tree: &[u8], visit: impl FnMut(&[&[u8]], Item<'_>) -> bool) -> Result<(usize, usize, usize, usize), Error> {
+fn layout(
+    tree: &[u8],
+    visit: impl FnMut(&[&[u8]], Item<'_>) -> bool,
+) -> Result<(usize, usize, usize, usize), Error> {
     let size = super::tree_size(tree, u32::MAX).map_err(|_| Error::Tree)?;
     let blob = tree.get(..size).ok_or(Error::Tree)?;
     let structure = word(blob, 8)?;
@@ -128,8 +131,15 @@ fn insertion(
                     return Err(Error::Tree);
                 }
                 let tail = &strings[key..];
-                let end = tail.iter().take(128).position(|&b| b == 0).ok_or(Error::Tree)?;
-                if !visit(&path[1..depth], Item::Property(&tail[..end], &data[pos..pos + len])) {
+                let end = tail
+                    .iter()
+                    .take(128)
+                    .position(|&b| b == 0)
+                    .ok_or(Error::Tree)?;
+                if !visit(
+                    &path[1..depth],
+                    Item::Property(&tail[..end], &data[pos..pos + len]),
+                ) {
                     return Err(Error::Tree);
                 }
                 pos += len.next_multiple_of(4);

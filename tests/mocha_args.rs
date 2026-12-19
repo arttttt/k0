@@ -40,7 +40,14 @@ fn rejects_unknown_release_missing_fields_and_injected_tokens() {
     ] {
         assert!(compose(BASE, bad, &mut out).is_none());
     }
-    for suffix in ["foo='a b'", "foo=\x00", "foo=a\nb", "foo=a\\ b", "mem", "lp0_vec="] {
+    for suffix in [
+        "foo='a b'",
+        "foo=\x00",
+        "foo=a\nb",
+        "foo=a\\ b",
+        "mem",
+        "lp0_vec=",
+    ] {
         assert!(compose(BASE, &format!("{REQUIRED} {suffix}"), &mut out).is_none());
     }
 }

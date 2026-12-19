@@ -4,14 +4,18 @@ use k0::linux::chosen::{self, Item};
 pub fn compatible(tree: &[u8]) -> bool {
     const TWO: &[u8] = &[0, 0, 0, 2];
     let mut seen = 0u32;
-    if tree.get(16..20) != Some(&40u32.to_be_bytes()) || tree.get(40..56) != Some(&[0;16]) {
+    if tree.get(16..20) != Some(&40u32.to_be_bytes()) || tree.get(40..56) != Some(&[0; 16]) {
         return false;
     }
     let valid = chosen::inspect(tree, |path, item| {
         let Item::Property(key, value) = item else {
             return match path {
-                [node] if *node == b"memory" || node.starts_with(b"memory@") => *node == b"memory@80000000",
-                [b"reserved-memory", child] => matches!(*child, b"ramoops@fd400000" | b"reserved@fd4c0000"),
+                [node] if *node == b"memory" || node.starts_with(b"memory@") => {
+                    *node == b"memory@80000000"
+                }
+                [b"reserved-memory", child] => {
+                    matches!(*child, b"ramoops@fd400000" | b"reserved@fd4c0000")
+                }
                 _ => true,
             };
         };
@@ -26,8 +30,12 @@ pub fn compatible(tree: &[u8]) -> bool {
             ([b"reserved-memory"], b"#address-cells") => (7, TWO),
             ([b"reserved-memory"], b"#size-cells") => (8, TWO),
             ([b"reserved-memory"], b"ranges") => (9, &[]),
-            ([b"reserved-memory", b"ramoops@fd400000"], b"reg") => (10, &0xfd400000_00000000000c0000u128.to_be_bytes()),
-            ([b"reserved-memory", b"reserved@fd4c0000"], b"reg") => (11, &0xfd4c0000_0000000000140000u128.to_be_bytes()),
+            ([b"reserved-memory", b"ramoops@fd400000"], b"reg") => {
+                (10, &0xfd400000_00000000000c0000u128.to_be_bytes())
+            }
+            ([b"reserved-memory", b"reserved@fd4c0000"], b"reg") => {
+                (11, &0xfd4c0000_0000000000140000u128.to_be_bytes())
+            }
             ([b"reserved-memory", b"ramoops@fd400000"], b"no-map") => (12, &[]),
             ([b"reserved-memory", b"reserved@fd4c0000"], b"no-map") => (13, &[]),
             (_, b"device_type") if value == b"memory\0" => return false,

@@ -12,7 +12,12 @@ mod tree;
 fn prepare_mocha_tree() {
     let original = std::fs::read(std::env::var("K0_TEST_DTB").unwrap()).unwrap();
     assert!(tree::compatible(&original));
-    for field in [b"xiaomi,mocha".as_slice(), b"arm,psci-0.2", b"ramoops@fd400000", b"memory@80000000"] {
+    for field in [
+        b"xiaomi,mocha".as_slice(),
+        b"arm,psci-0.2",
+        b"ramoops@fd400000",
+        b"memory@80000000",
+    ] {
         let mut bad = original.clone();
         let pos = bad.windows(field.len()).position(|s| s == field).unwrap();
         bad[pos] ^= 1;
@@ -25,9 +30,9 @@ fn prepare_mocha_tree() {
         "rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet",
         "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST root=/ignore",
         &mut buffer,
-    ).unwrap();
-    let size = k0::linux::chosen::prepare(
-        &mut copy, command, 0x84794000..0x84947981, "1-01234567",
-    ).unwrap();
+    )
+    .unwrap();
+    let size = k0::linux::chosen::prepare(&mut copy, command, 0x84794000..0x84947981, "1-01234567")
+        .unwrap();
     std::fs::write(std::env::var("K0_TEST_OUTPUT").unwrap(), &copy[..size]).unwrap();
 }

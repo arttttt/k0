@@ -15,7 +15,10 @@ pub fn compose<'a>(base: &str, firmware: &str, out: &'a mut [u8]) -> Option<&'a 
             break;
         }
         // Never split a quoted value into apparently independent arguments.
-        if arg.bytes().any(|c| !c.is_ascii_graphic() || matches!(c, b'"' | b'\'' | b'\\')) {
+        if arg
+            .bytes()
+            .any(|c| !c.is_ascii_graphic() || matches!(c, b'"' | b'\'' | b'\\'))
+        {
             return None;
         }
         let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
@@ -23,7 +26,9 @@ pub fn compose<'a>(base: &str, firmware: &str, out: &'a mut [u8]) -> Option<&'a 
             "mem" => (&mut mem, "2006M@2048M"),
             "lp0_vec" => (&mut lp0, "2896@0xfdfff000"),
             "androidboot.serialno" => {
-                if !(1..=32).contains(&value.len()) || !value.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                if !(1..=32).contains(&value.len())
+                    || !value.bytes().all(|c| c.is_ascii_alphanumeric())
+                {
                     return None;
                 }
                 (&mut serial, value)
