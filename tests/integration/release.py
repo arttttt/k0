@@ -1,0 +1,288 @@
+"""Exercise the signed kernel-1 release up to the first Linux instruction."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import struct
+import subprocess
+import tempfile
+import zipfile
+import zlib
+from pathlib import Path
+
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+
+from arm_handoff import sections
+from emmc import ARCHIVE, FILE, gpt, output_offset
+
+
+BASE, IN_TREE = 0x80a00000, 0x83400000
+USB_INITRD = (0x82000000, 0x820bb424)
+KERNEL, RAMDISK, TREE = 0x84000000, 0x84794000, 0x84948000
+SCRATCH = 0x86000000
+APP, SECTORS = 2048, 65536
+STACK = 32 * 1024
+PLATFORM = "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST"
+SHA256 = "c48fd1adc97a6ad92af7e352379b171f0d79a7cbb89aeab96a01a6eb78c24023"
+
+
+def firmware(tmp, tree):
+    source = f"""/dts-v1/; /plugin/;
+    &{{/chosen}} {{
+        bootargs = "{PLATFORM} root=/ignore";
+        linux,initrd-start = <{USB_INITRD[0]:#x}>;
+        linux,initrd-end = <{USB_INITRD[1]:#x}>;
+    }};
+    """
+    base, overlay, result = (tmp / name for name in ("base.dtb", "ebt.dtbo", "in.dtb"))
+    base.write_bytes(tree)
+    subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", overlay, "-"],
+                   input=source.encode(), check=True)
+    subprocess.run(["fdtoverlay", "-i", base, "-o", result, overlay], check=True)
+    tree = result.read_bytes()
+    assert b"k0,boot-source\0" in tree and b"k0,manifest\0" in tree
+    assert b"APP\0/" + ARCHIVE.encode() + b"\0boot.img\0" in tree
+    assert b"/" + FILE.encode() + b"\0" in tree
+    assert b"k0,trace\0" in tree and b"-------- " * 40 in tree
+    return tree
+
+
+def volume(tmp, manifest, archive):
+    root = tmp / "root"
+    (root / FILE).parent.mkdir(parents=True)
+    (root / FILE).write_bytes(manifest)
+    (root / ARCHIVE).write_bytes(archive)
+    path = tmp / "volume"
+    with path.open("wb") as disk:
+        disk.truncate(SECTORS * 512)
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-b", "4096", "-O",
+                    "^has_journal", "-d", root, path], check=True)
+    return bytearray(path.read_bytes())
+
+
+def tables():
+    # One sector of entries. Resize APP and refresh both table and header CRCs.
+    blocks = gpt(4, False, False, "APP")
+    for lba in (1, 0x0747bfff):
+        header = blocks[lba]
+        entries = blocks[struct.unpack_from("<Q", header, 72)[0]]
+        struct.pack_into("<Q", entries, 3 * 128 + 40, APP + SECTORS - 1)
+        struct.pack_into("<I", header, 88, zlib.crc32(entries))
+        struct.pack_into("<I", header, 16, 0)
+        struct.pack_into("<I", header, 16, zlib.crc32(header[:92]))
+    return blocks
+
+
+class Card:
+    """Single-block PIO. Only MMIO accesses cross into Python."""
+
+    def __init__(self, disk, fault):
+        self.disk, self.fault = disk, fault
+        self.blocks = tables()
+        self.commands, self.clocks, self.resets = [], [], []
+        self.fifo = ()
+        self.irq = 0
+        self.now = 0xfffffc00
+        self.reg = bytearray(512)
+        struct.pack_into("<II", self.reg, 0x28, 0xf20, 0xe0103)
+        struct.pack_into("<I", self.reg, 0x3c, 4 << 16)
+
+    def timer(self, cpu, off, size, data):
+        assert off == 0x10 and size == 4
+        self.now = (self.now + 5) & 0xffffffff
+        return self.now
+
+    def word(self, off):
+        return struct.unpack_from("<I", self.reg, off)[0]
+
+    def read(self, cpu, off, size, data):
+        off -= 0x600
+        assert 0 <= off < 512 and size == 4
+        if off == 0x20:
+            value = self.fifo[self.index]
+            self.index += 1
+            if self.index == 128:
+                self.fifo = ()
+                self.irq |= 2
+            return value
+        if off == 0x24:
+            return 0x01fb00f0 | (0x800 if self.fifo else 0)
+        if off == 0x30:
+            return self.irq
+        return self.word(off)
+
+    def write(self, cpu, off, size, value, data):
+        off -= 0x600
+        if off == 0x30:
+            self.irq &= ~value
+            return
+        if off == 0x2f:
+            self.resets.append(value)
+            return
+        if off == 0x2c:
+            assert size == 2
+            self.clocks.append(value)
+            value |= (value & 1) << 1
+        elif off == 0x0c:
+            self.command(value)
+            return
+        else:
+            assert off in (4, 8, 0x28, 0x34, 0x38, 0x3e)
+        self.reg[off:off + size] = value.to_bytes(size, "little")
+
+    def command(self, value):
+        cmd = value >> 24
+        self.commands.append(cmd)
+        assert not self.irq and not self.fifo
+        assert self.word(0x28) & 0x3e == 0 and self.word(0x3c) >> 16 == 0
+        assert self.word(0x2c) & 0xffff == (0x0407 if cmd == 17 else 0x4007)
+        struct.pack_into("<I", self.reg, 0x10, 0xc0ff8080 if cmd == 1 else 0x900)
+        if cmd == 9:
+            struct.pack_into("<II", self.reg, 0x18, 0x32123400, 0x00901200)
+        self.irq = 1
+        if cmd not in (8, 17):
+            return
+        assert value & 0xffff == 0x10 and self.word(4) == 0x10200
+        lba = self.word(8)
+        if cmd == 8:
+            assert lba == 0
+            block = bytearray(512)
+            block[192] = 7
+            struct.pack_into("<I", block, 212, 0x0747c000)
+        elif lba in self.blocks:
+            block = self.blocks[lba]
+        else:
+            assert APP <= lba < APP + SECTORS
+            if self.fault:
+                self.irq = 0x00608021
+                return
+            start = (lba - APP) * 512
+            block = self.disk[start:start + 512]
+        self.fifo = struct.unpack("<128I", block)
+        self.index = 0
+        self.irq |= 32
+
+    def check(self, trace):
+        reads = int(trace[32], 16)
+        assert self.commands == [0, 1, 2, 3, 9, 7, 13, 8] + [17] * reads
+        assert self.clocks == [0, 0x4001, 0x4005, 0, 0x0401, 0x0405, 0, 0x0101]
+        assert self.resets == ([6] if self.fault else [])
+        assert not self.irq and not self.fifo
+        assert self.word(0x28) == 0xf20 and self.word(0x3c) == 4 << 16
+        assert self.word(0x2c) & 0xffff == 0x103
+        assert self.word(0x34) == self.word(0x38) == 0
+        assert int(trace[21], 16) == int(not self.fault)
+        assert [int(t, 16) for t in trace[30:32]] == [0x32, 1]
+        if self.fault:
+            assert trace[22:24] == [b"00000011", b"00608021"]
+        return reads
+
+
+def check_release(cpu, tmp, image, report, nonce, handoff):
+    k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
+    assert image[:8] == b"ANDROID!" and not second and page == 2048
+    assert (k, r, d) == (7944712, 1784193, 84727)
+    ram = page + k + (-k % page)
+    tree = ram + r + (-r % page)
+    assert cpu.mem_read(KERNEL, k) == image[page:page + k]
+    if not handoff:
+        assert cpu.mem_read(RAMDISK, r) == image[ram:ram + r]
+    digest, address, length = struct.unpack(">32sII", report)
+    assert digest.hex() == SHA256 and address == TREE and d < length <= d + 16384
+    blob = cpu.mem_read(address, length)
+    assert struct.unpack_from(">II", blob) == (0xd00dfeed, length)
+    assert blob[40:56] == image[tree + 40:tree + 56]
+    path = tmp / "out.dtb"
+    path.write_bytes(blob)
+
+    dts = subprocess.check_output(["dtc", "-qqq", "-I", "dtb", "-O", "dts", path],
+                                  text=True)
+    chosen = dts.split("\n\tchosen {", 1)[1].split("\n\t};", 1)[0].strip().splitlines()
+    args = image[64:576].split(b"\0", 1)[0].decode() + " " + PLATFORM
+    start, end = USB_INITRD if handoff else (RAMDISK, 0x84947981)
+    assert [line.strip() for line in chosen] == [
+        f'bootargs = "{args}";',
+        f'linux,initrd-start = <{start:#x}>;',
+        f'linux,initrd-end = <{end:#x}>;',
+        f'k0,probe = "1-{nonce}";',
+    ], chosen
+
+
+def run(tmp, args, kernel, payload, tree, image, disk, case):
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    card = Card(disk, case == "io")
+    cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
+    cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
+    for addr, length in ((BASE, len(payload)), (IN_TREE, len(tree)), (0x60006000, 4096),
+                         (0x7000e000, 4096), (KERNEL, 0x84961000 - KERNEL),
+                         (SCRATCH, 0x88000000 - SCRATCH)):
+        cpu.mem_map(addr, (length + 4095) & ~4095)
+    cpu.mem_map(USB_INITRD[0], 0xbc000, UC_PROT_READ)
+    cpu.mem_write(0x60006010, struct.pack("<I", 1 << 15))
+    cpu.mem_write(0x60006164, struct.pack("<I", 14))
+    cpu.mem_write(BASE, payload)
+    cpu.mem_write(IN_TREE, tree)
+    cpu.reg_write(UC_ARM_REG_R1, 0x1234)
+    cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
+    prefix = len(payload) - len(kernel)
+    embedded = BASE + prefix
+    assert prefix > STACK and payload[prefix - STACK:prefix] == b"\xa5" * STACK
+    # Use native exits at both Linux entry points. Even an unexpected
+    # fallback must stop before executing the first kernel instruction.
+    cpu.ctl_exits_enabled(True)
+    cpu.ctl_set_exits([embedded, KERNEL])
+    cpu.emu_start(BASE, 0, timeout=180_000_000)
+    incoming = cpu.mem_read(IN_TREE, len(tree))
+    pos = tree.index(b"-------- " * 40)
+    trace = incoming[pos:pos + 360].split()
+    pos = output_offset(tree, b"k0,verify", 40)
+    report = incoming[pos:pos + 40]
+    direct = case == "valid" and args.handoff
+    pc = cpu.reg_read(UC_ARM_REG_PC)
+    assert pc == (KERNEL if direct else embedded), (case, hex(pc), trace, report.hex())
+    assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
+    assert cpu.reg_read(UC_ARM_REG_R2) == (TREE if direct else IN_TREE)
+    assert cpu.mem_read(embedded, len(kernel)) == kernel
+    assert cpu.mem_read(BASE, prefix - STACK + 64) == payload[:prefix - STACK + 64]
+    reads = card.check(trace)
+    depth = int(trace[33], 16)
+    assert 0 < depth <= STACK - 64
+    if case == "valid":
+        check_release(cpu, tmp, image, report, args.directory.name, direct)
+    else:
+        assert report == bytes(40)
+    print(f"{case}: PC {pc:#x}, {reads} CMD17, stack watermark {depth}/{STACK}", flush=True)
+
+
+def main(args):
+    kernel, tree = sections(args.directory / "control.img")
+    payload, other_tree = sections(args.directory / "k0.img")
+    assert tree == other_tree and payload.endswith(kernel)
+    manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
+    archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
+    assert len(archive) == 10_743_146 and hashlib.sha256(archive).hexdigest() == SHA256
+    assert json.loads(json.loads(manifest)["payload"])["sha256"] == SHA256
+    with zipfile.ZipFile(io.BytesIO(archive)) as package:
+        image = package.read("boot.img")
+    with tempfile.TemporaryDirectory() as work:
+        tmp = Path(work)
+        tree = firmware(tmp, tree)
+        disk = volume(tmp, manifest, archive)
+        for case in ("io", "valid", "signature"):
+            if case == "signature":
+                # Alter one Base64 character, preserving syntax and file size.
+                assert disk.count(manifest) == 1
+                key = b'"signature": "'
+                i = disk.index(manifest) + manifest.index(key) + len(key)
+                disk[i] = ord("B") if disk[i] == ord("A") else ord("A")
+            run(tmp, args, kernel, payload, tree, image, disk, case)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--handoff", action="store_true")
+    main(parser.parse_args())

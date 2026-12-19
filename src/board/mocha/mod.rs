@@ -47,9 +47,15 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
             clocks.with_sdmmc4(|io, ready| {
                 let controller = k0::drivers::mmc::tegra::Controller::new(io, &timer);
                 #[cfg(feature = "verify")]
-                if let (Some(request), Some(source)) = (inputs.verification, inputs.source.as_ref()) {
+                if let (Some(request), Some(source)) = (inputs.verification, inputs.source.as_ref())
+                {
                     if let Some(initrd) = inputs.initrd {
-                        let job = release::Job { request, source, ram: _ram, initrd };
+                        let job = release::Job {
+                            request,
+                            source,
+                            ram: _ram,
+                            initrd,
+                        };
                         job.check(controller, ready, &timer, &mut trace);
                         trace.stack_used(crate::hardware::stack_used());
                     }

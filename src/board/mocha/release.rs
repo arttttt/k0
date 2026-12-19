@@ -3,7 +3,10 @@ use super::{args, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
 use k0::{
-    drivers::{Timer, mmc::tegra::{Controller, Port}},
+    drivers::{
+        Timer,
+        mmc::tegra::{Controller, Port},
+    },
     linux::{Verification, chosen},
     probe::{Trace, storage::with_disk},
     release::{Policy, fetch},
@@ -39,7 +42,8 @@ impl Job<'_, '_> {
         let expired = || timer.now().wrapping_sub(start) >= 120_000_000;
         let mut prepared = downloaded.prepare(
             |mut sizes| {
-                let plan = memory::plan(self.ram.image(), self.ram.tree(), self.initrd, sizes).ok()?;
+                let plan =
+                    memory::plan(self.ram.image(), self.ram.tree(), self.initrd, sizes).ok()?;
                 sizes[2] = plan.tree.end - plan.tree.start;
                 self.ram.reserve(plan, sizes)
             },
@@ -51,7 +55,9 @@ impl Job<'_, '_> {
         let mut command = [0; 512];
         let edited = args::compose(prepared.command, self.request.bootargs, &mut command)
             .filter(|_| tree::compatible(buffers.parts[2]))
-            .and_then(|line| chosen::prepare(buffers.parts[2], line, initrd, self.request.marker).ok())
+            .and_then(|line| {
+                chosen::prepare(buffers.parts[2], line, initrd, self.request.marker).ok()
+            })
             .filter(|_| !expired());
         let Some(len) = edited else {
             buffers.clear();

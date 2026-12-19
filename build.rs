@@ -18,8 +18,11 @@ fn main() {
     let verify = env::var_os("CARGO_FEATURE_VERIFY").is_some();
     if verify {
         println!("cargo::rerun-if-env-changed=K0_PUBLIC_KEY");
-        let key = PathBuf::from(env::var_os("K0_PUBLIC_KEY").expect("set K0_PUBLIC_KEY to the 32-byte public key"))
-            .canonicalize().expect("invalid K0_PUBLIC_KEY");
+        let key = PathBuf::from(
+            env::var_os("K0_PUBLIC_KEY").expect("set K0_PUBLIC_KEY to the 32-byte public key"),
+        )
+        .canonicalize()
+        .expect("invalid K0_PUBLIC_KEY");
         assert_eq!(std::fs::metadata(&key).unwrap().len(), 32);
         println!("cargo::rerun-if-changed={}", key.display());
         println!("cargo::rustc-env=K0_PUBLIC_KEY={}", key.display());
