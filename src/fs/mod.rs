@@ -1,5 +1,5 @@
 //! Bounded file reads over an already selected partition.
-use crate::storage::ReadBlocks;
+use crate::storage::{ReadAt, ReadBlocks};
 
 mod ext4;
 
@@ -28,16 +28,31 @@ pub fn valid_path(path: &str) -> bool {
         })
 }
 
+/// The metadata walk and all subsequent reads share one sector budget.
+pub fn open<'a, D: ReadBlocks>(
+    disk: &'a mut D,
+    path: &str,
+) -> Result<impl ReadAt<Error = Error<D::Error>> + use<'a, D>, Error<D::Error>> {
+    if !valid_path(path) {
+        return Err(Error::InvalidPath);
+    }
+    ext4::open(disk, &path[1..])
+}
+
 /// The output is valid only on success, up to the returned byte count.
+#[inline(never)]
 pub fn read_file<D: ReadBlocks>(
     disk: &mut D,
     path: &str,
     output: &mut [u8],
 ) -> Result<usize, Error<D::Error>> {
-    if !valid_path(path) {
-        return Err(Error::InvalidPath);
+    let mut file = open(disk, path)?;
+    let size = file.size() as usize;
+    if size == 0 || size > output.len() {
+        return Err(Error::TooLarge);
     }
-    ext4::read_file(disk, &path[1..], output)
+    file.read_at(0, &mut output[..size])?;
+    Ok(size)
 }
 
 #[cfg(test)]

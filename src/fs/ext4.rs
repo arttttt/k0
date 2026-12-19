@@ -1,7 +1,7 @@
-//! Read a single small file on a trusted, clean ext4 volume.
+//! Read bounded ranges of a regular file on a trusted, clean ext4 volume.
 //! See https://docs.kernel.org/filesystems/ext4/index.html
 use super::Error;
-use crate::storage::{Block, ReadBlocks};
+use crate::storage::{Block, ReadAt, ReadBlocks};
 
 fn le16(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
@@ -244,12 +244,40 @@ impl Node {
     }
 }
 
-#[inline(never)]
-pub(super) fn read_file<D: ReadBlocks>(
-    disk: &mut D,
+struct File<'a, D> {
+    io: Reader<'a, D>,
+    node: Node,
+    sectors_per_block: u32,
+}
+
+impl<D: ReadBlocks> ReadAt for File<'_, D> {
+    type Error = Error<D::Error>;
+
+    fn size(&self) -> u32 {
+        self.node.size
+    }
+
+    fn read_at(&mut self, mut offset: u32, mut out: &mut [u8]) -> Result<(), Self::Error> {
+        if offset > self.size() || out.len() > (self.size() - offset) as usize {
+            return Err(Error::TooLarge);
+        }
+        let bytes = self.sectors_per_block * 512;
+        while !out.is_empty() {
+            let start = self.node.block(offset / bytes)? * self.sectors_per_block;
+            let pos = offset % bytes;
+            let n = out.len().min((bytes - pos) as usize);
+            self.io.copy(start, pos as usize, &mut out[..n])?;
+            offset += n as u32;
+            out = &mut out[n..];
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn open<'a, D: ReadBlocks>(
+    disk: &'a mut D,
     relative: &str,
-    output: &mut [u8],
-) -> Result<usize, Error<D::Error>> {
+) -> Result<impl ReadAt<Error = Error<D::Error>> + use<'a, D>, Error<D::Error>> {
     let capacity = disk.sectors();
     let mut io = Reader {
         disk,
@@ -268,16 +296,9 @@ pub(super) fn read_file<D: ReadBlocks>(
     if node.directory {
         return Err(Error::Unsupported);
     }
-    let size = node.size as usize;
-    if size == 0 || size > output.len() {
-        return Err(Error::TooLarge);
-    }
-    for (i, chunk) in output[..size]
-        .chunks_mut(fs.sectors_per_block as usize * 512)
-        .enumerate()
-    {
-        let start = node.block(i as u32)? * fs.sectors_per_block;
-        io.copy(start, 0, chunk)?;
-    }
-    Ok(size)
+    Ok(File {
+        io,
+        node,
+        sectors_per_block: fs.sectors_per_block,
+    })
 }

@@ -2,7 +2,7 @@
 #![cfg(feature = "ext4")]
 
 use k0::fs::{Error, read_file};
-use k0::storage::{Block, ReadBlocks};
+use k0::storage::{Block, ReadAt, ReadBlocks};
 use std::fs;
 use std::process::Command;
 
@@ -73,6 +73,18 @@ fn read_images_and_reject_bad_metadata() {
             assert_eq!(read(&mut disk, path, &mut out), Err(Error::Io(())));
         }
         disk.fail = None;
+        disk.reads = 0;
+        {
+            let mut file = k0::fs::open(&mut disk, path).unwrap();
+            assert_eq!(file.size(), data.len() as u32);
+            for (offset, len) in [(3069, 38), (511, 2001), (1023, 3), (3107, 0)] {
+                file.read_at(offset as u32, &mut out[..len]).unwrap();
+                assert_eq!(&out[..len], &data[offset..offset + len]);
+            }
+            for bad in [3107, u32::MAX] {
+                assert_eq!(file.read_at(bad, &mut out[..1]), Err(Error::TooLarge));
+            }
+        }
         assert_eq!(read(&mut disk, path, &mut out[..512]), Err(Error::TooLarge));
         assert_eq!(
             read(&mut disk, "/boot/missing", &mut out),
