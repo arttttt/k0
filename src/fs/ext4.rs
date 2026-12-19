@@ -26,6 +26,8 @@ impl<D: ReadBlocks> Reader<'_, D> {
         }
         if self.current != Some(lba) {
             self.left = self.left.checked_sub(1).ok_or(Error::TooLarge)?;
+            // A failed transfer can still overwrite part of the old sector.
+            self.current = None;
             self.disk.read(lba, self.buf).map_err(Error::Io)?;
             self.current = Some(lba);
         }
