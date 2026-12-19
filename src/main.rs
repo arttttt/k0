@@ -3,11 +3,9 @@
 
 use core::panic::PanicInfo;
 
-mod arch;
 mod board;
-mod entry;
-#[cfg(any(feature = "storage", feature = "display"))]
-mod soc;
+#[expect(unsafe_code, reason = "firmware ABI, physical memory and MMIO boundary")]
+mod hardware;
 
 #[panic_handler]
 fn panic(_: &PanicInfo<'_>) -> ! {

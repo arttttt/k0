@@ -58,10 +58,10 @@ belongs to the port.
 
 | Area | Responsibility |
 | --- | --- |
-| `src/arch/` | Entry ABI, stack, barriers and final jump |
-| `src/entry.rs` | Map trusted firmware addresses into bounded Rust slices |
+| `src/hardware/arch/` | Entry ABI, stack, barriers and final jump |
+| `src/hardware/entry.rs` | Map trusted firmware addresses into bounded Rust slices |
 | `src/board/` | Select the port and wire its dependencies |
-| `src/soc/` | Peripheral addresses, clock gates, resets, power checks and timer |
+| `src/hardware/soc/` | Peripheral addresses, clock gates, resets, power checks and timer |
 | `src/boot/` | Check RAM limits, arithmetic and non-overlap |
 | `src/linux/` | Validate zImage and parse the firmware tree |
 | `src/drivers/` | Register protocols and eMMC identification |
@@ -69,9 +69,12 @@ belongs to the port.
 | `src/probe/` | Translate optional measurements into the trace format |
 
 The library, board code and build script use `forbid(unsafe_code)`.
-Cargo denies unsafe code everywhere else by default. The binary uses
-local `#[expect(unsafe_code, reason = "...")]` at the ARM ABI, physical
-memory and MMIO boundaries. An unused exception fails the build.
+Cargo denies unsafe code everywhere else by default. One exception in
+`src/main.rs` covers the private `hardware` module. This module owns
+assembly, raw memory and MMIO. It exposes safe operations for preparing
+the image and accessing live peripherals. Callers cannot manufacture
+the firmware entry, pass arbitrary pointers or supply unchecked code
+to bypass validation. An unused exception fails the build.
 `make lint` checks formatting and runs Clippy on the host library,
 tests and target binary. Every unsafe block needs a safety comment.
 
@@ -143,7 +146,7 @@ boot. See the [Mocha procedure](../tools/mocha/README.md).
 
 1. Define one board feature in `Cargo.toml` that enables `firmware`.
    Select the board entry in `src/board/mod.rs` and the SoC modules in
-   `src/soc/mod.rs`. Keep optional drivers independent of board names.
+   `src/hardware/soc/mod.rs`. Keep optional drivers independent of board names.
 2. Supply `src/board/<name>/board.mk` with the architecture, and a
    linker script for the port. Select that script in `build.rs`. Reuse
    the architecture entry only if its ABI and stack assumptions apply.

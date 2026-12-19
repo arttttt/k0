@@ -21,7 +21,7 @@ ifneq ($(words $(BOARD)),1)
 $(error Select a board with BOARD=<name>)
 endif
 include src/board/$(BOARD)/board.mk
-include src/arch/$(ARCH)/arch.mk
+include src/hardware/arch/$(ARCH)/arch.mk
 
 OUT := out/$(BOARD)
 CARGO_TARGET_DIR := $(CURDIR)/out/cargo

@@ -1,5 +1,5 @@
 //! Mocha composes the firmware path with optional diagnostics.
-use crate::entry::Firmware;
+use crate::hardware::Firmware;
 use k0::boot::{Error, MemoryMap};
 
 const MEMORY: MemoryMap = MemoryMap {
@@ -14,7 +14,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
         if let Some(buffer) = _fields.trace {
             use k0::drivers::Timer;
             use k0::probe::Trace;
-            let (mut clocks, timer) = crate::soc::tegra124::acquire(_access);
+            let (mut clocks, timer) = crate::hardware::soc::tegra124::acquire(_access);
             let mut trace = Trace::start(buffer, clocks.snapshot(), timer.now());
 
             #[cfg(feature = "display")]
