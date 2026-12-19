@@ -51,7 +51,7 @@ impl<'a> Firmware<'a> {
                 self.dtb,
                 len as u32,
             ];
-            for (dst, word) in record.chunks_exact_mut(4).zip(words) {
+            for (dst, word) in record.as_chunks_mut::<4>().0.iter_mut().zip(words) {
                 dst.copy_from_slice(&word.to_be_bytes());
             }
         }
