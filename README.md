@@ -14,7 +14,7 @@ exercise the running display.
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
 - [Automatic trial policy and failure model](docs/trials.md)
-- [Compare kernel kit layouts and sector reads](docs/kit-layouts.md)
+- [Kernel kit format, measurements and migration](docs/kit-layouts.md)
 - [Build paired test images and verify on Mocha](tools/mocha/README.md)
 
 ## Build
@@ -84,5 +84,11 @@ The release path retains the trusted USB initramfs. The host can package
 a [working or trial kit](tools/mocha/README.md#manual-kit-selection)
 using the numbered release format. k0 checks the selected archive against
 both its signed manifest and the digest supplied in the RAM image.
+
+An optional [split reader](tools/mocha/README.md#split-kit-model) loads
+a standalone zImage, initramfs and DTB directly into their destinations.
+The signed example uses a temporary test key and runs in an ARM model.
+Release packaging and Manager still use the original ZIP.
+
 There is no persistent installation or rollback state. Invalid mandatory
 firmware inputs leave the CPU waiting.

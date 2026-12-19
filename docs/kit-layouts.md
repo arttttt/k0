@@ -1,8 +1,42 @@
-# Reading a kernel kit from APP
+# Kernel kit on APP
 
-The experiment keeps the Mocha firmware input unchanged. It measures the
-reads needed to fetch one release on the other side of k0. Only the original
-kernel-1 ZIP has a signed descriptor and an implemented release path.
+Use **one signed record and three sibling files** for the next k0 boot
+path. Keep the firmware-facing Android image and the existing signed
+`kernel.zip` distribution. The optional `split` module exercises the new
+path on an ARM model. Only the ZIP path has booted on Mocha.
+
+## Measured cost
+
+The [ARM test](../tests/integration/split_kit.py) runs one k0 binary with
+both readers against the same GPT and 4 KiB ext4 image. The kernel-1
+sections are identical. Both descriptors use a temporary test identity.
+Each CMD17 reads one 512-byte sector.
+
+| Signed input | CMD17 | Bytes held in payload buffers | Stack watermark |
+| --- | ---: | ---: | ---: |
+| `latest.json` + `kernel.zip` | 21,018 | 20,573,162 | 12,552 |
+| `kit.bin` + three files | 19,234 | 9,830,016 | 12,552 |
+
+The section buffers hold 7,944,712 bytes of zImage, 1,784,193 of initramfs,
+84,727 of DTB and 16,384 for edits. ZIP also needs a 10,743,146-byte copy.
+The split test leaves the ZIP workspace unmapped. These counts exclude
+alignment gaps, firmware inputs and the embedded fallback. The 1,784 fewer
+reads (8.5%) measure I/O volume only. Timing on the tablet remains open.
+
+| Mocha build with `display fast-emmc` | ZIP | ZIP + split |
+| --- | ---: | ---: |
+| `verify` | 171,696 B | 174,920 B |
+| `handoff` | 171,744 B | 174,968 B |
+
+Sizes are `k0.bin` minus the embedded zImage, including the 32 KiB stack.
+Adding the second reader costs 3,224 bytes in both builds. A build with
+`split` includes `verify` and keeps the existing readers.
+
+## Other layouts
+
+The earlier [layout comparison](../tests/integration/kit_layouts.py)
+isolates the effect of packaging on reads. Only its original ZIP row
+includes a signature. The other rows use unsigned JSON for sizing.
 
 | Input | Payload bytes | Descriptor bytes | Data sectors | GPT and ext4 sectors | Total reads |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -11,54 +45,113 @@ kernel-1 ZIP has a signed descriptor and an implemented release path.
 | Inline FIT | 9,814,447 | 336 | 19,170 | 34 | 19,204 |
 | zImage, initramfs, DTB | 9,813,632 | 550 | 19,171 | 64 | 19,235 |
 
-Each row counts 512-byte reads through k0's block interface on the same
-synthetic GPT and 4 KiB ext4 filesystem. Each run opens APP once and
-looks up each file from scratch. Data includes the descriptor and file
-rounding. The three experimental descriptors contain sizes, SHA-256 values,
-the command line and release identity. They are unsigned. The counts
-exclude any future signature envelope, device timings and Linux startup.
+Each layout opens APP once and looks up every file from scratch.
+The data count includes file rounding. The signed split record fits in
+one sector, saving one read over the 550-byte JSON sample.
 
-## What changes the result
+- Reading just the boot sections avoids loading the module package.
+  Skipping bytes inside the current ZIP would break its whole-file hash.
+- Standalone `boot.img` still binds the APP format to Android layout and
+  padding. The extra 19 reads for the signed split example buy direct
+  placement without a container parser or an image-sized intermediate copy.
+- The [inline FIT sample](https://fitspec.osfw.foundation/) saves 30 reads
+  over signed split before accounting for authentication. A FIT reader
+  would also have to resolve configurations, validate image references
+  and check data bounds. Its placement cells cannot replace k0's live
+  memory checks. No FIT reader or FIT executable size was measured.
 
-- Reading the entire ZIP includes the modules package. Fetching just
-  `boot.img` with its own descriptor saves 1,803 reads here. Skipping
-  bytes in the original ZIP would invalidate the current verification path.
-- Splitting `boot.img` removes 6,528 bytes of headers and padding. Two
-  extra file lookups and a larger descriptor cost 20 more reads overall.
-  Separate files allow the loader to read straight into the planned
-  destinations and check each part there. This could remove the archive
-  buffer and second copy. No firmware implementation was measured for this.
-- The [FIT fixture](https://fitspec.osfw.foundation/) has one configuration
-  and inline data. It requires a reader for configuration references, image
-  types and data bounds. Its placement cells describe this example only.
-  k0 would still need to validate destinations against live memory.
+Keep the DTB separate. k0 checks the board, edits the command line and
+initramfs bounds and passes the final tree in
+[r2](https://docs.kernel.org/arch/arm/booting.html). The zImage header
+must describe the entire kernel file. No current input needs an importer
+for concatenated images or a kernel built with
+[ARM_APPENDED_DTB](https://github.com/torvalds/linux/blob/master/arch/arm/Kconfig).
 
-The ARM handoff is independent of the container. Pass the edited DTB in
-[r2](https://docs.kernel.org/arch/arm/booting.html) with the final initramfs
-bounds. The release already supplies a standalone zImage. There is no need
-for [appended DTB support](https://github.com/torvalds/linux/blob/master/arch/arm/Kconfig)
-for these bytes.
+## Experimental kit.bin v1
 
-## Update constraints
+The [reader](../src/release/split.rs) requires an exact 512-byte file.
+Offsets are decimal bytes. Integers are little-endian u32. Text fields
+hold nonempty printable ASCII, a NUL and zero padding. Kernel version
+uses the numbered release identifier syntax. The profile fixes component
+`kernel`, peer `*` and tag `kernel-<sequence>`. There are no disk-supplied
+addresses, filenames or algorithm choices.
+
+| Offset | Length | Field |
+| ---: | ---: | --- |
+| 0 | 8 | Magic and profile version, hex `4b 30 4b 49 54 00 01 00` |
+| 8 | 4 | Sequence, 1 through 2³¹ − 1 |
+| 12 | 8 | Zero |
+| 20 | 32 | Device |
+| 52 | 32 | System |
+| 84 | 64 | Kernel version |
+| 148 | 128 | Base kernel command line |
+| 276 | 32 | Original ZIP SHA-256, also pinned by the trusted request |
+| 308 | 32 | Module package SHA-256, required and nonzero |
+| 340 | 36 | `zImage` size and SHA-256 |
+| 376 | 36 | `initramfs.cpio.gz` size and SHA-256 |
+| 412 | 36 | `board.dtb` size and SHA-256 |
+| 448 | 64 | Ed25519 signature over bytes [0, 448) |
+
+All digests are raw bytes. The three files must be nonempty and total
+at most 20 MiB, including at most 2 MiB of DTB. k0 verifies the signature,
+board, system and ZIP pin before reserving RAM. It verifies all three
+section hashes in their destinations before interpreting their contents.
+The ZIP digest in the report identifies the signed release. The split
+reader never opens the ZIP or the module package. A release signer must
+bind the correct four artifacts to that identity.
+
+## Update and rollback
 
 [Manager](https://github.com/arttttt/SmokeMainline/blob/167f69744a17578227f726afd7ac84a22c9e1b6e/rootfs/apps/mipad-manager/update.cpp#L363-L380)
 expects precisely `boot.img` and `smokemainline-kernel.deb` in the kernel ZIP.
 It [writes and checks LNX](https://github.com/arttttt/SmokeMainline/blob/167f69744a17578227f726afd7ac84a22c9e1b6e/rootfs/apps/mipad-manager/update.cpp#L420-L486).
 Installing k0 there would require changing that update path first.
 
-A migration can keep the ZIP for existing clients. Publish a separately
-signed boot descriptor alongside it, binding one board, system, version,
-sequence, module compatibility, command line and all section sizes and hashes.
-Install into an inactive directory and retain the previous complete kit
-until the new one is confirmed. A local extraction alone cannot create a
-trusted descriptor. The experiment leaves release publication and slot
-selection unchanged.
+1. Keep distributing the original ZIP and signed JSON. At release time
+   derive the three sections and module digest from that exact ZIP and
+   publish a signed record alongside it. Only the release signer has the
+   signing key. Existing clients can ignore the new asset.
+2. A k0-aware Manager must verify both signatures, the ZIP length and
+   digest, matching release metadata, the extracted bytes and module
+   package identity, version and content. Stage into an inactive directory.
+   Retain the working kit and its matching installed modules. Validate
+   readback before publishing a trial selection.
+3. For persistent operation, store a trusted selection outside the firmware
+   image and pin the exact record as well as the release. A ZIP pin alone
+   cannot distinguish two signed descriptions of the same ZIP. Keep the
+   first stage unchanged on kernel updates. Define who may update the
+   selection and how to recover from interrupted writes before enabling it.
+4. Promote a trial only after Linux confirms that release and its modules.
+   Rollback selects the complete previous pair. Today's RAM probe uses
+   [manual selection](../tools/mocha/README.md#manual-kit-selection).
+   There is no persistent choice, retry counter or automatic rollback.
 
 ## Reproduce
 
-Use the [signed release setup](../tools/mocha/README.md#signed-release)
-with the original kernel-1 files, public key, `dtc` and `mkfs.ext4` on PATH.
-Choose a fresh output directory under `out/`.
+Follow the [signed release setup](../tools/mocha/README.md#signed-release)
+for the original kernel-1 inputs and raw public key. Use a fresh directory
+and keep generated payloads on the build host. The example contains the
+release's Debian initramfs.
+
+```sh
+python3 -B tests/integration/pack_split.py out/example-1
+python3 -B tests/integration/split_kit.py "$BUILD" "$MKBOOTIMG"
+for profile in verify handoff; do
+    for extra in "" split; do
+        make MODULES="$profile $extra display fast-emmc" ZIMAGE="$BUILD/zImage"
+        echo "$profile $extra $(( $(stat -c%s out/mocha/k0.bin) - $(stat -c%s "$BUILD/zImage") ))"
+    done
+done
+```
+
+The example verifies the original signed envelope and pinned ZIP,
+generates a temporary Ed25519 key and writes `kit/` and `test-public.raw`.
+Only the public key survives. The signature changes between invocations.
+The ARM test creates its own isolated example, checks the firmware entry
+registers and stops before Linux executes. See the
+[model instructions](../tools/mocha/README.md#split-kit-model) for tools.
+
+For the earlier unsigned comparison, include `dtc` and `mkfs.ext4` on PATH.
 
 ```sh
 export K0_TEST_LAYOUT="$PWD/out/layouts-1"
@@ -66,9 +159,3 @@ python3 -B tests/integration/kit_layouts.py
 cargo test --locked --no-default-features --features verify \
     --test release compare_layout_reads -- --ignored --nocapture
 ```
-
-The generator checks the pinned archive digest, reconstructs the Android
-image byte for byte and checks all three payloads in the FIT. The Rust test
-authenticates the original release, compares its sections with the separate
-files and reads back each layout. The generated examples include the
-release's Debian initramfs. Keep them on the build host.

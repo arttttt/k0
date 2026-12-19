@@ -480,8 +480,8 @@ reported status 3 for this case. Slot 39 records the last completed step.
 | Value | Step |
 | --- | --- |
 | 1 | Received a verification request |
-| 2 | Verified the signed manifest and read the complete archive |
-| 3 | Matched the archive digest and extracted sections |
+| 2 | Authenticated the descriptor and read the archive or all three files |
+| 3 | Matched the expected digest(s) and validated the sections |
 | 4 | Checked platform compatibility and edited the tree |
 
 The `--acm` option adds [a configfs ACM helper](acm.sh) to the temporary
@@ -609,6 +609,37 @@ The control uses a reconstructed tree and synthetic arguments. The
 original paired run did not capture the final FDT headers or the control's
 exact argument length. Confirm those on hardware using the procedure above.
 The replay does not exercise the physical firmware or later Linux startup.
+
+### Split kit model
+
+Use the original `K0_TEST_MANIFEST`, `K0_TEST_ARCHIVE` and `K0_TEST_KEY`
+from [Signed release](#signed-release). Run with Python 3.11 or newer,
+Unicorn, OpenSSL, `mkfs.ext4`, `debugfs`, `dtc` and `fdtoverlay`.
+The test builds in a temporary directory with a fresh test public key.
+
+```sh
+python3 -B tests/integration/split_kit.py "$BUILD" "$MKBOOTIMG"
+```
+
+The test builds `MODULES="handoff split display fast-emmc"`. It uses
+`--kits kits.toml --select working --split` with and without `--handoff`.
+The same executable also handles the original ZIP request. The
+[example generator](../../docs/kit-layouts.md#reproduce) shows how to
+inspect the files separately. The production key cannot authenticate
+the generated test record.
+
+The request uses the existing properties. The boot source names
+`APP` and `/kernels/kernel-1/zImage` with no member. The manifest is
+`/kernels/kernel-1/kit.bin`. The archive pin and successful report
+both identify the original ZIP. The authenticated record supplies the
+hash of each sibling file. A successful direct entry still uses the
+trusted USB initramfs. The model stops at the first Linux instruction.
+
+For split reads the model leaves archive RAM unmapped. It checks access
+to each file, rejects mismatched pins, signatures and boards, and tests
+a damaged section, missing or truncated tree, late I/O error and rejected
+firmware arguments. The prefilled buffers distinguish an early refusal
+from clearing all three destinations after a partial load.
 
 ### Manual kit selection
 

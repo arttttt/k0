@@ -25,6 +25,7 @@ library
   linux             → boot, source, fs::valid_path (when enabled)
   manifest          → ed25519-dalek, base64ct
   release           → manifest, stage, storage, source, fs, zip, sha2
+  release::split    → release, manifest, stage, storage, source, fs, ed25519-dalek
   stage             → storage, source, fs, zip, android, linux, sha2
   source            → fs::valid_path, zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
@@ -208,6 +209,8 @@ Only the resulting request reaches k0. The file reader sees paths and
 the release policy sees the pin. Neither needs to know role names.
 A failure never triggers a search for a different kit.
 
+### ZIP input
+
 1. [The manifest reader](../src/manifest.rs) checks the selected
    profile and verifies the signature over the exact payload bytes.
    It returns a sequence, length and SHA-256 digest. The release policy
@@ -226,8 +229,24 @@ A failure never triggers a search for a different kit.
    returns to the embedded path. No execution decision depends on a
    diagnostic buffer or a second disk read.
 
-This bounded snapshot trades RAM for a simple ownership rule.
-The low-memory streaming diagnostic remains independent of verification.
+### Split input
+
+A verification request without an archive member takes the optional
+[split reader](../src/release/split.rs). It requires a pinned
+[`kit.bin`](kit-layouts.md#experimental-kitbin-v1) beside `zImage`.
+The reader authenticates the record before asking the port to reserve
+three disjoint destinations. The command line borrows that record until
+the tree edit finishes. The record cannot choose physical addresses.
+
+The reader owns the grants through all file reads and hash checks.
+The controller session ends before hashing. Only the signed lengths
+participate in SHA-256, leaving the DTB edit allowance outside the hash.
+A failed read, timeout or mismatch clears all three grants, including
+the allowance. This path never retries through the archive reader.
+
+Both paths return `release::Prepared` to the port. It contains validated
+sections, the command line and the original ZIP identity. Board policy
+and the tree edit still precede construction of the checked entry.
 An accepted signature does not establish freshness. There is no stored
 rollback counter.
 
