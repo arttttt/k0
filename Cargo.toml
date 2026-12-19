@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [[bin]]
+path = "src/main.rs"
 name = "k0"
 test = false
 bench = false
