@@ -47,7 +47,7 @@ fn tree(count: usize, properties: &[(&str, &[u8])]) -> Vec<u8> {
         len,
         strings - 72,
     ];
-    for (out, word) in blob.chunks_exact_mut(4).zip(header) {
+    for (out, word) in blob.as_chunks_mut::<4>().0.iter_mut().zip(header) {
         out.copy_from_slice(&word.to_be_bytes());
     }
     blob
