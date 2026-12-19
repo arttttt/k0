@@ -124,6 +124,10 @@ def check_pair(directory, helper):
                                    input=cpio)
     assert init.count(helper) == 1 and b"    unset args\n" + helper + b"\n" in init
     subprocess.run(["/bin/sh", "-n"], input=init, check=True)
+    control = subprocess.check_output(["cpio", "-i", "--quiet", "--to-stdout", "bin/control"],
+                                      input=cpio)
+    assert control.count(HELPER.with_name("release-status.sh").read_bytes()) == 1
+    subprocess.run(["/bin/sh", "-n"], input=control, check=True)
     print("Identical initramfs and embedded ACM helper verified in both images")
 
 

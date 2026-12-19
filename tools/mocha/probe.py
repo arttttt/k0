@@ -46,6 +46,9 @@ def ramdisk(work, obj, archive, inputs, recipe, revision, acm):
             anchor = b"field kernel /proc/sys/kernel/osrelease"
             if data.count(anchor) != 1:
                 raise ValueError("Unsupported status command")
+            if acm:
+                status = Path(__file__).with_name("release-status.sh").read_bytes()
+                data = data.replace(anchor, anchor + b"\n" + status)
             data = data.replace(anchor, anchor + b"""
                 field boot_id /proc/sys/kernel/random/boot_id
                 probe=$("$bb" cat /proc/device-tree/chosen/k0,probe 2>/dev/null)
