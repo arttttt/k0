@@ -66,7 +66,10 @@ fn disk(manifest: &[u8], zip: &[u8], extra: Option<&std::path::Path>) -> Disk {
         }
     }
     let image = dir.join("image");
-    fs::File::create(&image).unwrap().set_len(if extra.is_some() { 64 << 20 } else { 16 << 20 }).unwrap();
+    fs::File::create(&image)
+        .unwrap()
+        .set_len(if extra.is_some() { 64 << 20 } else { 16 << 20 })
+        .unwrap();
     assert!(
         process::Command::new("mkfs.ext4")
             .args(["-q", "-F", "-b", "4096", "-O", "^has_journal", "-d"])
@@ -230,7 +233,10 @@ fn authenticated_kernel_1_snapshot() {
 const LAYOUTS: &[(&str, &[&str])] = &[
     ("legacy", &["legacy.json", "boot.img"]),
     ("fit", &["fit.json", "boot.itb"]),
-    ("split", &["split.json", "zImage", "initramfs.cpio.gz", "board.dtb"]),
+    (
+        "split",
+        &["split.json", "zImage", "initramfs.cpio.gz", "board.dtb"],
+    ),
 ];
 
 #[test]
@@ -243,11 +249,17 @@ fn compare_layout_reads() {
     let key = fs::read(env::var_os("K0_TEST_KEY").unwrap()).unwrap();
     let mut disk = disk(&manifest, &zip, Some(&root));
     let mut work = vec![0; zip.len()];
-    let download = fetch(&mut disk, key.as_slice().try_into().unwrap(), ARCHIVE, &mut work)
-        .unwrap()
-        .unwrap();
+    let download = fetch(
+        &mut disk,
+        key.as_slice().try_into().unwrap(),
+        ARCHIVE,
+        &mut work,
+    )
+    .unwrap()
+    .unwrap();
     let names = ["zImage", "initramfs.cpio.gz", "board.dtb"];
-    let mut parts = names.map(|name| vec![0; fs::metadata(root.join(name)).unwrap().len() as usize]);
+    let mut parts =
+        names.map(|name| vec![0; fs::metadata(root.join(name)).unwrap().len() as usize]);
     let buffers = Buffers {
         starts: [0x84000000, 0x85000000, 0x86000000],
         parts: parts.each_mut().map(Vec::as_mut_slice),
@@ -258,7 +270,10 @@ fn compare_layout_reads() {
     }
     let sectors = zip.len().div_ceil(512) + manifest.len().div_ceil(512);
     let total = disk.reads.len();
-    println!("ZIP: {total} sector reads ({sectors} data, {} metadata)", total - sectors);
+    println!(
+        "ZIP: {total} sector reads ({sectors} data, {} metadata)",
+        total - sectors
+    );
 
     // Same GPT and ext4 image, cold lookup for each file. Include each
     // layout's unsigned descriptor in the count. Measure I/O only.
@@ -284,6 +299,9 @@ fn compare_layout_reads() {
             sectors += count;
         }
         let total = disk.reads.len();
-        println!("{layout}: {total} sector reads ({sectors} data, {} metadata)", total - sectors);
+        println!(
+            "{layout}: {total} sector reads ({sectors} data, {} metadata)",
+            total - sectors
+        );
     }
 }

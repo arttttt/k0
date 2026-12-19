@@ -15,7 +15,9 @@ def make_fit(directory, parts):
     # Inline FIT with a single configuration. A separate test record covers
     # the complete file, so this fixture needs no per-node signatures.
     nodes = []
-    for name, kind in zip(parts, ("kernel", "ramdisk", "flat_dt")):
+    # Use the model's placement for this specific fixture only.
+    addresses = (0x84000000, 0x84794000, 0x84948000)
+    for name, kind, address in zip(parts, ("kernel", "ramdisk", "flat_dt"), addresses):
         os_prop = 'os = "linux";' if kind != "flat_dt" else ""
         nodes.append(f"""
         {kind} {{
@@ -23,6 +25,7 @@ def make_fit(directory, parts):
             data = /incbin/("{name}");
             type = "{kind}";
             arch = "arm";
+            load = <{address:#x}>;
             {os_prop}
             compression = "none";
         }};
