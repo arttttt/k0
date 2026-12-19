@@ -70,7 +70,15 @@ impl Clocks {
     }
 
     #[cfg(feature = "display")]
-    pub fn with_display(&mut self, timer: &impl Timer, run: impl FnOnce(&mut DisplayA, bool)) {
+    pub fn display_translation(&self) -> [u32; 3] {
+        // SAFETY: the Tegra124 memory controller is live while executing
+        // from DRAM. Only read the SMMU config, client gates and DC ASID.
+        let mc = unsafe { Mmio::<0x7001_9000, 0x1000>::take() };
+        [0x010, 0x228, 0x240].map(|reg| mc.read(reg))
+    }
+
+    #[cfg(feature = "display")]
+    pub fn with_display(&mut self, timer: &impl Timer, run: impl FnOnce(&mut DisplayA, bool, &Self)) {
         const HOST1X: u32 = 1 << 28;
         if !self.live(1 << 27)
             || self.car.read(0x04) & HOST1X != 0
@@ -86,7 +94,7 @@ impl Clocks {
             let dsi = self.car.read(0x14) & (1 << 16) != 0 && self.car.read(0x18) & (1 << 18) != 0;
             // SAFETY: the display domain and its clocks are accessible until return.
             let mut io = unsafe { DisplayA::take() };
-            run(&mut io, dsi);
+            run(&mut io, dsi, self);
         }
         if gated {
             self.car.write(0x324, HOST1X);

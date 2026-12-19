@@ -37,6 +37,14 @@ pub struct Handoff<'a> {
     pub probe: Probe<'a>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum DisplayRequest {
+    #[default]
+    Off,
+    Colors,
+    Inspect,
+}
+
 pub struct Probe<'a> {
     pub plan: Option<&'a mut [u8; 24]>,
     pub stage: Option<&'a mut [u8; 120]>,
@@ -44,7 +52,7 @@ pub struct Probe<'a> {
     pub trace: Option<&'a mut [u8; 360]>,
     pub sector: Option<&'a mut [u8; 512]>,
     pub partition: Option<PartitionProbe<'a>>,
-    pub display: bool,
+    pub display: DisplayRequest,
 }
 
 fn word(data: &[u8], offset: usize) -> Option<usize> {
@@ -95,7 +103,7 @@ struct Fields {
     result: Option<Range<usize>>,
     sections: bool,
     stream: bool,
-    display: bool,
+    display: DisplayRequest,
 }
 
 impl Fields {
@@ -289,10 +297,14 @@ impl Fields {
             }
             #[cfg(feature = "display")]
             b"k0,display" => {
-                if self.display || data != [0, 0, 0, 1] {
+                if self.display != DisplayRequest::Off {
                     return None;
                 }
-                self.display = true;
+                self.display = match data {
+                    [0, 0, 0, 1] => DisplayRequest::Colors,
+                    [0, 0, 0, 2] => DisplayRequest::Inspect,
+                    _ => return None,
+                };
             }
             _ => {}
         }
@@ -432,9 +444,12 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let blob = &mut blob[..size];
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
-    if (fields.source.is_some() && fields.storage_probe)
+    let display = fields.display != DisplayRequest::Off;
+    if (fields.display == DisplayRequest::Inspect
+        && (fields.trace.is_none() || fields.storage_probe || fields.source.is_some()))
+        || (fields.source.is_some() && fields.storage_probe)
         || (fields.stage.is_some()
-            && (fields.source.is_none() || fields.trace.is_none() || fields.display))
+            && (fields.source.is_none() || fields.trace.is_none() || display))
         || (fields.plan.is_some() && !fields.sections)
         || (fields.stream && (fields.member.is_none() || fields.sections))
         || ((fields.handoff || fields.archive_sha256.is_some()) && fields.verify.is_none())
@@ -443,7 +458,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             && (fields.stage.is_some()
                 || fields.source.is_none()
                 || fields.trace.is_none()
-                || fields.display))
+                || display))
         || fields.path.is_some() != fields.result.is_some()
         || ((fields.member.is_some() || fields.sections) && fields.path.is_none())
         || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none()))
@@ -635,7 +650,7 @@ mod tests {
         let handoff = mark_handoff(&mut blob).unwrap();
         assert!(handoff.source.is_none());
         let fields = handoff.probe;
-        assert!(fields.trace.is_none() && fields.sector.is_none() && !fields.display);
+        assert!(fields.trace.is_none() && fields.sector.is_none() && fields.display == DisplayRequest::Off);
         assert_eq!(blob, expected);
         assert!(mark_handoff(&mut blob).is_err());
     }

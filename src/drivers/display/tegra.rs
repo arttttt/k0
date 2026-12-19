@@ -61,6 +61,23 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         .map(|reg| self.io.read(reg))
     }
 
+    /// Read window A without committing any display state.
+    pub fn window_a(&mut self) -> Option<[u32; 16]> {
+        let dc = &*self.io;
+        if dc.read(ACCESS) != 0 || dc.read(ACTIVATE) != 0 {
+            return None;
+        }
+        let header = dc.read(HEADER);
+        dc.write(HEADER, 1 << 4);
+        let state = [
+            0x700, 0x701, 0x703, 0x704, 0x705, 0x706, 0x707, 0x708, 0x709, 0x70a, 0x716, 0x800,
+            0x806, 0x808, 0x80b, 0x80d,
+        ]
+        .map(|reg| active(dc, 4 * reg));
+        dc.write(HEADER, header);
+        Some(state)
+    }
+
     pub fn show_colors(&mut self) -> Report {
         let dc = &*self.io;
         let timer = self.timer;

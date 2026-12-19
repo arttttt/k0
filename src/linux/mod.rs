@@ -4,7 +4,7 @@ mod fdt;
 #[cfg(feature = "ext4")]
 pub use fdt::FileProbe;
 pub use fdt::{
-    Handoff, Node, PartitionProbe, Probe, Verification, mark_handoff, tree_size, visit_nodes,
+    DisplayRequest, Handoff, Node, PartitionProbe, Probe, Verification, mark_handoff, tree_size, visit_nodes,
 };
 
 pub fn valid_zimage(image: &[u8]) -> bool {

@@ -200,6 +200,8 @@ def load_payload(directory, args):
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"Rebuild k0 to refresh the image and build record ({error})") from error
     required = {"mocha"}
+    if args.display_info:
+        required.add("display")
     if args.boot_source:
         required.add("ext4")
         if len(args.boot_source) == 3:
@@ -312,8 +314,13 @@ def main():
     parser.add_argument("--stream", action="store_true", help="read and checksum a complete ZIP member")
     parser.add_argument("--plan", action="store_true", help="report proposed RAM ranges for --sections")
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
+    parser.add_argument("--display-info", action="store_true", help="inspect active window A and address translation")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    if args.display_info:
+        if args.display or args.read_emmc or args.partition or args.boot_source or args.kits:
+            parser.error("--display-info requires a standalone display probe")
+        args.trace = True
     pin = kit_pin = None
     if args.kits is not None or args.select is not None or args.split:
         if not args.kits or not args.select:
@@ -419,7 +426,9 @@ def main():
             extra += b'k0,stage = [' + b'00 ' * 120 + b'];'
         if args.trace or args.stage or args.read_emmc or args.display or args.partition:
             extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
-        if args.display:
+        if args.display_info:
+            extra += b'k0,display = <2>;'
+        elif args.display:
             extra += b'k0,display = <1>;'
         if args.read_emmc:
             extra += b'k0,sector = [' + b'00 ' * 512 + b'];'

@@ -40,18 +40,28 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
         if let Some(buffer) = _fields.trace {
             use k0::drivers::Timer;
             use k0::probe::Trace;
+            #[cfg(feature = "display")]
+            use k0::linux::DisplayRequest;
             let (mut clocks, timer) = crate::hardware::soc::tegra124::acquire(_access);
             let mut trace = Trace::start(buffer, clocks.snapshot(), timer.now());
 
             #[cfg(feature = "display")]
-            clocks.with_display(&timer, |io, dsi| {
+            clocks.with_display(&timer, |io, dsi, soc| {
                 let display = k0::drivers::display::tegra::Display::new(io, &timer, 1536, 2048);
-                k0::probe::display::inspect(display, dsi && _fields.display, &mut trace);
+                if _fields.display == DisplayRequest::Inspect {
+                    k0::probe::display::window(display, soc.display_translation(), &mut trace);
+                } else {
+                    let colors = dsi && _fields.display == DisplayRequest::Colors;
+                    k0::probe::display::inspect(display, colors, &mut trace);
+                }
             });
 
             trace.after_display(timer.now());
+            if _fields.display == k0::linux::DisplayRequest::Inspect {
+                return;
+            }
             #[cfg(feature = "ext4")]
-            let measure = !_fields.display
+            let measure = _fields.display == k0::linux::DisplayRequest::Off
                 && _fields
                     .partition
                     .as_ref()
