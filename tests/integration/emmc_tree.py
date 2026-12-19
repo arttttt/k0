@@ -83,6 +83,13 @@ def variants(tree):
     yield "bad-car-reg", replace(car[b"reg"], cells(0, 0x60006000, 0, 0x200))
     yield "wrong-window", replace(mmc[b"reg"], cells(0, 0x700b0600, 0, 0x400))
     yield "high-address", replace(mmc[b"reg"], cells(1, 0x700b0600, 0, 0x200))
+    prop = mmc[b"non-removable"] - 4
+    yield "removable", splice(tree, prop, prop + 12, b"")
+    # Give the existing speed flag a new, unambiguous property name.
+    strings = struct.unpack_from(">I", tree, 12)[0]
+    key = b"mmc-hs200-1_8v\0"
+    assert tree.count(key, strings) == 1
+    yield "no-mmc", tree.replace(key, b"no-mmc\0".ljust(len(key), b"\0"))
     yield "bad-boolean", replace(mmc[b"non-removable"], cells(1))
     prop = mmc[b"bus-width"] - 4
     yield "duplicate-width", splice(tree, prop, prop, tree[prop:prop + 16])

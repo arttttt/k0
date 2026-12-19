@@ -58,6 +58,7 @@ impl Sdmmc {
             status,
             width,
             fixed,
+            no_mmc,
             clocks,
             resets,
             clock_name,
@@ -67,6 +68,7 @@ impl Sdmmc {
             b"status",
             b"bus-width",
             b"non-removable",
+            b"no-mmc",
             b"clocks",
             b"resets",
             b"clock-names",
@@ -76,6 +78,7 @@ impl Sdmmc {
             || !enabled(status)
             || width? != 8u32.to_be_bytes()
             || !fixed?.is_empty()
+            || no_mmc.is_some()
             || clock_name? != b"sdhci\0"
             || reset_name? != b"sdhci\0"
             || clocks? != resets?
