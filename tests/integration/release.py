@@ -15,7 +15,7 @@ from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
-from probe_image import sections
+from probe_image import sections, unpack
 from emmc import ARCHIVE, FILE, gpt, output_offset
 
 
@@ -197,6 +197,27 @@ class Card:
         return reads
 
 
+def check_control(directory, image, initrd):
+    """Compare the optional standalone USB control with the signed fixture."""
+    path = directory / "release-control.img"
+    if not path.exists():
+        return
+    original, public_ramdisk, tree = unpack(image)
+    data = path.read_bytes()
+    kernel, ramdisk, edited = unpack(data)
+    assert kernel == original and ramdisk == initrd and ramdisk != public_ramdisk
+    assert data[64:576] == image[64:576]
+
+    def dts(blob):
+        return subprocess.check_output(["dtc", "-qqq", "-s", "-I", "dtb", "-O", "dts"],
+                                       input=blob).decode()
+
+    marker = f'\t\tk0,probe = "0-{directory.name}";\n'
+    result = dts(edited)
+    assert result.count(marker) == 1 and result.replace(marker, "") == dts(tree)
+    print("Release control matches the signed kernel, command and DTB plus the nonce")
+
+
 def check_release(cpu, tmp, image, report, nonce, handoff, initrd):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
@@ -318,6 +339,7 @@ def main(args):
     assert json.loads(json.loads(manifest)["payload"])["sha256"] == SHA256
     with zipfile.ZipFile(io.BytesIO(archive)) as package:
         image = package.read("boot.img")
+    check_control(args.directory, image, initrd)
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
 

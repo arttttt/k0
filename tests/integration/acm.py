@@ -116,8 +116,12 @@ def simulate(helper):
 def check_pair(directory, helper):
     _, ram, tree = sections(directory / "control.img")
     assert (ram, tree) == sections(directory / "k0.img")[1:]
+    cpio = gzip.decompress(ram)
+    names = subprocess.check_output(["cpio", "--quiet", "-t"], input=cpio).splitlines()
+    assert sorted(names) == sorted(b"""dev dev/console dev/kmsg reference proc sys bin
+        bin/busybox bin/bootloader bin/control init""".split())
     init = subprocess.check_output(["cpio", "-i", "--quiet", "--to-stdout", "init"],
-                                   input=gzip.decompress(ram))
+                                   input=cpio)
     assert init.count(helper) == 1 and b"    unset args\n" + helper + b"\n" in init
     subprocess.run(["/bin/sh", "-n"], input=init, check=True)
     print("Identical initramfs and embedded ACM helper verified in both images")

@@ -429,8 +429,27 @@ python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --acm \
     --verify /kernels/kernel-1/latest.json \
     --boot-source APP /kernels/kernel-1/kernel.zip boot.img
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/acm.py "out/probe/$NONCE"
 python3 -B tests/integration/release.py "out/probe/$NONCE"
 ```
+
+For a separate USB control add `--release-control "$RELEASE/components/kernel-1"`
+to the packaging command. This enables `--acm` and uses OpenSSL to check the
+signed manifest with the trusted checkout's public key. The helper checks
+the entire local ZIP, kernel version and built-in initramfs and USB drivers.
+
+The third image, `release-control.img`, contains the release zImage, its
+command line and its DTB with just a `0-<nonce>` marker added. It shares the
+temporary USB initramfs with both other images. It has no k0 loader, APP
+request or Debian initramfs. Run the same offline tests. They check the
+CPIO file list, the ACM helper with simulated controllers, the release
+sections and the decompiled control tree.
+
+When testing on hardware, verify the release control independently before
+trying direct entry. Expect the **release** kernel version with marker
+`0-<nonce>`. Check the serial and return to fastboot. A successful direct
+entry would report that same version with `1-<nonce>`. A return to the
+embedded kernel would report the **test** version with `1-<nonce>`.
 
 The host archive fixture runs when `K0_TEST_ARCHIVE` is set. To compare
 the real DTB before and after the edit, set `K0_TEST_DTB` to the unmodified
@@ -464,7 +483,9 @@ For the direct-entry **ARM model**, repeat the build with
 command, and run `release.py` with the new pair and `--handoff`. The
 model stops at the first Linux instruction. It checks registers, kernel
 bytes, USB initramfs bounds, tree contents, failure paths and controller
-cleanup. It cannot confirm Linux startup or USB enumeration. Direct
+cleanup. Missing manifest and archive fixtures exercise separate opens.
+Malformed firmware arguments leave SDMMC unmapped in the model. The
+model cannot confirm Linux startup or USB enumeration. Direct
 entry has not yet been confirmed on hardware.
 
 ### Trace fields
@@ -495,6 +516,11 @@ register readback. The USB connection may take several extra seconds
 to appear because the color holds happen before Linux starts.
 
 ## Check module combinations
+
+With `K0_PUBLIC_KEY` set as above, check packaging from RAM-only through
+`handoff` with `python3 -B tests/integration/probe_build.py "$BUILD" "$MKBOOTIMG"`.
+This includes mismatched records and a cached rebuild. It leaves a `verify`
+build in `out/mocha`. Rebuild with the desired modules before the next probe.
 
 Use a pair built with both `--display` and `--read-app`. From the
 repository root, run the following in the Unicorn environment.
