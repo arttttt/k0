@@ -76,10 +76,18 @@ def with_initrd(tree, start):
     with tempfile.TemporaryDirectory() as tmp:
         dtb = Path(tmp) / "incoming.dtb"
         dtb.write_bytes(tree)
-        for name, value in (("start", start), ("end", start + 0xbb424)):
-            subprocess.run(["fdtput", "-t", "x", dtb, "/chosen",
-                            "linux,initrd-" + name, f"{value:x}"], check=True)
-        return dtb.read_bytes()
+        overlay = Path(tmp) / "initrd.dtbo"
+        source = f"""/dts-v1/; /plugin/;
+        &{{/chosen}} {{
+            linux,initrd-start = <{start:#x}>;
+            linux,initrd-end = <{start + 0xbb424:#x}>;
+        }};
+        """
+        subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", overlay, "-"],
+                       input=source.encode(), check=True)
+        result = Path(tmp) / "firmware.dtb"
+        subprocess.run(["fdtoverlay", "-i", dtb, "-o", result, overlay], check=True)
+        return result.read_bytes()
 
 
 def expected_plan():
