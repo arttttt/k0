@@ -164,6 +164,10 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                             ranges=$("$bb" dd if="$buf" bs=4 skip=1 count=6 2>/dev/null |
                                 "$bb" hexdump -v -e '1/1 "%02x"')
                             reply "data k0.sections=$ranges"
+                            if [ -r "$chosen/k0,plan" ]; then
+                                ranges=$("$bb" hexdump -v -e '1/1 "%02x"' "$chosen/k0,plan")
+                                reply "data k0.plan=$ranges"
+                            fi
                         fi
                     fi
                 fi
@@ -203,6 +207,7 @@ def main():
     parser.add_argument("--boot-source", nargs="+", metavar="FIELD",
                         help="validate a boot source: PARTITION PATH [MEMBER]")
     parser.add_argument("--stream", action="store_true", help="read and checksum a complete ZIP member")
+    parser.add_argument("--plan", action="store_true", help="report proposed RAM ranges for --sections")
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
@@ -225,6 +230,8 @@ def main():
             parser.error("expected a partition and a simple absolute path")
     if args.stream and (not args.member or args.sections or args.display):
         parser.error("--stream requires --member and excludes --sections and --display")
+    if args.plan and not args.sections:
+        parser.error("--plan requires --sections")
     if args.sections and not args.file:
         parser.error("--sections requires --file")
     if member is not None and (not path or member in (".", "..")
@@ -283,6 +290,8 @@ def main():
             extra += b'k0,file-data = [' + b'00 ' * 4100 + b'];'
         if args.stream:
             extra += b'k0,stream = <1>;'
+        if args.plan:
+            extra += b'k0,plan = <0 0 0 0 0 0>;'
         if args.sections:
             extra += b'k0,sections = <1>;'
         if args.member:

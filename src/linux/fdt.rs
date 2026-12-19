@@ -20,11 +20,13 @@ pub struct PartitionProbe<'a> {
 }
 
 pub struct Handoff<'a> {
+    pub initrd: Option<Range<u32>>,
     pub source: Option<BootSource<'a>>,
     pub probe: Probe<'a>,
 }
 
 pub struct Probe<'a> {
+    pub plan: Option<&'a mut [u8; 24]>,
     pub entry_map: Option<&'a mut [u8; 20]>,
     pub trace: Option<&'a mut [u8; 360]>,
     pub sector: Option<&'a mut [u8; 512]>,
@@ -56,6 +58,10 @@ fn cstr(data: &[u8]) -> Option<&[u8]> {
 #[derive(Default)]
 struct Fields {
     marker: Option<usize>,
+    initrd_start: Option<u32>,
+    initrd_end: Option<u32>,
+    invalid_initrd: bool,
+    plan: Option<Range<usize>>,
     entry_map: Option<Range<usize>>,
     source: Option<Range<usize>>,
     storage_probe: bool,
@@ -83,9 +89,31 @@ impl Fields {
                 | b"k0,member"
                 | b"k0,sections"
                 | b"k0,stream"
+                | b"k0,plan"
                 | b"k0,file-data"
         );
         match name {
+            b"linux,initrd-start" | b"linux,initrd-end" => {
+                let field = if name == b"linux,initrd-start" {
+                    &mut self.initrd_start
+                } else {
+                    &mut self.initrd_end
+                };
+                let value = match data {
+                    [_, _, _, _] => word(data, 0),
+                    [0, 0, 0, 0, _, _, _, _] => word(data, 4),
+                    _ => None,
+                };
+                self.invalid_initrd |= field.is_some() || value.is_none();
+                *field = value.map(|addr| addr as u32);
+            }
+            #[cfg(feature = "ext4")]
+            b"k0,plan" => {
+                if self.plan.is_some() || data != [0; 24] {
+                    return None;
+                }
+                self.plan = Some(offset..offset + data.len());
+            }
             b"k0,entry-map" => {
                 if self.entry_map.is_some() || data != [0; 20] {
                     return None;
@@ -258,6 +286,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     if (fields.source.is_some() && fields.storage_probe)
+        || (fields.plan.is_some() && !fields.sections)
         || (fields.stream && (fields.member.is_none() || fields.sections))
         || fields.path.is_some() != fields.result.is_some()
         || ((fields.member.is_some() || fields.sections) && fields.path.is_none())
@@ -267,6 +296,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     }
     let [
         flag,
+        plan,
         entry_map,
         trace,
         sector,
@@ -279,6 +309,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     ] = blob
         .get_disjoint_mut([
             marker..marker + 1,
+            fields.plan.unwrap_or(0..0),
             fields.entry_map.unwrap_or(0..0),
             fields.trace.unwrap_or(0..0),
             fields.sector.unwrap_or(0..0),
@@ -321,9 +352,15 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         })
     };
     flag[0] = b'1';
+    let initrd = match (fields.initrd_start, fields.initrd_end) {
+        (Some(start), Some(end)) if !fields.invalid_initrd && start < end => Some(start..end),
+        _ => None,
+    };
     Ok(Handoff {
+        initrd,
         source,
         probe: Probe {
+            plan: plan.try_into().ok(),
             entry_map: entry_map.try_into().ok(),
             trace: trace.try_into().ok(),
             sector: sector.try_into().ok(),

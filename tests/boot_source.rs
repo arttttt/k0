@@ -108,3 +108,27 @@ fn reject_invalid_or_ambiguous_sources_before_marking() {
         assert_eq!(blob, original);
     }
 }
+
+#[test]
+fn initrd_requires_one_representable_ordered_pair() {
+    let start = ("linux,initrd-start", 0x8200_0000u32.to_be_bytes());
+    let end = ("linux,initrd-end", 0x820b_b424u64.to_be_bytes());
+    let a = (start.0, start.1.as_slice());
+    let b = (end.0, end.1.as_slice());
+    let mut blob = tree(&[MARKER, a, b]);
+    assert_eq!(
+        mark_handoff(&mut blob).unwrap().initrd,
+        Some(0x8200_0000..0x820b_b424)
+    );
+    for mut blob in [
+        tree(&[MARKER, a]),
+        tree(&[MARKER, b]),
+        tree(&[MARKER, a, a, b]),
+        tree(&[MARKER, a, b, b]),
+        tree(&[MARKER, a, (b.0, a.1)]),
+        tree(&[MARKER, a, (b.0, &[1; 8])]),
+        tree(&[MARKER, (a.0, &[0; 3]), b]),
+    ] {
+        assert!(mark_handoff(&mut blob).unwrap().initrd.is_none());
+    }
+}

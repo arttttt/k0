@@ -2,6 +2,9 @@
 use crate::hardware::Firmware;
 use k0::boot::{Error, MemoryMap};
 
+#[cfg(all(feature = "ext4", feature = "android"))]
+mod memory;
+
 const MEMORY: MemoryMap = MemoryMap {
     ram_start: 0x8000_0000,
     image_limit: 0x8800_0000,
@@ -9,7 +12,7 @@ const MEMORY: MemoryMap = MemoryMap {
 };
 
 pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
-    entry.prepare(MEMORY, |inputs, _access| {
+    entry.prepare(MEMORY, |inputs, _access, _image, _tree| {
         // External sources are validated only. Keep booting the embedded image.
         let _fields = inputs.probe;
         #[cfg(any(feature = "storage", feature = "display"))]
@@ -36,13 +39,24 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
             #[cfg(feature = "storage")]
             clocks.with_sdmmc4(|io, ready| {
                 let controller = k0::drivers::mmc::tegra::Controller::new(io, &timer);
-                k0::probe::storage::inspect(
+                let _sizes = k0::probe::storage::inspect(
                     controller,
                     ready,
                     _fields.sector,
                     _fields.partition,
                     &mut trace,
                 );
+                #[cfg(all(feature = "ext4", feature = "android"))]
+                if let (Some(out), Some(initrd), Some(sizes)) =
+                    (_fields.plan, inputs.initrd, _sizes)
+                    && let Ok(plan) = memory::plan(_image, _tree, initrd, sizes)
+                {
+                    let ranges = [plan.kernel, plan.ramdisk, plan.tree];
+                    for (dst, range) in out.as_chunks_mut::<8>().0.iter_mut().zip(ranges) {
+                        dst[..4].copy_from_slice(&range.start.to_be_bytes());
+                        dst[4..].copy_from_slice(&range.end.to_be_bytes());
+                    }
+                }
             });
             #[cfg(feature = "ext4")]
             if measure {

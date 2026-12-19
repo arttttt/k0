@@ -9,12 +9,19 @@ use crate::drivers::{
 use crate::linux::PartitionProbe;
 use crate::storage::{Block, ReadBlocks, gpt};
 
+#[cfg(feature = "ext4")]
+enum Report {
+    Bytes(usize),
+    #[cfg(feature = "android")]
+    Sections([u32; 3]),
+}
+
 #[cfg(all(feature = "ext4", feature = "android"))]
 fn sample_sections<R: crate::storage::ReadAt, E>(
     image: &mut R,
     out: &mut [u8],
     map: impl Fn(R::Error) -> crate::fs::Error<E>,
-) -> Result<usize, crate::fs::Error<E>> {
+) -> Result<Report, crate::fs::Error<E>> {
     use crate::{android, fs::Error, linux};
 
     let layout = android::Layout::read(image).map_err(|error| match error {
@@ -45,7 +52,11 @@ fn sample_sections<R: crate::storage::ReadAt, E>(
     {
         return Err(Error::Format);
     }
-    Ok(record.len())
+    Ok(Report::Sections([
+        layout.kernel.size,
+        layout.ramdisk.size,
+        layout.tree.size,
+    ]))
 }
 
 #[cfg(all(feature = "ext4", feature = "zip"))]
@@ -57,7 +68,7 @@ fn read_member<D: ReadBlocks>(
     sections: bool,
     stream: bool,
     out: &mut [u8],
-) -> Result<usize, crate::fs::Error<D::Error>> {
+) -> Result<Report, crate::fs::Error<D::Error>> {
     use crate::{fs, storage::ReadAt, zip};
 
     fn translate<E>(error: zip::Error<fs::Error<E>>) -> fs::Error<E> {
@@ -96,7 +107,7 @@ fn read_member<D: ReadBlocks>(
         out.fill(0);
         out[..4].copy_from_slice(&size.to_le_bytes());
         out[4..8].copy_from_slice(&(!crc).to_le_bytes());
-        return Ok(8);
+        return Ok(Report::Bytes(8));
     }
     let mut source = fs::open(part, path, &mut scratch)?;
     let mut member = zip::open(&mut source, name).map_err(translate)?;
@@ -111,18 +122,18 @@ fn read_member<D: ReadBlocks>(
         return Err(fs::Error::TooLarge);
     }
     member.read_at(0, &mut out[..size]).map_err(translate)?;
-    Ok(size)
+    Ok(Report::Bytes(size))
 }
 
 #[cfg(feature = "ext4")]
 fn read_file<D: ReadBlocks>(
     part: &mut gpt::Partition<'_, D>,
     file: crate::linux::FileProbe<'_>,
-) -> Result<(), D::Error> {
+) -> Result<Option<[u32; 3]>, D::Error> {
     use crate::fs::{self, Error as FileError};
     let (word, data) = file.result.split_at_mut(4);
     let result = match file.member {
-        None if !file.sections => fs::read_file(part, file.path, data),
+        None if !file.sections => fs::read_file(part, file.path, data).map(Report::Bytes),
         #[cfg(feature = "android")]
         None => {
             let mut scratch = [0; 512];
@@ -140,7 +151,12 @@ fn read_file<D: ReadBlocks>(
         data.fill(0);
     }
     let code = match result {
-        Ok(size) => size as u32,
+        Ok(Report::Bytes(size)) => size as u32,
+        #[cfg(feature = "android")]
+        Ok(Report::Sections(sizes)) => {
+            word.copy_from_slice(&216u32.to_le_bytes());
+            return Ok(Some(sizes));
+        }
         Err(FileError::Io(gpt::Error::Io(e))) => return Err(e),
         Err(FileError::Io(_)) => 0x10001,
         Err(FileError::Format) => 0x10002,
@@ -151,7 +167,7 @@ fn read_file<D: ReadBlocks>(
         Err(FileError::InvalidPath) => 0x10007,
     };
     word.copy_from_slice(&code.to_le_bytes());
-    Ok(())
+    Ok(None)
 }
 
 /// Partition diagnostics work on any read-only sector provider.
@@ -160,7 +176,7 @@ pub fn read<D: ReadBlocks>(
     sector: Option<&mut Block>,
     partition: Option<PartitionProbe<'_>>,
     t: &mut Trace<'_>,
-) -> Result<(), D::Error> {
+) -> Result<Option<[u32; 3]>, D::Error> {
     if let Some(header) = sector {
         disk.read(1, header)?;
     }
@@ -179,7 +195,7 @@ pub fn read<D: ReadBlocks>(
                         t.record(39, u16::from_le_bytes([block[56], block[57]]) as u32);
                         #[cfg(feature = "ext4")]
                         if let Some(file) = partition.file {
-                            read_file(&mut part, file)?;
+                            return read_file(&mut part, file);
                         }
                     }
                     Err(Io(e)) => return Err(e),
@@ -203,7 +219,7 @@ pub fn read<D: ReadBlocks>(
             ),
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn inspect<R: Port, T: Timer>(
@@ -212,18 +228,20 @@ pub fn inspect<R: Port, T: Timer>(
     sector: Option<&mut Block>,
     partition: Option<PartitionProbe<'_>>,
     trace: &mut Trace<'_>,
-) {
+) -> Option<[u32; 3]> {
     trace.record_many(7, controller.snapshot());
     if !clock_ready || (sector.is_none() && partition.is_none()) {
-        return;
+        return None;
     }
     trace.record(29, controller.timing());
     let mut status = Status::default();
     let mut sectors = 0;
+    let mut sizes = None;
     let result = controller.with_host(&mut status, |host| {
         let mut disk = UserArea::identify(host)?;
         sectors = disk.sectors();
-        read(&mut disk, sector, partition, trace)
+        sizes = read(&mut disk, sector, partition, trace)?;
+        Ok(())
     });
     trace.record_many(
         21,
@@ -243,4 +261,5 @@ pub fn inspect<R: Port, T: Timer>(
             [status.csd_speed.into(), status.fast.into(), status.reads],
         );
     }
+    sizes
 }

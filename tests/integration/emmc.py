@@ -71,6 +71,28 @@ MIDDLE, LAST = b"k0-stream-middle", b"k0-stream-end"
 STREAM = DATA * 38 + MIDDLE + DATA * 38 + LAST
 
 
+def with_initrd(tree, start):
+    """Model the firmware's /chosen edits without changing the boot images."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dtb = Path(tmp) / "incoming.dtb"
+        dtb.write_bytes(tree)
+        for name, value in (("start", start), ("end", start + 0xbb424)):
+            subprocess.run(["fdtput", "-t", "x", dtb, "/chosen",
+                            "linux,initrd-" + name, f"{value:x}"], check=True)
+        return dtb.read_bytes()
+
+
+def expected_plan():
+    _, kernel, _, ramdisk, _, tree = struct.unpack_from("<6I", REPORT)
+    end = 0x84000000
+    ranges = []
+    for size in (kernel, ramdisk, tree + 16 * 1024):
+        start = (end + 4095) & ~4095
+        end = start + size
+        ranges.extend((start, end))
+    return struct.pack(">6I", *ranges)
+
+
 def volume(path, missing, archived, inspect, broken, stream):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "root"
@@ -109,13 +131,19 @@ def volume(path, missing, archived, inspect, broken, stream):
 
 
 def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=False,
-          broken=False, speed=0x32):
+          broken=False, speed=0x32, *, base=0x80a00000, initrd=0x82000000):
     directory = args.directory
     # Test fixtures use 0x32 (25 MHz), 0x69 (6 MHz) and reserved codes.
     switch = args.fast and speed == 0x32 and fault not in ("ext", "area")
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
-    base, dt = 0x80a00000, 0x82000000
+    plan = b"k0,plan\0" in tree
+    dt = 0x83400000 if plan else 0x82000000
+    if plan:
+        assert b"k0,sections\0" in tree and b"k0,file-data\0" in tree
+        assert b"linux,initrd-start\0" not in tree and b"linux,initrd-end\0" not in tree
+        if initrd is not None:
+            tree = with_initrd(tree, initrd)
     entry = base + len(payload) - len(kernel)
     mmc, timer = 0x700b0600, 0x60005010
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -183,7 +211,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
 
     def stack(cpu, access, addr, size, value, data):
         nonlocal depth
-        assert entry - 4096 <= addr and addr + size <= entry
+        assert entry - 8192 <= addr and addr + size <= entry
         depth = max(depth, entry - addr)
 
     def io(cpu, access, addr, size, value, data):
@@ -335,6 +363,16 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         start = tree.index(slot) + 12
         expected_file = struct.pack("<I", code) + data.ljust(4096, b"\0")
         assert result[start:start + 4100] == expected_file, (result[start:start+32].hex(), expected_file[:32].hex())
+    if plan:
+        strings = struct.unpack_from(">I", tree, 12)[0]
+        key = tree.index(b"k0,plan\0", strings) - strings
+        prop = struct.pack(">III", 3, 24, key) + bytes(24)
+        assert tree.count(prop) == 1
+        start = tree.index(prop) + 12
+        valid = check_file and not (missing or broken) and initrd == 0x82000000
+        expected = expected_plan() if valid else bytes(24)
+        actual = result[start:start + 24]
+        assert actual == expected, (hex(base), initrd, actual.hex(), expected.hex())
     return depth
 
 
@@ -362,6 +400,10 @@ if __name__ == "__main__":
     if b"k0,sections\0" in tree:
         depth = max(depth, check(args, broken=True))
         print("Section bounds, prefixes and failure cleanup verified")
+    if b"k0,plan\0" in tree:
+        depth = max(depth, check(args, base=0x81000000))
+        depth = max(depth, check(args, initrd=0x84000000), check(args, initrd=None))
+        print("Placement at two load addresses, overlapping and missing initrd verified")
     if b"k0,stream\0" in tree:
         depth = max(depth, check(args, broken=True))
         for fault in ("middle", "last", "timeout"):
