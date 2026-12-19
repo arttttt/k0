@@ -5,11 +5,15 @@ pub use fdt::FileProbe;
 pub use fdt::{PartitionProbe, Probe, mark_handoff, tree_size};
 
 pub fn valid_zimage(image: &[u8]) -> bool {
+    zimage_header(image, image.len() as u32)
+}
+
+pub(crate) fn zimage_header(image: &[u8], size: u32) -> bool {
     let Some(header) = image.get(36..48) else {
         return false;
     };
     let word = |offset| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
-    word(0) == 0x016f_2818 && word(8).checked_sub(word(4)) == Some(image.len() as u32)
+    word(0) == 0x016f_2818 && word(8).checked_sub(word(4)) == Some(size)
 }
 
 #[cfg(test)]

@@ -88,8 +88,10 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                                 size=$("$bb" stat -c %s "$file")
                                 reply "data linux.file.size=$size"
                                 limit=4096
-                                if [ -r "$chosen/k0,member" ]; then
+                                if [ -r "$chosen/k0,member" ] || [ -r "$chosen/k0,sections" ]; then
                                     limit=33554432
+                                fi
+                                if [ -r "$chosen/k0,member" ]; then
                                     member=$("$bb" cat "$chosen/k0,member")
                                     reply "data k0.member=$member"
                                 fi
@@ -120,6 +122,11 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         digest=$("$bb" dd if="$buf" bs=4 skip=1 2>/dev/null |
                             "$bb" head -c "$size" | "$bb" sha256sum)
                         reply "data k0.file.sha256=${digest%% *}"
+                        if [ -r "$chosen/k0,sections" ] && [ "$size" = 216 ]; then
+                            ranges=$("$bb" dd if="$buf" bs=4 skip=1 count=6 2>/dev/null |
+                                "$bb" hexdump -v -e '1/1 "%02x"')
+                            reply "data k0.sections=$ranges"
+                        fi
                     fi
                 fi
                 """)
@@ -154,6 +161,7 @@ def main():
     target.add_argument("--partition", metavar="NAME", help="compare GPT sector +2 with Linux")
     parser.add_argument("--file", help="compare a small file on the selected partition")
     parser.add_argument("--member", help="read the first 4096 bytes of a stored ZIP member")
+    parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
     if args.partition is not None and not re.fullmatch(r"[a-zA-Z0-9._-]{1,36}", args.partition):
@@ -164,6 +172,8 @@ def main():
                 or any(c in (".", "..") or not re.fullmatch(r"[a-zA-Z0-9._-]+", c)
                        for c in parts[1:])):
             parser.error("--file needs a partition and a simple absolute path")
+    if args.sections and not args.file:
+        parser.error("--sections requires --file")
     if args.member is not None and (not args.file or args.member in (".", "..")
                                     or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", args.member)):
         parser.error("--member requires --file and a flat archive name")
@@ -213,6 +223,8 @@ def main():
         if args.file:
             extra += b'k0,file = "' + args.file.encode("ascii") + b'";'
             extra += b'k0,file-data = [' + b'00 ' * 4100 + b'];'
+        if args.sections:
+            extra += b'k0,sections = <1>;'
         if args.member:
             extra += b'k0,member = "' + args.member.encode("ascii") + b'";'
         overlay = b'''/dts-v1/; /plugin/;

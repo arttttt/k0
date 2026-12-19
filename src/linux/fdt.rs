@@ -5,6 +5,7 @@ use core::ops::Range;
 #[cfg(feature = "ext4")]
 pub struct FileProbe<'a> {
     pub path: &'a str,
+    pub sections: bool,
     pub member: Option<&'a str>,
     pub result: &'a mut [u8; 4100],
 }
@@ -54,6 +55,7 @@ struct Fields {
     path: Option<Range<usize>>,
     member: Option<Range<usize>>,
     result: Option<Range<usize>>,
+    sections: bool,
     display: bool,
 }
 
@@ -123,6 +125,13 @@ impl Fields {
                     return None;
                 }
                 self.member = Some(offset..offset + name.len());
+            }
+            #[cfg(feature = "ext4")]
+            b"k0,sections" => {
+                if self.sections || data != [0, 0, 0, 1] {
+                    return None;
+                }
+                self.sections = true;
             }
             #[cfg(feature = "ext4")]
             b"k0,file-data" => {
@@ -196,7 +205,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     if fields.path.is_some() != fields.result.is_some()
-        || (fields.member.is_some() && fields.path.is_none())
+        || ((fields.member.is_some() || fields.sections) && fields.path.is_none())
         || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none()))
     {
         return Err(Error::Tree);
@@ -225,6 +234,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
                 None
             } else {
                 Some(FileProbe {
+                    sections: fields.sections,
                     path: core::str::from_utf8(_path).map_err(|_| Error::Tree)?,
                     member: if _member.is_empty() {
                         None

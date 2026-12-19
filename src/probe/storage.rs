@@ -9,12 +9,47 @@ use crate::drivers::{
 use crate::linux::PartitionProbe;
 use crate::storage::{Block, ReadBlocks, gpt};
 
+#[cfg(all(feature = "ext4", feature = "android"))]
+fn sample_sections<R: crate::storage::ReadAt, E>(
+    image: &mut R,
+    out: &mut [u8],
+    map: impl Fn(R::Error) -> crate::fs::Error<E>,
+) -> Result<usize, crate::fs::Error<E>> {
+    use crate::{android, fs::Error, linux};
+
+    let layout = android::Layout::read(image).map_err(|error| match error {
+        android::Error::Io(e) => map(e),
+        android::Error::Format => Error::Format,
+        android::Error::Unsupported => Error::Unsupported,
+        android::Error::Layout => Error::Corrupt,
+    })?;
+    // Three (offset, size) pairs followed by three 64-byte prefixes.
+    let record = out.get_mut(..216).ok_or(Error::TooLarge)?;
+    let (ranges, samples) = record.split_at_mut(24);
+    for (i, section) in [layout.kernel, layout.ramdisk, layout.tree].into_iter().enumerate() {
+        if section.size < 64 {
+            return Err(Error::Unsupported);
+        }
+        ranges[i*8..i*8+4].copy_from_slice(&section.offset.to_le_bytes());
+        ranges[i*8+4..i*8+8].copy_from_slice(&section.size.to_le_bytes());
+        image.read_at(section.offset, &mut samples[i*64..i*64+64]).map_err(&map)?;
+    }
+    if !linux::zimage_header(&samples[..64], layout.kernel.size)
+        || !samples[64..].starts_with(&[0x1f, 0x8b, 8])
+        || linux::tree_size(&samples[128..], layout.tree.size) != Ok(layout.tree.size as usize)
+    {
+        return Err(Error::Format);
+    }
+    Ok(record.len())
+}
+
 #[cfg(all(feature = "ext4", feature = "zip"))]
 #[inline(never)]
 fn read_member<D: ReadBlocks>(
     part: &mut D,
     path: &str,
     name: &str,
+    sections: bool,
     out: &mut [u8],
 ) -> Result<usize, crate::fs::Error<D::Error>> {
     use crate::{fs, storage::ReadAt, zip};
@@ -32,6 +67,12 @@ fn read_member<D: ReadBlocks>(
     let mut scratch = [0; 512];
     let mut source = fs::open(part, path, &mut scratch)?;
     let mut member = zip::open(&mut source, name).map_err(translate)?;
+    if sections {
+        #[cfg(feature = "android")]
+        return sample_sections(&mut member, out, translate);
+        #[cfg(not(feature = "android"))]
+        return Err(fs::Error::Unsupported);
+    }
     let size = out.len().min(member.size() as usize);
     if size == 0 {
         return Err(fs::Error::TooLarge);
@@ -48,9 +89,17 @@ fn read_file<D: ReadBlocks>(
     use crate::fs::{self, Error as FileError};
     let (word, data) = file.result.split_at_mut(4);
     let result = match file.member {
-        None => fs::read_file(part, file.path, data),
+        None if !file.sections => fs::read_file(part, file.path, data),
+        #[cfg(feature = "android")]
+        None => {
+            let mut scratch = [0; 512];
+            fs::open(part, file.path, &mut scratch)
+                .and_then(|mut source| sample_sections(&mut source, data, core::convert::identity))
+        }
+        #[cfg(not(feature = "android"))]
+        None => Err(FileError::Unsupported),
         #[cfg(feature = "zip")]
-        Some(name) => read_member(part, file.path, name, data),
+        Some(name) => read_member(part, file.path, name, file.sections, data),
         #[cfg(not(feature = "zip"))]
         Some(_) => Err(FileError::Unsupported),
     };
