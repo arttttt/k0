@@ -1,5 +1,5 @@
 //! SDMMC4 PIO transport for the firmware's powered, idle controller.
-use crate::soc::{Sdmmc4, Timer};
+use crate::soc::tegra124::{Sdmmc4, Timer};
 use k0::mmc::{Command, Error, Host, UserArea};
 use k0::storage::{Block, ReadBlocks};
 

@@ -1,5 +1,5 @@
-use crate::soc::{Car, DisplayA, Pmc, Sdmmc4, Timer};
-use crate::{display, sdmmc};
+use crate::soc::tegra124::{Car, DisplayA, Pmc, Sdmmc4, Timer};
+use super::{display, sdmmc};
 use k0::linux::Probe;
 use k0::storage::{ReadBlocks, gpt};
 

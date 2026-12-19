@@ -1,5 +1,5 @@
 //! Exercise the active DSI head without using the firmware framebuffer address.
-use crate::soc::{DisplayA, Timer};
+use crate::soc::tegra124::{DisplayA, Timer};
 
 // Display register indices are in words.
 const ACCESS: usize = 4 * 0x040;

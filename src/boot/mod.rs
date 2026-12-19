@@ -17,9 +17,31 @@ pub struct Image {
     pub end: u32,
 }
 
+/// Physical bounds supplied by the port after DRAM is usable.
+pub struct MemoryMap {
+    pub ram_start: u32,
+    pub image_limit: u32,
+    pub firmware_start: u32,
+}
+
+impl MemoryMap {
+    /// Returns the kernel length and the maximum non-overlapping DTB length.
+    pub fn check(&self, image: &Image, kernel: u32, dtb: u32) -> Result<(usize, u32), Error> {
+        if image.start < self.ram_start || image.end > self.image_limit
+            || self.image_limit > self.firmware_start {
+            return Err(Error::Image);
+        }
+        if dtb < self.ram_start {
+            return Err(Error::Address);
+        }
+        let room = image.tree_room(dtb, self.firmware_start)?;
+        Ok((image.kernel_size(kernel)?, room))
+    }
+}
+
 impl Image {
     /// Maximum contiguous space for the incoming tree up to a reserved area.
-    pub fn tree_room(&self, addr: u32, limit: u32) -> Result<u32, Error> {
+    fn tree_room(&self, addr: u32, limit: u32) -> Result<u32, Error> {
         if self.start >= self.end {
             return Err(Error::Image);
         }
@@ -37,7 +59,7 @@ impl Image {
         })
     }
 
-    pub fn kernel_size(&self, entry: u32) -> Result<usize, Error> {
+    fn kernel_size(&self, entry: u32) -> Result<usize, Error> {
         if entry <= self.start || entry >= self.end || entry & 3 != 0 {
             return Err(Error::Kernel);
         }
@@ -48,6 +70,20 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firmware_reservations_bound_both_inputs() {
+        let map = MemoryMap { ram_start: 0x1000, image_limit: 0x4000, firmware_start: 0x8000 };
+        let image = Image { start: 0x2000, end: 0x4000 };
+        let check = |dt| map.check(&image, 0x3000, dt);
+        assert_eq!(check(0x1000), Ok((4096, 4096)));
+        assert_eq!(check(0x4000), Ok((4096, 16384)));
+        assert_eq!(check(0xff8), Err(Error::Address));
+        assert_eq!(check(0x8000), Err(Error::Address));
+        assert_eq!(check(0x3000), Err(Error::Overlap));
+        let outside = Image { start: 0x2000, end: 0x4001 };
+        assert_eq!(map.check(&outside, 0x3000, 0x1000), Err(Error::Image));
+    }
 
     #[test]
     fn exclusive_boundaries_and_wraparound() {
