@@ -7,7 +7,7 @@ impl Clocks {
     pub fn panel_state(
         &mut self,
         timer: &impl Timer,
-        pins: [u8; 4],
+        pins: [(u8, u16); 4],
         mode: (u16, u16),
     ) -> (Inputs, Option<HeadState>) {
         let inputs = self.panel_inputs(pins);
@@ -24,24 +24,28 @@ impl Clocks {
         (inputs, head)
     }
 
-    fn panel_inputs(&self, pins: [u8; 4]) -> Inputs {
+    fn panel_inputs(&self, pins: [(u8, u16); 4]) -> Inputs {
         // SAFETY: the firmware entry keeps GPIO and APB_MISC accessible.
-        // Sample only the input/output latches and the MIPI pad selector.
-        let (gpio, misc) = unsafe {
+        // Sample only GPIO state, pinmux and the MIPI pad selector.
+        let (gpio, misc, mux) = unsafe {
             (
                 Mmio::<0x6000_d000, 0x1000>::take(),
                 Mmio::<0x7000_0000, 0x1000>::take(),
+                Mmio::<0x7000_3000, 0x1000>::take(),
             )
         };
         Inputs {
             reset_h: self.car.read(0x08),
             reset_u: self.car.read(0x0c),
             gates_w: self.car.read(0x364),
-            reset_w: self.car.read(0x35c),
+            lp_sources: [self.car.read(0x620), self.car.read(0x624)],
             plld: self.car.read(0xd0),
             plld_misc: self.car.read(0xdc),
             pad: misc.read(0x820),
-            pins: pins.map(|pin| k0::drivers::gpio::tegra::Pin(pin).sample(&gpio)),
+            pins: pins.map(|(pin, offset)| {
+                let pad = mux.read(usize::from(offset));
+                (pad << 8) | k0::drivers::gpio::tegra::Pin(pin).sample(&gpio)
+            }),
         }
     }
 

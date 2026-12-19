@@ -52,7 +52,9 @@ pub enum Error {
 
 fn read(io: &impl Registers, reg: usize) -> Result<u32, Error> {
     let value = io.read(reg);
-    (value != u32::MAX).then_some(value).ok_or(Error::Unavailable)
+    (value != u32::MAX)
+        .then_some(value)
+        .ok_or(Error::Unavailable)
 }
 
 fn check_engine(io: &impl Registers) -> Result<(), Error> {

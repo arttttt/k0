@@ -267,7 +267,10 @@ mod tests {
 
         fn drive(&mut self, line: Line, high: bool) -> bool {
             // Catch any write to a borrowed rail or an untouched step.
-            assert_eq!(self.state(line), if high { State::Low } else { State::High });
+            assert_eq!(
+                self.state(line),
+                if high { State::Low } else { State::High }
+            );
             let ok = self.model.step(Set(line, high));
             if ok || self.model.applied_on_error {
                 self.levels[line as usize] = if high { State::High } else { State::Low };
@@ -400,10 +403,7 @@ mod tests {
 
     #[test]
     fn report_failed_rollback_without_dropping_positive_bias() {
-        for (second, rollback) in [
-            (7, Fault::Delay(10_000)),
-            (8, Fault::Drive(Vsn, false)),
-        ] {
+        for (second, rollback) in [(7, Fault::Delay(10_000)), (8, Fault::Drive(Vsn, false))] {
             let model = Model {
                 once: Some(6),
                 second: Some(second),

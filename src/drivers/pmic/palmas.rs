@@ -172,7 +172,9 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
         // A lost ACK can still leave the output high. Retain ownership
         // until a fresh sample confirms it is low.
         self.raised[rail as usize] = true;
-        self.bus.write(device, register, value).map_err(Error::Bus)?;
+        self.bus
+            .write(device, register, value)
+            .map_err(Error::Bus)?;
         let expected = if high { Level::High } else { Level::Low };
         if self.state(rail)? != expected {
             return Err(Error::Readback);

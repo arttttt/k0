@@ -16,7 +16,7 @@ from probe_image import sections
 from release import BASE, BOOTARGS, IN_TREE, USB_INITRD, chosen_overlay
 
 
-GPIO, APB = 0x6000d000, 0x70000000
+GPIO, APB, MUX = 0x6000d000, 0x70000000, 0x70003000
 DSI = (0x54300000, 0x54400000)
 WORDS = (0x0b, 0x10, 0x15, 0x53, 0x54, 0x55)
 PINS = ((0x10c, 3), (0x200, 4), (0x408, 2), (0x60c, 4))
@@ -24,11 +24,11 @@ LP_A, LP_B = 1 << 19, 1 << 20
 DIS, SOR = 1 << 18, 1 << 17
 NO_DC = ("dc-off", "dc-reset", "dis-off", "host-reset", "host-stuck")
 NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off",
-          "lp-a-off", "lp-b-off", "lp-a-reset", "lp-b-reset", "plld-off",
+          "lp-a-off", "lp-b-off", "lp-unknown", "plld-unlocked", "plld-bypass", "plld-off",
           "plld-output-off", "mux-off")
 RUNNING = ("live", "host-on", "backlight-low", "inputs-disabled")
 CASES = (*RUNNING, "busy", "inactive", "active-stopped", "mode", "reset-low",
-         "vsp-floating", "vsn-muxed", "stream-off", "same-half", "link-error", *NO_DC, *NO_DSI)
+         "tristate", "vsp-floating", "vsn-muxed", "stream-off", "same-half", "link-error", *NO_DC, *NO_DSI)
 
 
 class Panel(Head):
@@ -41,11 +41,16 @@ class Panel(Head):
             PMC + 0x438: (DIS | SOR) & ~{"dis-off": DIS, "sor-off": SOR}.get(case, 0),
             CAR + 0x04: {"dc-reset": DISP1, "host-reset": HOST1X}.get(case, 0),
             CAR + 0x364: (LP_A | LP_B) & ~{"lp-a-off": LP_A, "lp-b-off": LP_B}.get(case, 0),
-            CAR + 0x35c: {"lp-a-reset": LP_A, "lp-b-reset": LP_B}.get(case, 0),
+            CAR + 0x620: 10,
+            CAR + 0x624: (7 if case == "lp-unknown" else 6) << 29,
             CAR + 0xd0: 0 if case == "plld-off" else 1 << 30,
             CAR + 0xdc: 0 if case == "plld-output-off" else 1 << 30,
             APB + 0x820: 0 if case == "mux-off" else 2,
         })
+        if case == "plld-bypass":
+            self.reg[CAR + 0xd0] |= 1 << 31
+        if case == "plld-unlocked":
+            self.reg[CAR + 0xdc] |= 1 << 22
         if case == "dc-off":
             self.reg[CAR + 0x10] &= ~DISP1
         if case == "active-stopped":
@@ -67,6 +72,10 @@ class Panel(Head):
                 # Set unrelated pins high whenever the selected bit is clear.
                 value = (1 << bit) if state & (1 << i) else 0xff ^ (1 << bit)
                 self.reg[GPIO + port + i * 0x10] = value
+        for i, offset in enumerate((0x21c, 0x24c, 0x2e4, 0x29c)):
+            mux = 0x10 if case == "tristate" and i == 1 else 0x0a
+            self.reg[MUX + offset] = mux
+            self.pins[i] |= mux << 8
         self.links = [[1, 0x3032, 0, 1, start, 0x03000300] for start in (0, 768)]
         if case == "same-half":
             self.links[1][4] = 0
@@ -81,7 +90,7 @@ class Panel(Head):
 
     def attach(self, cpu):
         # Leave storage, framebuffer, memory controller and all other devices unmapped.
-        for base in (DC, CAR, TIMER, PMC, GPIO, APB, *DSI):
+        for base in (DC, CAR, TIMER, PMC, GPIO, APB, MUX, *DSI):
             cpu.mmio_map(base, 0x4000 if base == DC else 4096,
                          self.read, base, self.write, base)
 
@@ -136,7 +145,8 @@ class Panel(Head):
         if self.dsi:
             words(25, self.links[0] + self.links[1])
         words(37, [int(self.case in RUNNING)])
-        registers(38, [CAR + 0xdc, CAR + 0x35c])
+        registers(38, [CAR + 0xdc])
+        words(39, [0x0700000a if self.case == "lp-unknown" else 0x0600000a])
         assert int(trace[6], 16) != int(trace[20], 16)
         expected[6], expected[20] = trace[6], trace[20]
         for i, (actual, wanted) in enumerate(zip(trace, expected)):

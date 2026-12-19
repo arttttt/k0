@@ -43,7 +43,8 @@ impl Trace<'_> {
         self.record_many(21, inputs.pins);
         let running = head.as_ref().is_some_and(|h| h.streaming(&inputs));
         self.record(37, u32::from(running));
-        self.record_many(38, [inputs.plld_misc, inputs.reset_w]);
+        let [a, b] = inputs.lp_sources.map(|v| ((v >> 29) << 8) | (v & 255));
+        self.record_many(38, [inputs.plld_misc, a | b << 16]);
         if let Some(head) = head {
             self.record_many(12, head.registers);
             if let Some([a, b]) = head.links {

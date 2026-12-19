@@ -52,7 +52,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             #[cfg(feature = "display")]
             if _fields.display == DisplayRequest::PanelState {
                 // PH3 reset, PI4 VSP, PS2 VSN, PBB4 backlight supply.
-                let pins = [7 * 8 + 3, 8 * 8 + 4, 18 * 8 + 2, 27 * 8 + 4];
+                let pins = [(59, 0x21c), (68, 0x24c), (146, 0x2e4), (220, 0x29c)];
                 let (power, head) = clocks.panel_state(&timer, pins, (1536, 2048));
                 trace.panel_state(power, head);
                 trace.after_display(timer.now());

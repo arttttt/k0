@@ -27,7 +27,7 @@ def exercise(payload, prefix, tree, expected, base, dtb, *, peripherals=True):
     if peripherals:
         for addr in (0x60005000, 0x60006000, 0x7000e000):
             cpu.mem_map(addr, 4096)
-        for addr in (0x6000d000, 0x70000000):  # GPIO, APB_MISC
+        for addr in (0x6000d000, 0x70000000, 0x70003000):  # GPIO, APB_MISC
             cpu.mem_map(addr, 4096, UC_PROT_READ)
     for addr, data in ((base, payload), (dtb, tree)):
         cpu.mem_map(addr, (len(data) + 4095) & ~4095)

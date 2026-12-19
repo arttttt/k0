@@ -6,7 +6,7 @@ pub struct Inputs {
     pub reset_h: u32,
     pub reset_u: u32,
     pub gates_w: u32,
-    pub reset_w: u32,
+    pub lp_sources: [u32; 2],
     pub plld: u32,
     pub plld_misc: u32,
     pub pad: u32,
@@ -17,14 +17,18 @@ pub struct Inputs {
 impl Inputs {
     pub fn links_accessible(&self) -> bool {
         const LP: u32 = (1 << 19) | (1 << 20);
-        self.gates_w & !self.reset_w & LP == LP
-            && self.plld & self.plld_misc & (1 << 30) != 0
+        self.gates_w & LP == LP
+            && self.lp_sources.iter().all(|v| matches!(v >> 29, 0 | 2 | 6))
+            && self.plld & 0xe200_0000 == 1 << 30
+            && self.plld_misc & (1 << 30) != 0
+            && (self.plld_misc & (1 << 22) == 0 || self.plld & (1 << 27) != 0)
             && self.pad & 2 != 0
     }
 
-    pub fn panel_enabled(&self) -> bool {
-        // CNF + OE + OUT indicate a driven high pin. IN may be disabled.
-        self.pins[..3].iter().all(|pin| pin & 7 == 7)
+    pub fn panel_requested(&self) -> bool {
+        // Require GPIO mode, output enable, high latch and no pad tristate.
+        // The input receiver can be disabled. This is no voltage reading.
+        self.pins[..3].iter().all(|pin| pin & 0x1007 == 7)
     }
 }
 
@@ -39,7 +43,7 @@ impl Link {
         let [power, control, status, ganged, offset, size] = self.0;
         // RGB888, four lanes, DC A, video enabled, host mode disabled.
         power & 1 != 0
-            && control & 0x3037 == 0x3032
+            && control & 0x3_333f == 0x3032
             && status & 0x300 == 0
             && ganged & 1 != 0
             && offset == start
@@ -57,9 +61,11 @@ impl HeadState {
     pub fn streaming(&self, inputs: &Inputs) -> bool {
         let width = self.registers[6] & 0xffff;
         self.continuous
-            && inputs.panel_enabled()
+            && inputs.panel_requested()
             && width > 0
             && width.is_multiple_of(2)
+            && self.registers[0] & 0x60 == 0x20
+            && self.registers[5] & (1 << 29) != 0
             && self.links.as_ref().is_some_and(|[left, right]| {
                 left.video(0, width / 2) && right.video(width / 2, width / 2)
             })
