@@ -1,5 +1,5 @@
 //! Bounded file reads over an already selected partition.
-use crate::storage::{ReadAt, ReadBlocks};
+use crate::storage::{Block, ReadAt, ReadBlocks};
 
 mod ext4;
 
@@ -28,15 +28,17 @@ pub fn valid_path(path: &str) -> bool {
         })
 }
 
-/// The metadata walk and all subsequent reads share one sector budget.
+/// The metadata walk and all reads share the caller's single-sector cache
+/// and one I/O budget. Borrowing the cache avoids copying it on return.
 pub fn open<'a, D: ReadBlocks>(
     disk: &'a mut D,
     path: &str,
+    scratch: &'a mut Block,
 ) -> Result<impl ReadAt<Error = Error<D::Error>> + use<'a, D>, Error<D::Error>> {
     if !valid_path(path) {
         return Err(Error::InvalidPath);
     }
-    ext4::open(disk, &path[1..])
+    ext4::open(disk, &path[1..], scratch)
 }
 
 /// The output is valid only on success, up to the returned byte count.
@@ -46,7 +48,8 @@ pub fn read_file<D: ReadBlocks>(
     path: &str,
     output: &mut [u8],
 ) -> Result<usize, Error<D::Error>> {
-    let mut file = open(disk, path)?;
+    let mut scratch = [0; 512];
+    let mut file = open(disk, path, &mut scratch)?;
     let size = file.size() as usize;
     if size == 0 || size > output.len() {
         return Err(Error::TooLarge);

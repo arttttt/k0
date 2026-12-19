@@ -75,7 +75,8 @@ fn read_images_and_reject_bad_metadata() {
         disk.fail = None;
         disk.reads = 0;
         {
-            let mut file = k0::fs::open(&mut disk, path).unwrap();
+            let mut scratch = [0; 512];
+            let mut file = k0::fs::open(&mut disk, path, &mut scratch).unwrap();
             assert_eq!(file.size(), data.len() as u32);
             for (offset, len) in [(3069, 38), (511, 2001), (1023, 3), (3107, 0)] {
                 file.read_at(offset as u32, &mut out[..len]).unwrap();

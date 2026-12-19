@@ -29,7 +29,8 @@ fn read_member<D: ReadBlocks>(
         }
     }
 
-    let mut source = fs::open(part, path)?;
+    let mut scratch = [0; 512];
+    let mut source = fs::open(part, path, &mut scratch)?;
     let mut member = zip::open(&mut source, name).map_err(translate)?;
     let size = out.len().min(member.size() as usize);
     if size == 0 {

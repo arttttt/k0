@@ -13,7 +13,7 @@ fn le32(b: &[u8], i: usize) -> u32 {
 
 struct Reader<'a, D> {
     disk: &'a mut D,
-    buf: Block,
+    buf: &'a mut Block,
     current: Option<u32>,
     left: u16,
     limit: u32,
@@ -26,10 +26,10 @@ impl<D: ReadBlocks> Reader<'_, D> {
         }
         if self.current != Some(lba) {
             self.left = self.left.checked_sub(1).ok_or(Error::TooLarge)?;
-            self.disk.read(lba, &mut self.buf).map_err(Error::Io)?;
+            self.disk.read(lba, self.buf).map_err(Error::Io)?;
             self.current = Some(lba);
         }
-        Ok(&self.buf)
+        Ok(self.buf)
     }
 
     // Only read within one contiguous, previously checked filesystem block.
@@ -277,11 +277,12 @@ impl<D: ReadBlocks> ReadAt for File<'_, D> {
 pub(super) fn open<'a, D: ReadBlocks>(
     disk: &'a mut D,
     relative: &str,
+    scratch: &'a mut Block,
 ) -> Result<impl ReadAt<Error = Error<D::Error>> + use<'a, D>, Error<D::Error>> {
     let capacity = disk.sectors();
     let mut io = Reader {
         disk,
-        buf: [0; 512],
+        buf: scratch,
         current: None,
         left: 256,
         limit: capacity,
