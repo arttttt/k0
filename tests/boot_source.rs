@@ -48,6 +48,30 @@ const MARKER: (&str, &[u8]) = ("k0,probe", b"0-0123abcd\0");
 const SOURCE: &str = "k0,boot-source";
 
 #[test]
+fn node_properties_distinguish_missing_empty_and_duplicate_values() {
+    use k0::linux::visit_nodes;
+    let blob = tree(&[MARKER, ("flag", b""), ("repeat", b"a"), ("repeat", b"b")]);
+    let mut count = 0;
+    visit_nodes(&blob, |node| {
+        let [flag, missing] = node.properties([b"flag", b"missing"])?;
+        assert_eq!(missing, None);
+        match node.depth {
+            0 => assert_eq!(flag, None),
+            1 => {
+                assert_eq!(node.name, b"chosen");
+                assert_eq!(flag, Some(b"".as_slice()));
+                assert!(node.properties([b"repeat"]).is_none());
+            }
+            _ => panic!("unexpected descendant"),
+        }
+        count += 1;
+        Some(())
+    })
+    .unwrap();
+    assert_eq!(count, 2);
+}
+
+#[test]
 fn separate_location_from_probe_buffers() {
     for (value, member) in [
         (b"OS\0/one.img\0".as_slice(), None),

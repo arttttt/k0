@@ -2,6 +2,7 @@
 
 import argparse
 import struct
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -87,6 +88,8 @@ def variants(tree):
     yield "duplicate-width", splice(tree, prop, prop, tree[prop:prop + 16])
     prop = car[b"phandle"] - 4
     yield "duplicate-handle", splice(tree, end - 4, end - 4, tree[prop:prop + 16])
+    yield "wrong-clock-name", replace(mmc[b"clock-names"], b"invalid\0")
+    yield "wrong-reset-name", replace(mmc[b"reset-names"], b"invalid\0")
     yield "disabled", replace(mmc[b"status"], b"disabled\0")
     yield "compatible", replace(mmc[b"compatible"], b"test,unsupported\0")
     yield "reg", replace(mmc[b"reg"], cells(0, 0x700b0000, 0, 0x200))
@@ -136,14 +139,38 @@ def exercise(case, tree, kernel, payload, nonce):
     print(f"{case}: {len(reads)} SDMMC4 reads, embedded fallback")
 
 
+def release_tree(tmp, directory):
+    # Reuse the standalone control DTB as a second firmware fixture. Add
+    # only the diagnostic request. Leave the bus and provider nodes intact.
+    _, _, dtb = sections(directory / "release-control.img")
+    source = b"""/dts-v1/; /plugin/;
+    &{/chosen} {
+        k0,trace = "%s";
+        k0,verify = [%s];
+        k0,manifest = "/kernels/kernel-1/latest.json";
+        k0,boot-source = "APP", "/kernels/kernel-1/kernel.zip", "boot.img";
+    };
+    """ % (b"-------- " * 40, b"00 " * 40)
+    base, overlay = tmp / "release.dtb", tmp / "request.dtbo"
+    base.write_bytes(dtb)
+    subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-o", overlay, "-"],
+                   input=source, check=True)
+    return subprocess.check_output(["fdtoverlay", "-i", base, "-o", "-", overlay])
+
+
 def main(directory):
     kernel, initrd, tree = sections(directory / "control.img")
     payload, other_initrd, other_tree = sections(directory / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
     with tempfile.TemporaryDirectory() as work:
-        tree = firmware(Path(work), tree, initrd, BOOTARGS, False)
-    for case, blob in variants(tree):
-        exercise(case, blob, kernel, payload, directory.name)
+        fixtures = [tree]
+        if (directory / "release-control.img").is_file():
+            fixtures.append(release_tree(Path(work), directory))
+        for fixture in fixtures:
+            print(f"Firmware DTB, {len(fixture)} bytes")
+            incoming = firmware(Path(work), fixture, initrd, BOOTARGS, False)
+            for case, blob in variants(incoming):
+                exercise(case, blob, kernel, payload, directory.name)
 
 
 if __name__ == "__main__":
