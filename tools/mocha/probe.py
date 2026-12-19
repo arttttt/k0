@@ -54,11 +54,39 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         disk=/dev/${dev##*/}
                         ref=$("$bb" dd if="$disk" bs=512 skip=1 count=1 2>/dev/null | "$bb" sha256sum)
                         reply "data linux.lba1=${ref%% *}"
+                        [ -r "$chosen/k0,app" ] || continue
+                        read -r sectors < "$dev/size" || continue
+                        field mmc.block_size "$dev/queue/logical_block_size"
+                        for lba in 1 $((sectors - 1)); do
+                            header=$("$bb" dd if="$disk" bs=512 skip="$lba" count=1 2>/dev/null |
+                                "$bb" hexdump -v -n 92 -e '1/1 "%02x"')
+                            case "$header" in
+                                4546492050415254*) reply "data linux.gpt.$lba=$header" ;;
+                                *) reply "data linux.gpt.$lba=absent" ;;
+                            esac
+                        done
+                        matches=0
+                        for part in "$dev"/mmcblk*p*; do
+                            "$bb" grep -qx 'PARTNAME=APP' "$part/uevent" || continue
+                            matches=$((matches + 1))
+                            app=$part
+                        done
+                        reply "data linux.app.count=$matches"
+                        [ "$matches" = 1 ] || continue
+                        field linux.app.start "$app/start"
+                        field linux.app.sectors "$app/size"
+                        ref=$("$bb" dd if="/dev/${app##*/}" bs=512 skip=2 count=1 2>/dev/null |
+                            "$bb" sha256sum)
+                        reply "data linux.app.block2=${ref%% *}"
                     done
                 fi
                 if [ -r "$chosen/k0,sector" ]; then
                     result=$("$bb" sha256sum "$chosen/k0,sector")
                     reply "data k0.lba1=${result%% *}"
+                fi
+                if [ -r "$chosen/k0,app" ]; then
+                    result=$("$bb" sha256sum "$chosen/k0,app")
+                    reply "data k0.app.block2=${result%% *}"
                 fi
                 """)
         (work / short).write_bytes(data)
@@ -85,6 +113,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("out/probe"))
     parser.add_argument("--trace", action="store_true", help="capture firmware hardware state")
     parser.add_argument("--read-emmc", action="store_true", help="PIO read user LBA 1")
+    parser.add_argument("--read-app", action="store_true", help="compare APP sector 2 with Linux")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
     build = args.build.resolve()
@@ -121,12 +150,14 @@ def main():
         initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
         (work / "init.gz").write_bytes(initrd)
         extra = b''
-        if args.trace or args.read_emmc or args.display:
+        if args.trace or args.read_emmc or args.display or args.read_app:
             extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
         if args.display:
             extra += b'k0,display = <1>;'
         if args.read_emmc:
             extra += b'k0,sector = [' + b'00 ' * 512 + b'];'
+        if args.read_app:
+            extra += b'k0,app = [' + b'00 ' * 512 + b'];'
         overlay = b'''/dts-v1/; /plugin/;
         / { fragment@0 { target-path = "/chosen";
             __overlay__ { k0,probe = "0-%s"; %s }; }; };
