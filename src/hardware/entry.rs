@@ -44,7 +44,9 @@ impl<'a> EntryMemory<'a> {
         let ranges = [plan.kernel, plan.ramdisk, plan.tree];
         let mut next = window.start;
         for (range, size) in ranges.iter().zip(sizes) {
-            if size == 0 || range.start < next || range.end > window.end
+            if size == 0
+                || range.start < next
+                || range.end > window.end
                 || range.start.checked_add(size)? > range.end
             {
                 return None;
@@ -82,11 +84,15 @@ impl<'a> Firmware<'a> {
     /// Outside the live inputs the supplied staging window must be
     /// exclusively owned, writable RAM, smaller than isize::MAX.
     pub(super) unsafe fn new(
-        image: &'a Image, kernel: u32, dtb: u32,
+        image: &'a Image,
+        kernel: u32,
+        dtb: u32,
         #[cfg(feature = "stage")] window: Range<u32>,
     ) -> Self {
         Self {
-            image, kernel, dtb,
+            image,
+            kernel,
+            dtb,
             #[cfg(feature = "stage")]
             window,
         }
@@ -111,8 +117,8 @@ impl<'a> Firmware<'a> {
         // This entry contract currently supports an empty FDT reservation
         // map only. A new firmware reservation must be reviewed by the port.
         #[cfg(feature = "stage")]
-        let no_reservations = tree[16..20] == 40u32.to_be_bytes()
-            && tree.get(40..56) == Some(&[0; 16]);
+        let no_reservations =
+            tree[16..20] == 40u32.to_be_bytes() && tree.get(40..56) == Some(&[0; 16]);
         let mut inputs = mark_handoff(tree)?;
         if let Some(record) = inputs.probe.entry_map.take() {
             let words = [
@@ -130,9 +136,11 @@ impl<'a> Firmware<'a> {
         #[cfg(feature = "stage")]
         let free = inputs.initrd.clone().and_then(|rd| {
             let live = [self.image.start..self.image.end, tree.clone(), rd];
-            (no_reservations && live.iter().all(|r| {
-                r.end <= self.window.start || r.start >= self.window.end
-            })).then_some(self.window)
+            (no_reservations
+                && live
+                    .iter()
+                    .all(|r| r.end <= self.window.start || r.start >= self.window.end))
+            .then_some(self.window)
         });
         let ram = EntryMemory {
             image: self.image,

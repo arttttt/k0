@@ -294,7 +294,8 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     if (fields.source.is_some() && fields.storage_probe)
-        || (fields.stage.is_some() && (fields.source.is_none() || fields.trace.is_none() || fields.display))
+        || (fields.stage.is_some()
+            && (fields.source.is_none() || fields.trace.is_none() || fields.display))
         || (fields.plan.is_some() && !fields.sections)
         || (fields.stream && (fields.member.is_none() || fields.sections))
         || fields.path.is_some() != fields.result.is_some()

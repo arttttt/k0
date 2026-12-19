@@ -10,7 +10,9 @@ unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) ->
     // Mocha provides exclusive staging RAM outside those firmware inputs.
     let entry = unsafe {
         Firmware::new(
-            image, kernel, dtb,
+            image,
+            kernel,
+            dtb,
             #[cfg(feature = "stage")]
             board::STAGING,
         )

@@ -41,16 +41,15 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
                 let controller = k0::drivers::mmc::tegra::Controller::new(io, &timer);
                 #[cfg(feature = "stage")]
                 if let (Some(out), Some(source)) = (_fields.stage, inputs.source.as_ref()) {
-                    let staged = k0::probe::storage::with_disk(
-                        controller, ready, &mut trace, |disk, _| {
+                    let staged =
+                        k0::probe::storage::with_disk(controller, ready, &mut trace, |disk, _| {
                             k0::stage::read(disk, source, |sizes| {
-                                let plan = memory::plan(
-                                    _ram.image(), _ram.tree(), inputs.initrd?, sizes,
-                                ).ok()?;
+                                let plan =
+                                    memory::plan(_ram.image(), _ram.tree(), inputs.initrd?, sizes)
+                                        .ok()?;
                                 _ram.reserve(plan, sizes)
                             })
-                        },
-                    );
+                        });
                     if let Some(Some(parts)) = staged {
                         let start = timer.now();
                         parts.report(out, || timer.now().wrapping_sub(start) >= 120_000_000);
