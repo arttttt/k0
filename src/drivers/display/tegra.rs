@@ -34,7 +34,8 @@ fn commit(dc: &DisplayA, timer: &Timer, mask: u32) -> bool {
 
 pub fn show_colors(dc: &DisplayA, timer: &Timer) -> Report {
     let mut report = Report::default();
-    if dc.read(ACCESS) != 0 || dc.read(ACTIVATE) != 0
+    if dc.read(ACCESS) != 0
+        || dc.read(ACTIVATE) != 0
         || active(dc, 4 * 0x032) & 0x60 != 0x20
         || active(dc, 4 * 0x402) & (1 << 29) == 0
         || active(dc, 4 * 0x409) != 0x0800_0600

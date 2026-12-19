@@ -9,22 +9,20 @@ the embedded kernel in place. There is no intermediate Linux instance.
 
 ## Build
 
-Use GNU Make and LLVM (Clang, LLD and llvm-objcopy). Supply a standalone
-ARM zImage without an appended device tree.
+Use GNU Make, stable Rust with Cargo (tested with Rust 1.100.1) and
+`llvm-objcopy`. Rust provides the linker. Supply a standalone ARM zImage
+without an appended device tree.
 
 ```sh
+rustup target add armv7a-none-eabi
 make host-test
-make LLVM=1 ZIMAGE=/path/to/zImage
+make ZIMAGE=/path/to/zImage
 ```
 
 The only available board is selected automatically. Set `BOARD=<name>`
 to choose a port explicitly. The output under `out/<board>/` contains
 `k0.bin`, `k0.elf` and `k0.map`. The binary already includes the zImage.
 Without `ZIMAGE` the build produces a stub that stops before handoff.
-
-The Makefile also accepts a GNU bare-metal toolchain via `CROSS_COMPILE`
-without `LLVM=1`. The hardware test used LLVM 23. Host tests use a native
-C11 compiler selected with `HOSTCC`.
 
 ## Ports
 
@@ -34,13 +32,19 @@ C11 compiler selected with `HOSTCC`.
 
 ## Layout
 
+The loader uses `no_std` Rust with no allocator or external crates.
+`src/lib.rs` forbids unsafe code and runs on the host for tests. The
+freestanding binary in `src/main.rs` connects it to ARM assembly, firmware
+memory and volatile register access. `build.rs` selects the linker script
+and tracks the kernel file embedded by the binary.
+
 - `src/boot/` checks input addresses and memory ranges.
-- `src/linux/` embeds the kernel and handles the zImage and FDT formats.
+- `src/linux/` handles the zImage and FDT formats.
 - `src/arch/` supplies entry code and the calling convention for Linux.
 - `src/board/` describes each board's RAM limits, layout and firmware inputs.
 - `src/drivers/` contains the single-block MMC and display drivers.
 - `src/soc/` supplies clock, timer and register definitions.
-- `tests/` covers the common code and the assembled ARM handoff.
+- `tests/integration/` executes the assembled image in an ARM emulator.
 
 ## Limits
 

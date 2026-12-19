@@ -13,7 +13,11 @@ impl Trace<'_> {
         let p = &mut self.0[slot * 9..][..9];
         for byte in &mut p[..8] {
             let digit = (value >> 28) as u8;
-            *byte = if digit < 10 { b'0' + digit } else { b'a' + (digit - 10) };
+            *byte = if digit < 10 {
+                b'0' + digit
+            } else {
+                b'a' + (digit - 10)
+            };
             value <<= 4;
         }
         p[8] = b' ';
@@ -64,7 +68,8 @@ pub(super) unsafe fn run(fields: Probe<'_>) {
             t.record(17, dc.read(4 * 0x402));
             t.record(18, dc.read(4 * 0x409));
             t.record(19, dc.read(4 * 0x4e4));
-            if fields.display && car.read(0x14) & (1 << 16) != 0 && car.read(0x18) & (1 << 18) != 0 {
+            if fields.display && car.read(0x14) & (1 << 16) != 0 && car.read(0x18) & (1 << 18) != 0
+            {
                 let r = display::show_colors(&dc, &timer);
                 t.record(30, r.windows);
                 t.record(31, r.first);

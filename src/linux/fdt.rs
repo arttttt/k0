@@ -15,7 +15,8 @@ fn word(data: &[u8], offset: usize) -> Option<usize> {
 
 pub fn tree_size(prefix: &[u8], available: u32) -> Result<usize, Error> {
     let size = word(prefix, 4).ok_or(Error::Tree)?;
-    if word(prefix, 0) != Some(0xd00d_feed) || !(40..=2 * 1024 * 1024).contains(&size)
+    if word(prefix, 0) != Some(0xd00d_feed)
+        || !(40..=2 * 1024 * 1024).contains(&size)
         || size > available as usize
     {
         return Err(Error::Tree);
@@ -43,8 +44,11 @@ impl Fields {
                 let [b'0', b'-', nonce @ .., 0] = data else {
                     return None;
                 };
-                if self.marker.is_some() || nonce.len() != 8
-                    || !nonce.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                if self.marker.is_some()
+                    || nonce.len() != 8
+                    || !nonce
+                        .iter()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
                 {
                     return None;
                 }
@@ -147,9 +151,22 @@ mod tests {
     fn tree() -> [u8; 121] {
         let mut b = [0; 121];
         for (off, value) in [
-            (0, 0xd00d_feedu32), (4, 121), (8, 56), (12, 112), (16, 40),
-            (20, 17), (24, 16), (32, 9), (36, 56), (56, 1), (64, 1),
-            (76, 3), (80, 11), (100, 2), (104, 2), (108, 9),
+            (0, 0xd00d_feedu32),
+            (4, 121),
+            (8, 56),
+            (12, 112),
+            (16, 40),
+            (20, 17),
+            (24, 16),
+            (32, 9),
+            (36, 56),
+            (56, 1),
+            (64, 1),
+            (76, 3),
+            (80, 11),
+            (100, 2),
+            (104, 2),
+            (108, 9),
         ] {
             b[off..off + 4].copy_from_slice(&value.to_be_bytes());
         }

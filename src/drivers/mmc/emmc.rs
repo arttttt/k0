@@ -101,7 +101,12 @@ mod tests {
     }
 
     impl Host for Card {
-        fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error> {
+        fn command(
+            &mut self,
+            cmd: Command,
+            arg: u32,
+            data: Option<&mut Block>,
+        ) -> Result<u32, Error> {
             use Command::*;
             self.commands.push(cmd);
             assert_eq!(data.is_some(), matches!(cmd, ExtCsd | Read));
@@ -143,15 +148,24 @@ mod tests {
         assert_eq!(card.sectors(), 2);
         card.read(1, &mut block).unwrap();
         assert_eq!(block[0], 42);
-        assert_eq!(host.commands, [Idle, OpCond, OpCond, Cid, SetRca, Csd, Select, Status, ExtCsd, Read]);
+        assert_eq!(
+            host.commands,
+            [
+                Idle, OpCond, OpCond, Cid, SetRca, Csd, Select, Status, ExtCsd, Read
+            ]
+        );
     }
 
     #[test]
     fn reject_invalid_area_state_or_address_before_reading() {
         for fault in 1..=6 {
-            let mut host = Card { fault, ..Card::default() };
+            let mut host = Card {
+                fault,
+                ..Card::default()
+            };
             let mut block = [0; 512];
-            let result = UserArea::identify(&mut host).and_then(|mut card| card.read(1, &mut block));
+            let result =
+                UserArea::identify(&mut host).and_then(|mut card| card.read(1, &mut block));
             assert!(result.is_err());
             assert!(!host.commands.contains(&Command::Read));
             assert_eq!(block, [0; 512]);

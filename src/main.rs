@@ -21,8 +21,7 @@ global_asm!(include_str!("arch/arm32/entry.S"), options(raw));
 #[cfg(embedded_kernel)]
 #[used]
 #[unsafe(link_section = ".kernel")]
-static ZIMAGE: [u8; include_bytes!(env!("K0_ZIMAGE")).len()] =
-    *include_bytes!(env!("K0_ZIMAGE"));
+static ZIMAGE: [u8; include_bytes!(env!("K0_ZIMAGE")).len()] = *include_bytes!(env!("K0_ZIMAGE"));
 
 // Called once on the private stack, with the image bounds pushed by _start.
 #[unsafe(no_mangle)]

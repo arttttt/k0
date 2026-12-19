@@ -118,17 +118,32 @@ impl Drop for Session<'_> {
     }
 }
 
-pub fn read_header(io: &Sdmmc4, timer: &Timer, block: &mut Block, status: &mut Status) -> Result<(), Error> {
+pub fn read_header(
+    io: &Sdmmc4,
+    timer: &Timer,
+    block: &mut Block,
+    status: &mut Status,
+) -> Result<(), Error> {
     let control = io.read(CONTROL);
     let clock = io.read(CLOCK);
-    if io.read(PRESENT) & 3 != 0 || control & 0x100 == 0 || clock & 7 != 3 ||
-        clock >> 24 != 0 || io.read(IRQ) != 0 || !timer.delay(10)
+    if io.read(PRESENT) & 3 != 0
+        || control & 0x100 == 0
+        || clock & 7 != 3
+        || clock >> 24 != 0
+        || io.read(IRQ) != 0
+        || !timer.delay(10)
     {
         return Err(Error::NotReady);
     }
     let timing = (io.read(0x3c) >> 16) as u16;
     let mut session = Session {
-        io, timer, status, control, clock: clock as u16, timing, complete: false,
+        io,
+        timer,
+        status,
+        control,
+        clock: clock as u16,
+        timing,
+        complete: false,
     };
     io.write(SIGNAL, 0);
     io.write(ENABLE, 0x03ff_0023);
