@@ -52,16 +52,21 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn disk(manifest: &[u8], zip: &[u8]) -> Disk {
-    let dir = env::temp_dir().join(format!("k0-release-{}", process::id()));
+fn disk(manifest: &[u8], zip: &[u8], extra: Option<&std::path::Path>) -> Disk {
+    let dir = env::temp_dir().join(format!("k0-release-{}-{}", process::id(), extra.is_some()));
     fs::create_dir(&dir).unwrap();
     let files = dir.join("files/kernels/kernel-1");
     fs::create_dir_all(&files).unwrap();
     fs::write(files.join("latest.json"), manifest).unwrap();
     fs::write(files.join("kernel.zip"), zip).unwrap();
     fs::write(files.join("short.zip"), &zip[..512]).unwrap();
+    if let Some(extra) = extra {
+        for name in LAYOUTS.iter().flat_map(|(_, paths)| *paths) {
+            fs::copy(extra.join(name), files.join(name)).unwrap();
+        }
+    }
     let image = dir.join("image");
-    fs::File::create(&image).unwrap().set_len(16 << 20).unwrap();
+    fs::File::create(&image).unwrap().set_len(if extra.is_some() { 64 << 20 } else { 16 << 20 }).unwrap();
     assert!(
         process::Command::new("mkfs.ext4")
             .args(["-q", "-F", "-b", "4096", "-O", "^has_journal", "-d"])
@@ -150,7 +155,7 @@ fn authenticated_kernel_1_snapshot() {
     let manifest = fs::read(env::var_os("K0_TEST_MANIFEST").unwrap()).unwrap();
     let raw = fs::read(env::var_os("K0_TEST_KEY").unwrap()).unwrap();
     let key = raw.as_slice().try_into().unwrap();
-    let mut disk = disk(&manifest, &zip);
+    let mut disk = disk(&manifest, &zip, None);
     let mut work = vec![0xa5; zip.len()];
 
     // A size mismatch must fail before even reserving archive space.
@@ -219,5 +224,66 @@ fn authenticated_kernel_1_snapshot() {
         let expected: [u8; 32] =
             std::array::from_fn(|i| u8::from_str_radix(&hash[2 * i..2 * i + 2], 16).unwrap());
         assert_eq!(<[u8; 32]>::from(Sha256::digest(part)), expected);
+    }
+}
+
+const LAYOUTS: &[(&str, &[&str])] = &[
+    ("legacy", &["legacy.json", "boot.img"]),
+    ("fit", &["fit.json", "boot.itb"]),
+    ("split", &["split.json", "zImage", "initramfs.cpio.gz", "board.dtb"]),
+];
+
+#[test]
+#[ignore = "generate the kernel-1 layout fixtures with tests/integration/kit_layouts.py"]
+fn compare_layout_reads() {
+    use k0::storage::{ReadAt, gpt};
+    let root = std::path::PathBuf::from(env::var_os("K0_TEST_LAYOUT").unwrap());
+    let zip = fs::read(env::var_os("K0_TEST_ARCHIVE").unwrap()).unwrap();
+    let manifest = fs::read(env::var_os("K0_TEST_MANIFEST").unwrap()).unwrap();
+    let key = fs::read(env::var_os("K0_TEST_KEY").unwrap()).unwrap();
+    let mut disk = disk(&manifest, &zip, Some(&root));
+    let mut work = vec![0; zip.len()];
+    let download = fetch(&mut disk, key.as_slice().try_into().unwrap(), ARCHIVE, &mut work)
+        .unwrap()
+        .unwrap();
+    let names = ["zImage", "initramfs.cpio.gz", "board.dtb"];
+    let mut parts = names.map(|name| vec![0; fs::metadata(root.join(name)).unwrap().len() as usize]);
+    let buffers = Buffers {
+        starts: [0x84000000, 0x85000000, 0x86000000],
+        parts: parts.each_mut().map(Vec::as_mut_slice),
+    };
+    let checked = download.prepare(|_| Some(buffers), || false).unwrap();
+    for (bytes, name) in checked.buffers.parts.into_iter().zip(names) {
+        assert!(bytes == fs::read(root.join(name)).unwrap().as_slice());
+    }
+    let sectors = zip.len().div_ceil(512) + manifest.len().div_ceil(512);
+    let total = disk.reads.len();
+    println!("ZIP: {total} sector reads ({sectors} data, {} metadata)", total - sectors);
+
+    // Same GPT and ext4 image, cold lookup for each file. Include each
+    // layout's unsigned descriptor in the count. Measure I/O only.
+    for (layout, paths) in LAYOUTS {
+        disk.reads.clear();
+        let mut part = gpt::open(&mut disk, "APP").unwrap();
+        let mut sectors = 0;
+        for name in *paths {
+            let expected = fs::read(root.join(name)).unwrap();
+            let count = expected.len().div_ceil(512);
+            let mut scratch = [0; 512];
+            let mut file = k0::fs::open_with_budget(
+                &mut part,
+                &format!("/kernels/kernel-1/{name}"),
+                &mut scratch,
+                count as u32,
+            )
+            .unwrap();
+            assert_eq!(file.size() as usize, expected.len());
+            let mut bytes = vec![0; expected.len()];
+            file.read_at(0, &mut bytes).unwrap();
+            assert!(bytes == expected);
+            sectors += count;
+        }
+        let total = disk.reads.len();
+        println!("{layout}: {total} sector reads ({sectors} data, {} metadata)", total - sectors);
     }
 }
