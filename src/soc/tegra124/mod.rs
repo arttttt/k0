@@ -28,7 +28,7 @@ impl<const BASE: usize, const SIZE: usize> Registers<BASE, SIZE> {
         // SAFETY: only the integer-width methods below call this function.
         // Each peripheral write must complete before the next operation.
         unsafe {
-            self.address(offset).write_volatile(value);
+            self.address::<T>(offset).write_volatile(value);
             asm!("dsb sy", options(nostack, preserves_flags));
         }
     }
