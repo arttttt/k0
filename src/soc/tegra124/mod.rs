@@ -24,11 +24,11 @@ pub struct Clocks {
 
 /// The privileged caller has exclusive use of the chip for this boot.
 pub fn acquire(_access: crate::entry::PeripheralAccess) -> (Clocks, Counter) {
-    // SAFETY: CAR, PMC and TIMERUS are always accessible on this entry path.
     #[expect(
         unsafe_code,
         reason = "consume the entry proof for always-on registers"
     )]
+    // SAFETY: CAR, PMC and TIMERUS are always accessible on this entry path.
     unsafe {
         (
             Clocks {
