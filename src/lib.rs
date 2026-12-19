@@ -12,10 +12,10 @@ pub mod fs;
 pub mod linux;
 #[cfg(feature = "verify")]
 pub mod manifest;
-#[cfg(feature = "verify")]
-pub mod release;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod probe;
+#[cfg(feature = "verify")]
+pub mod release;
 pub mod source;
 #[cfg(feature = "stage")]
 pub mod stage;

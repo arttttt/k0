@@ -56,7 +56,9 @@ fn payload(text: &str, device: &str, system: &str) -> Option<Manifest> {
     let size = size.parse::<u32>().ok()?;
     if size > 20 * 1024 * 1024
         || hash.len() != 64
-        || hash.bytes().any(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        || hash
+            .bytes()
+            .any(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         return None;
     }
@@ -134,7 +136,16 @@ mod tests {
             assert_eq!(manifest.size, size);
             assert_eq!(manifest.sha256, [0xab; 32]);
         }
-        for size in ["0", "0123", "+1", "-1", "1.0", "1e2", "20971521", "4294967296"] {
+        for size in [
+            "0",
+            "0123",
+            "+1",
+            "-1",
+            "1.0",
+            "1e2",
+            "20971521",
+            "4294967296",
+        ] {
             assert!(payload(&SAMPLE.replace("123", size), "board", "os-v1").is_none());
         }
     }

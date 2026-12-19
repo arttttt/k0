@@ -48,12 +48,16 @@ pub fn fetch<'a, D: ReadBlocks>(
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
         Err(_) => return Ok(None),
     };
-    let Some(signed) = manifest::verify(&envelope[..len], policy.key, policy.device, policy.system) else {
+    let Some(signed) = manifest::verify(&envelope[..len], policy.key, policy.device, policy.system)
+    else {
         return Ok(None);
     };
     let mut scratch = [0; 512];
     let mut file = match fs::open_with_budget(
-        &mut part, source.path(), &mut scratch, signed.size.div_ceil(512),
+        &mut part,
+        source.path(),
+        &mut scratch,
+        signed.size.div_ceil(512),
     ) {
         Ok(file) if file.size() == signed.size => file,
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
@@ -72,7 +76,10 @@ pub fn fetch<'a, D: ReadBlocks>(
         }
         return Ok(None);
     }
-    Ok(Some(Download { expected: signed.sha256, archive: bytes }))
+    Ok(Some(Download {
+        expected: signed.sha256,
+        archive: bytes,
+    }))
 }
 
 struct Bytes<'a>(&'a [u8]);
@@ -83,7 +90,11 @@ impl ReadAt for Bytes<'_> {
         self.0.len() as u32
     }
     fn read_at(&mut self, offset: u32, out: &mut [u8]) -> Result<(), ()> {
-        let data = self.0.get(offset as usize..).and_then(|b| b.get(..out.len())).ok_or(())?;
+        let data = self
+            .0
+            .get(offset as usize..)
+            .and_then(|b| b.get(..out.len()))
+            .ok_or(())?;
         out.copy_from_slice(data);
         Ok(())
     }
@@ -121,6 +132,10 @@ impl<'a> Download<'a> {
         }
         let command = core::str::from_utf8(&field[..end]).ok()?;
         let buffers = stage::copy(&mut member, reserve).ok()??;
-        Some(Prepared { buffers, command, digest })
+        Some(Prepared {
+            buffers,
+            command,
+            digest,
+        })
     }
 }
