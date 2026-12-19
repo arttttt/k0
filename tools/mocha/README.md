@@ -548,6 +548,59 @@ have a different size. A pre-boot file cannot account for changes made
 by firmware. These observations can narrow a discrepancy. They cannot
 reconstruct all early memblock allocations after Linux has booted.
 
+#### Replay early Linux allocation on the host
+
+The paired Mocha run of Linux `7.3.9-smoke-f4277af8b3ed` reported
+39,432 KiB reserved through firmware and 39,424 KiB through k0. Both
+reported 2,054,144 KiB of RAM and 65,536 KiB of CMA. The difference is
+two 4 KiB pages. The [ARM replay](../../tests/integration/early_memory.py)
+reproduces both totals by varying two inputs independently.
+
+Use the signed fixture variables and a `--handoff --release-control`
+pair from above. The test expects the original kernel-1 Image and the
+temporary USB initramfs. It uses Unicorn 2.1.4 and the same host tools
+as the release test.
+
+```sh
+python3 -B tests/integration/early_memory.py "out/probe/$NONCE"
+```
+
+| Modeled input | DTB bytes | Bytes per command line copy | Pages freed | Reserved KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Tree prepared by k0 | 84,997 | 146 | 487,296 | 39,424 |
+| Expanded tree, short arguments | 86,808 | 146 | 487,295 | 39,428 |
+| Tree at the 21-page limit, long arguments | 86,016 | 937 | 487,295 | 39,428 |
+| Expanded tree, long arguments | 86,808 | 937 | 487,294 | 39,432 |
+
+- **Tree size.** The firmware model adds 2,048 bytes to the 84,760-byte
+  control DTB. That allowance was observed on an earlier probe. ARM
+  `setup_arch` reserves the range starting at `r2` for the FDT's total
+  size. Increasing 86,016 to 86,020 bytes adds one page. Swapping the
+  page-aligned addresses `0x83400000` and `0x84948000` leaves the counts
+  unchanged.
+- **Command line.** Linux `setup_command_line` allocates two copies
+  aligned to 64 bytes. The k0 text has 145 bytes plus its terminator.
+  The long test property has 937 bytes without a terminator. Linux
+  bounds its copy to that property length. With the larger buffers, the
+  772-byte per-CPU boundary bitmap moves from `0xaf0104c0` to
+  `0xaefc5cc0`. The dentry and inode hash tables move down by 832 bytes.
+  The latter starts at `0xaef05cc0` instead of `0xaef06000`, touching
+  the extra page at `0xaef05000`. With fixed tree size and space padding,
+  the transition occurs between 704 and 705 bytes per copy. This threshold
+  is specific to this build and allocation order.
+
+The test runs the real k0 handoff in the storage model. It then starts
+the decompressed Linux Image with the MMU off and emulates PSCI 0.2.
+It stops at `kmem_cache_init` after `memblock_free_all`, counts pages
+returned through `__free_pages_core` and cross-checks the union of
+reserved and unmapped pages in `memblock`. The reported KiB exclude CMA.
+The Image digest guards all build-specific addresses and layouts.
+
+The control uses a reconstructed tree and synthetic arguments of the
+observed length. The original paired run did not capture the final FDT
+headers. Confirm those on hardware using the procedure above. The replay
+does not exercise the physical firmware or later Linux startup.
+
 ### Manual kit selection
 
 Keep two temporary RAM images, one for each role. Choose a role at
