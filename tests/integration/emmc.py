@@ -24,9 +24,15 @@ def gpt(corrupt):
     struct.pack_into("<I", header, 16, zlib.crc32(header[:92]))
     if corrupt:
         entries[-1] ^= 1
-    blocks = {1: header}
+    backup = bytearray(header)
+    struct.pack_into("<I", backup, 16, 0)
+    struct.pack_into("<QQ", backup, 24, 0x0747bfff, 1)
+    struct.pack_into("<Q", backup, 72, 0x0747bfdf)
+    struct.pack_into("<I", backup, 16, zlib.crc32(backup[:92]))
+    blocks = {1: header, 0x0747bfff: backup}
     for i in range(32):
         blocks[i + 2] = entries[i * 512:(i + 1) * 512]
+        blocks[i + 0x0747bfdf] = blocks[i + 2]
     return blocks
 
 

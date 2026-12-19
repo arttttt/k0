@@ -123,6 +123,7 @@ pub(super) unsafe fn run(fields: Probe<'_>) {
                             Overlap => 6,
                             Duplicate => 7,
                             Missing => 8,
+                            Mismatch => 9,
                         },
                     ),
                 }

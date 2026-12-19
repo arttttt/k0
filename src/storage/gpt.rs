@@ -16,6 +16,7 @@ pub enum Error<E> {
     Overlap,
     Duplicate,
     Missing,
+    Mismatch,
 }
 
 fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
@@ -76,39 +77,51 @@ impl<D: ReadBlocks> ReadBlocks for Partition<'_, D> {
     }
 }
 
-pub fn open<'a, D: ReadBlocks>(
-    disk: &'a mut D,
-    name: &str,
-) -> Result<Partition<'a, D>, Error<D::Error>> {
-    let mut block = [0; 512];
-    disk.read(1, &mut block).map_err(Error::Io)?;
+fn header<E>(block: &mut Block, here: u32, other: u32) -> Result<u32, Error<E>> {
     if &block[..8] != b"EFI PART"
-        || word(&block, 8) != 0x10000
-        || word(&block, 12) != 92
-        || word(&block, 20) != 0
+        || word(block, 8) != 0x10000
+        || word(block, 12) != 92
+        || word(block, 20) != 0
     {
         return Err(Error::Header);
     }
-    let expected = word(&block, 16);
+    let expected = word(block, 16);
     block[16..20].fill(0);
     if !crc32(!0, &block[..92]) != expected {
         return Err(Error::HeaderCrc);
     }
-    let other = lba(&block, 32)?;
+    if lba(block, 24)? != here || lba(block, 32)? != other {
+        return Err(Error::Geometry);
+    }
+    lba(block, 72)
+}
+
+pub fn open<'a, D: ReadBlocks>(
+    disk: &'a mut D,
+    name: &str,
+) -> Result<Partition<'a, D>, Error<D::Error>> {
+    let other = disk.sectors().checked_sub(1).filter(|&n| n > 2).ok_or(Error::Geometry)?;
+    let mut block = [0; 512];
+    let mut backup = [0; 512];
+    disk.read(1, &mut block).map_err(Error::Io)?;
+    let table = header(&mut block, 1, other)?;
+    disk.read(other, &mut backup).map_err(Error::Io)?;
+    let mirror = header(&mut backup, other, 1)?;
+    // Both headers must agree on usable LBAs, disk GUID and array metadata.
+    if block[40..72] != backup[40..72] || block[80..92] != backup[80..92] {
+        return Err(Error::Mismatch);
+    }
     let first = lba(&block, 40)?;
     let last = lba(&block, 48)?;
-    let table = lba(&block, 72)?;
     let count = word(&block, 80) as usize;
     let checksum = word(&block, 88);
-    if lba(&block, 24)? != 1
-        || disk.sectors().checked_sub(1) != Some(other)
-        || table < 2
+    if table < 2
         || first > last
-        || last >= other
+        || last >= mirror
         || !(1..=MAX_ENTRIES).contains(&count)
         || word(&block, 84) != 128
         || first.saturating_sub(table) < count.div_ceil(4) as u32
-        || other - last <= count.div_ceil(4) as u32
+        || other.saturating_sub(mirror) < count.div_ceil(4) as u32
     {
         return Err(Error::Geometry);
     }
@@ -120,7 +133,13 @@ pub fn open<'a, D: ReadBlocks>(
     for i in (0..count).step_by(4) {
         disk.read(table + (i / 4) as u32, &mut block)
             .map_err(Error::Io)?;
+        disk.read(mirror + (i / 4) as u32, &mut backup)
+            .map_err(Error::Io)?;
         let bytes = &block[..(count - i).min(4) * 128];
+        if bytes != &backup[..bytes.len()] {
+            return Err(Error::Mismatch);
+        }
+        // The matched arrays have identical CRCs and the headers agree on it.
         crc = crc32(crc, bytes);
         for entry in bytes.as_chunks::<128>().0 {
             if entry[..16] == [0; 16] {
@@ -162,6 +181,7 @@ mod tests {
         entries: [Block; 2],
         reads: Vec<u32>,
         fail: Option<u32>,
+        corrupt: Option<u32>,
     }
 
     impl ReadBlocks for Disk {
@@ -178,10 +198,24 @@ mod tests {
             }
             *out = match lba {
                 1 => self.header,
+                4095 => {
+                    let mut b = self.header;
+                    set(&mut b, 24, 4095);
+                    set(&mut b, 32, 1);
+                    set(&mut b, 72, 4093);
+                    set(&mut b, 16, 0);
+                    let sum = !crc32(!0, &b[..92]);
+                    set(&mut b, 16, sum);
+                    b
+                }
+                4093 | 4094 => self.entries[lba as usize - 4093],
                 2 | 3 => self.entries[lba as usize - 2],
                 102..=105 => [lba as u8; 512],
                 _ => panic!("unexpected sector {lba}"),
             };
+            if self.corrupt == Some(lba) {
+                out[56] ^= 1;
+            }
             Ok(())
         }
     }
@@ -197,6 +231,7 @@ mod tests {
                 entries: [[0; 512]; 2],
                 reads: Vec::new(),
                 fail: None,
+                corrupt: None,
             };
             d.header[..8].copy_from_slice(b"EFI PART");
             for (off, value) in [
@@ -235,7 +270,7 @@ mod tests {
 
         fn rejects(&mut self, expected: Error<()>) {
             assert_eq!(open(self, "APP").err(), Some(expected));
-            assert!(self.reads.iter().all(|n| (1..=3).contains(n)));
+            assert!(self.reads.iter().all(|n| matches!(n, 1..=3 | 4093..=4095)));
         }
     }
 
@@ -254,7 +289,7 @@ mod tests {
         for i in [4, u32::MAX] {
             assert_eq!(p.read(i, &mut b), Err(Error::Range));
         }
-        assert_eq!(d.reads, [1, 2, 3, 102, 104, 105]);
+        assert_eq!(d.reads, [1, 4095, 2, 4093, 3, 4094, 102, 104, 105]);
     }
 
     #[test]
@@ -265,7 +300,13 @@ mod tests {
         let mut d = Disk::new();
         d.entries[0][31] ^= 1;
         d.rejects(Error::TableCrc);
-        for lba in 1..=3 {
+        let mut d = Disk::new();
+        d.corrupt = Some(4095);
+        d.rejects(Error::HeaderCrc);
+        let mut d = Disk::new();
+        d.corrupt = Some(4094);
+        d.rejects(Error::Mismatch);
+        for lba in [1, 2, 3, 4093, 4094, 4095] {
             let mut d = Disk::new();
             d.fail = Some(lba);
             d.rejects(Error::Io(()));
