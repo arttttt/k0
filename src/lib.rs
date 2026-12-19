@@ -4,6 +4,8 @@
 
 pub mod boot;
 pub mod linux;
+#[path = "drivers/mmc/emmc.rs"]
+pub mod mmc;
 
 #[cfg(test)]
 extern crate std;
