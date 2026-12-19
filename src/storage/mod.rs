@@ -19,13 +19,27 @@ pub trait ReadAt {
     fn read_at(&mut self, offset: u32, out: &mut [u8]) -> Result<(), Self::Error>;
 }
 
+// Build the table at compile time. No mutable global state or stack workspace.
+const CRC32: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
 /// Update an IEEE CRC-32. Start with !0 and invert the final state.
 pub(crate) fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
     for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
-        }
+        crc = (crc >> 8) ^ CRC32[(crc as u8 ^ byte) as usize];
     }
     crc
 }
