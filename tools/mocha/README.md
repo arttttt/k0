@@ -86,14 +86,19 @@ the board. They do not initialize a powered-off panel or storage rail.
   k0 hides the active windows, commits two background colors for about
   two seconds each and restores the previous window options and
   background. It never writes through a firmware framebuffer pointer.
+- `--read-app` finds a unique GPT entry named `APP` on the same eMMC.
+  It reads one 512-byte sector at byte offset 1024 inside the partition.
+  This includes the start of the superblock on an ext4 filesystem.
+  Linux independently selects APP by PARTNAME and hashes sector 2 through
+  the partition device. Neither side mounts the filesystem.
 
-Both active checks imply `--trace`. They can be used together. Before
+All active checks imply `--trace`. They can be used together. Before
 booting, run the register models for the enabled checks. The eMMC model
 checks the command sequence and controller cleanup on success and on a
 simulated error during EXT_CSD.
 
 ```sh
-python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --display --read-emmc
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --display --read-emmc --read-app
 # Set NONCE to the directory printed above.
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
 python3 -B tests/integration/display.py "out/probe/$NONCE"
@@ -105,7 +110,27 @@ successful read and a matching capacity before comparing `k0.lba1` and
 `linux.lba1`. Linux hashes the buffer passed in the tree and independently
 reads the sector from the eMMC block device. A hash of an empty or
 untouched buffer does not demonstrate a read. This checks one sector
-only. It does not validate a partition table or load Linux from eMMC.
+only. The separate APP check uses the partition table. Linux still
+starts from the embedded zImage in both cases.
+
+### APP verification
+
+The reader supports GPT 1.0 with 92-byte headers, 512-byte sectors and
+up to 128 entries of 128 bytes each. It checks each header's CRC and
+location, reciprocal pointers, disk GUID agreement, usable bounds,
+array metadata, byte equality of the tables and their CRC. All occupied
+ranges must fit without overlapping. If either copy is invalid or the
+name is ambiguous, the probe skips the partition and continues to Linux.
+
+Use the control and candidate with the same nonce. Require exactly one
+MMC device, a 512-byte block size and `linux.app.count=1`. Compare the
+decimal `linux.app.start` and `linux.app.sectors` with slots 36 and 37
+in hexadecimal. Require slot 35 to be 1, slot 38 to be 0 and
+`k0.app.block2` to equal `linux.app.block2` from both runs. The control
+buffer must still be empty. A magic value of `ef53` at offset 56 is
+consistent with ext2/3/4. It does not establish filesystem integrity.
+
+### Trace fields
 
 The `k0.trace` line contains zero-based hexadecimal fields. Dashes mean
 that the corresponding measurement was skipped.
@@ -116,9 +141,16 @@ that the corresponding measurement was skipped.
 | 7–11 | SDHCI present state, host/power, clock, interrupt status, vendor clock |
 | 12–19 | Display command, power, state access, state control, window selector, outputs, active size, background |
 | 20 | Time after display checks |
-| 21–25 | Read success (1), last command (11 hex for CMD17), interrupt status, card response, sector count |
+| 21–25 | Transport success (1), last command (11 hex for CMD17), interrupt status, card response, sector count |
 | 26–29 | Final present state, clock, end time, initial auto-command status and host control 2 |
 | 30–34 | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
+| 35–39 | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
+
+GPT results are 0 for success, 1 for header format, 2 for header CRC,
+3 for geometry, 4 for array CRC, 5 for range, 6 for overlap, 7 for a
+duplicate name, 8 for a missing name and 9 for disagreeing copies.
+Transport errors leave the GPT result unset. The ARM eMMC model checks
+the full sequence with APP in the final entry and a corrupt array case.
 
 A successful display check requires physical confirmation as well as
 register readback. The USB connection may take several extra seconds

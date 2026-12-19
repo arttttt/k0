@@ -100,7 +100,11 @@ pub fn open<'a, D: ReadBlocks>(
     disk: &'a mut D,
     name: &str,
 ) -> Result<Partition<'a, D>, Error<D::Error>> {
-    let other = disk.sectors().checked_sub(1).filter(|&n| n > 2).ok_or(Error::Geometry)?;
+    let other = disk
+        .sectors()
+        .checked_sub(1)
+        .filter(|&n| n > 2)
+        .ok_or(Error::Geometry)?;
     let mut block = [0; 512];
     let mut backup = [0; 512];
     disk.read(1, &mut block).map_err(Error::Io)?;

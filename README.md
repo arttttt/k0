@@ -43,6 +43,7 @@ and tracks the kernel file embedded by the binary.
 - `src/arch/` supplies entry code and the calling convention for Linux.
 - `src/board/` describes each board's RAM limits, layout and firmware inputs.
 - `src/drivers/` contains the single-block MMC and display drivers.
+- `src/storage/` checks both GPT copies and limits reads to a named partition.
 - `src/soc/` supplies clock, timer and register definitions.
 - `tests/integration/` executes the assembled image in an ARM emulator.
 
@@ -51,7 +52,7 @@ and tracks the kernel file embedded by the binary.
 This is a development probe for trusted inputs. The DTB must contain
 the dedicated test property described in the port instructions. The
 default probe changes one byte in RAM. Opt-in diagnostics can read an
-eMMC sector and exercise an already running display. k0 still starts
+eMMC sector, locate a partition and exercise an already running display. k0 still starts
 the embedded kernel and does not authenticate images or implement
 recovery. A rejected boot input leaves the CPU waiting.
 The raw binary is not a flashable boot image.
