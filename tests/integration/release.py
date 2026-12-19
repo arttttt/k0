@@ -32,7 +32,7 @@ SHA256 = "c48fd1adc97a6ad92af7e352379b171f0d79a7cbb89aeab96a01a6eb78c24023"
 def firmware(tmp, tree):
     source = f"""/dts-v1/; /plugin/;
     &{{/chosen}} {{
-        bootargs = "{PLATFORM} root=/ignore";
+        bootargs = "{PLATFORM} root=/ignore tegra_fbmem=25296896@0xad012000 tsec=32M@4064M tzram=4M@4058M nvdumper_reserved=0xfd700000";
         linux,initrd-start = <{USB_INITRD[0]:#x}>;
         linux,initrd-end = <{USB_INITRD[1]:#x}>;
     }};
@@ -250,6 +250,8 @@ def run(tmp, args, kernel, payload, tree, image, disk, case):
     reads = card.check(trace)
     depth = int(trace[33], 16)
     assert 0 < depth <= STACK - 64
+    assert int(trace[35], 16) == 1
+    assert int(trace[39], 16) == {"io": 1, "signature": 1, "archive": 2, "valid": 4}[case]
     if case == "valid":
         check_release(cpu, tmp, image, report, args.directory.name, direct)
     else:
@@ -261,6 +263,7 @@ def main(args):
     kernel, tree = sections(args.directory / "control.img")
     payload, other_tree = sections(args.directory / "k0.img")
     assert tree == other_tree and payload.endswith(kernel)
+    assert (b"k0,handoff\0" in tree) == args.handoff
     manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
     archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
     assert len(archive) == 10_743_146 and hashlib.sha256(archive).hexdigest() == SHA256
@@ -271,7 +274,13 @@ def main(args):
         tmp = Path(work)
         tree = firmware(tmp, tree)
         disk = volume(tmp, manifest, archive)
-        for case in ("io", "valid", "signature"):
+        for case in ("io", "valid", "archive", "signature"):
+            if case == "archive":
+                # Keep the header and first image intact, change the package.
+                sample = archive[-2048:-2032]
+                assert disk.count(sample) == 1
+                pos = disk.index(sample)
+                disk[pos] ^= 1
             if case == "signature":
                 # Alter one Base64 character, preserving syntax and file size.
                 assert disk.count(manifest) == 1
@@ -279,6 +288,8 @@ def main(args):
                 i = disk.index(manifest) + manifest.index(key) + len(key)
                 disk[i] = ord("B") if disk[i] == ord("A") else ord("A")
             run(tmp, args, kernel, payload, tree, image, disk, case)
+            if case == "archive":
+                disk[pos] ^= 1
 
 
 if __name__ == "__main__":
