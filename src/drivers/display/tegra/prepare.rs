@@ -54,7 +54,10 @@ impl Timing {
             refresh_hz,
             reset_timeout_ticks: reset_ticks,
         } = config;
-        if bytes_per_second == 0 || bits_per_second < bytes_per_second.checked_mul(8)? || reset_ticks == 0 {
+        if bytes_per_second == 0
+            || bits_per_second < bytes_per_second.checked_mul(8)?
+            || reset_ticks == 0
+        {
             return None;
         }
         let htx = bytes_per_second.checked_div(refresh_hz)? / 512;
