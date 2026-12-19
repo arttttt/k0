@@ -20,7 +20,7 @@ Debian or watchdog options.
 BUILD=/path/to/SmokeMainline/output/your-build
 MKBOOTIMG=/path/to/mkbootimg
 make host-test
-make LLVM=1 ZIMAGE="$BUILD/zImage"
+make ZIMAGE="$BUILD/zImage"
 python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG"
 ```
 
@@ -87,14 +87,17 @@ the board. They do not initialize a powered-off panel or storage rail.
   two seconds each and restores the previous window options and
   background. It never writes through a firmware framebuffer pointer.
 
-Both active checks imply `--trace`. They can be used together. For a
-display image, also run the register model with Unicorn before booting.
+Both active checks imply `--trace`. They can be used together. Before
+booting, run the register models for the enabled checks. The eMMC model
+checks the command sequence and controller cleanup on success and on a
+simulated error during EXT_CSD.
 
 ```sh
 python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --display --read-emmc
 # Set NONCE to the directory printed above.
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
 python3 -B tests/integration/display.py "out/probe/$NONCE"
+python3 -B tests/integration/emmc.py "out/probe/$NONCE"
 ```
 
 Check the USB status after Linux starts. For an eMMC run, require a
