@@ -10,12 +10,12 @@ pub mod cold;
 #[cfg(feature = "panel")]
 pub mod command;
 #[cfg(feature = "panel")]
+mod pattern;
+#[cfg(feature = "panel")]
 pub mod prepare;
 pub mod state;
 #[cfg(feature = "panel")]
 pub mod video;
-#[cfg(feature = "panel")]
-mod pattern;
 #[cfg(feature = "panel")]
 pub use pattern::pattern;
 
