@@ -284,7 +284,51 @@ impl Fields {
     }
 }
 
-fn scan(blob: &[u8]) -> Option<Fields> {
+/// A node's immediate properties, excluding all children. Depth zero is the root.
+pub struct Node<'a> {
+    pub depth: usize,
+    pub name: &'a [u8],
+    data: &'a [u8],
+    strings: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> Node<'a> {
+    fn each(&self, mut visit: impl FnMut(&[u8], usize, &'a [u8]) -> Option<()>) -> Option<()> {
+        let mut pos = 0;
+        while pos < self.data.len() {
+            if word(self.data, pos)? == 4 {
+                pos += 4;
+                continue;
+            }
+            let len = word(self.data, pos + 4)?;
+            let key = word(self.data, pos + 8)?;
+            let name = cstr(self.strings.get(key..)?)?;
+            pos += 12;
+            visit(name, self.offset + pos, self.data.get(pos..)?.get(..len)?)?;
+            pos += len.next_multiple_of(4);
+        }
+        Some(())
+    }
+
+    /// Missing keys are distinct from empty booleans. Reject repeated keys.
+    pub fn properties<const N: usize>(&self, keys: [&[u8]; N]) -> Option<[Option<&'a [u8]>; N]> {
+        let mut values = [None; N];
+        self.each(|name, _, value| {
+            if let Some(i) = keys.iter().position(|&key| key == name)
+                && values[i].replace(value).is_some()
+            {
+                return None;
+            }
+            Some(())
+        })?;
+        Some(values)
+    }
+}
+
+/// Read the firmware tree without requiring a packed layout or an empty /chosen.
+pub fn visit_nodes<'a>(blob: &'a [u8], mut visit: impl FnMut(Node<'a>) -> Option<()>) -> Option<()> {
+    let blob = blob.get(..tree_size(blob, u32::MAX).ok()?)?;
     let start = word(blob, 8)?;
     let names = word(blob, 12)?;
     if word(blob, 20)? != 17 || start < 40 || start & 3 != 0 {
@@ -292,8 +336,7 @@ fn scan(blob: &[u8]) -> Option<Fields> {
     }
     let strings = blob.get(names..)?.get(..word(blob, 32)?)?;
     let structure = blob.get(start..names)?.get(..word(blob, 36)?)?;
-    let mut fields = Fields::default();
-    let (mut depth, mut root, mut chosen) = (0usize, false, false);
+    let (mut depth, mut root) = (0usize, false);
     let mut pos = 0;
     loop {
         let token = word(structure, pos)?;
@@ -306,28 +349,48 @@ fn scan(blob: &[u8]) -> Option<Fields> {
                         return None;
                     }
                     root = true;
-                } else if depth == 1 {
-                    chosen = name == b"chosen";
                 }
-                depth += 1;
                 pos += (name.len() + 1).next_multiple_of(4);
+                let first = pos;
+                loop {
+                    match word(structure, pos)? {
+                        3 => {
+                            let len = word(structure, pos + 4)?;
+                            if len > structure.len() - pos {
+                                return None;
+                            }
+                            pos += 12 + len.next_multiple_of(4);
+                        }
+                        4 => pos += 4,
+                        _ => break,
+                    }
+                }
+                visit(Node {
+                    depth,
+                    name,
+                    data: &structure[first..pos],
+                    strings,
+                    offset: start + first,
+                })?;
+                depth += 1;
             }
             2 => depth = depth.checked_sub(1)?,
-            3 if depth != 0 => {
-                let len = word(structure, pos)?;
-                let key = word(structure, pos + 4)?;
-                pos += 8;
-                let data = structure.get(pos..)?.get(..len)?;
-                if depth == 2 && chosen {
-                    fields.property(cstr(strings.get(key..)?)?, start + pos, data)?;
-                }
-                pos += len.next_multiple_of(4);
-            }
             4 => {}
-            9 if root && depth == 0 => return Some(fields),
+            9 if root && depth == 0 => return Some(()),
             _ => return None,
         }
     }
+}
+
+fn scan(blob: &[u8]) -> Option<Fields> {
+    let mut fields = Fields::default();
+    visit_nodes(blob, |node| {
+        if node.depth == 1 && node.name == b"chosen" {
+            node.each(|key, offset, data| fields.property(key, offset, data))?;
+        }
+        Some(())
+    })?;
+    Some(fields)
 }
 
 fn boot_source(data: &[u8]) -> Option<BootSource<'_>> {

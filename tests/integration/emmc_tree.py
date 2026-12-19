@@ -1,0 +1,136 @@
+"""Check Mocha's eMMC selection on a real --acm --verify probe pair."""
+
+import argparse
+import struct
+import tempfile
+from pathlib import Path
+
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+
+from probe_image import sections
+from release import BASE, BOOTARGS, IN_TREE, check_firmware, firmware
+
+
+def cells(*values):
+    return struct.pack(f">{len(values)}I", *values)
+
+
+def node(tree, name):
+    """Locate a fixture node and its properties without rebuilding /chosen."""
+    header = cells(1) + name + b"\0"
+    assert tree.count(header) == 1
+    start = tree.index(header)
+    pos = (start + len(header) + 3) & ~3
+    strings = struct.unpack_from(">I", tree, 12)[0]
+    props = {}
+    depth = 1
+    while depth:
+        token = struct.unpack_from(">I", tree, pos)[0]
+        pos += 4
+        if token == 1:
+            depth += 1
+            pos = (tree.index(b"\0", pos) + 4) & ~3
+        elif token == 2:
+            depth -= 1
+        elif token == 3:
+            length, key = struct.unpack_from(">II", tree, pos)
+            if depth == 1:
+                key += strings
+                props[tree[key:tree.index(b"\0", key)]] = pos
+            pos += 8 + ((length + 3) & ~3)
+        else:
+            assert token == 4
+    return start, pos, props
+
+
+def splice(tree, start, end, data):
+    blob = bytearray(tree)
+    blob[start:end] = data
+    # dtc layout: reserves, structure, strings. Adjust only affected fields.
+    for offset in (4, 12, 36):
+        size = struct.unpack_from(">I", tree, offset)[0]
+        struct.pack_into(">I", blob, offset, size + len(blob) - len(tree))
+    return bytes(blob)
+
+
+def variants(tree):
+    start, end, mmc = node(tree, b"mmc@700b0600")
+    _, _, other = node(tree, b"mmc@700b0000")
+    _, _, aliases = node(tree, b"aliases")
+
+    def replace(pos, value):
+        old = struct.unpack_from(">I", tree, pos)[0]
+        data = cells(len(value)) + tree[pos + 4:pos + 8] + value + bytes(-len(value) % 4)
+        return splice(tree, pos, pos + 8 + ((old + 3) & ~3), data)
+
+    yield "original", tree
+    swapped = bytearray(tree)
+    a, b = aliases[b"mmc0"] + 4, aliases[b"mmc2"] + 4
+    assert tree.startswith(b"/mmc@700b0600\0", a + 4)
+    assert tree.startswith(b"/mmc@700b0000\0", b + 4)
+    swapped[a:a + 4], swapped[b:b + 4] = tree[b:b + 4], tree[a:a + 4]
+    yield "swapped", bytes(swapped)
+    yield "disabled", replace(mmc[b"status"], b"disabled\0")
+    yield "compatible", replace(mmc[b"compatible"], b"test,unsupported\0")
+    yield "reg", replace(mmc[b"reg"], cells(0, 0x700b0000, 0, 0x200))
+    yield "missing", splice(tree, start, end, b"")
+    yield "duplicate-reg", replace(other[b"reg"], cells(0, 0x700b0600, 0, 0x200))
+    yield "duplicate-node", splice(tree, end, end, tree[start:end])
+    yield "bus-width", replace(mmc[b"bus-width"], cells(4))
+    yield "clocks", replace(mmc[b"clocks"], cells(3, 14))
+    yield "resets", replace(mmc[b"resets"], cells(3, 14))
+    yield "gated", tree
+    yield "in-reset", tree
+
+
+def exercise(case, tree, kernel, payload, nonce):
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    reads = []
+
+    def read(cpu, offset, size, data):
+        reads.append((offset, size))
+        return 0  # Powered down: with_host returns before issuing commands.
+
+    def write(cpu, offset, size, value, data):
+        raise AssertionError((case, "unexpected SDMMC write", hex(offset)))
+
+    cpu.mmio_map(0x700b0000, 4096, read, None, write, None)
+    for addr in (0x60005000, 0x60006000, 0x7000e000):
+        cpu.mem_map(addr, 4096)
+    for addr, data in ((BASE, payload), (IN_TREE, tree)):
+        cpu.mem_map(addr, (len(data) + 4095) & ~4095)
+        cpu.mem_write(addr, data)
+    bit = 1 << 15
+    cpu.mem_write(0x60006010, struct.pack("<I", 0 if case == "gated" else bit))
+    cpu.mem_write(0x60006004, struct.pack("<I", bit if case == "in-reset" else 0))
+    cpu.mem_write(0x60006164, struct.pack("<I", 14))
+    cpu.reg_write(UC_ARM_REG_R1, 0x1234)
+    cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
+    embedded = BASE + len(payload) - len(kernel)
+    cpu.emu_start(BASE, embedded, count=10_000_000)
+    assert cpu.reg_read(UC_ARM_REG_PC) == embedded, case
+    assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
+    assert cpu.reg_read(UC_ARM_REG_R2) == IN_TREE
+    incoming = cpu.mem_read(IN_TREE, len(tree))
+    _, report = check_firmware(tree, incoming, nonce, embedded, len(payload))
+    assert report == bytes(40), case
+    assert bool(reads) == (case in ("original", "swapped")), (case, reads)
+    assert all(0x600 <= off and off + size <= 0x800 for off, size in reads), (case, reads)
+    print(f"{case}: {len(reads)} SDMMC4 reads, embedded fallback")
+
+
+def main(directory):
+    kernel, initrd, tree = sections(directory / "control.img")
+    payload, other_initrd, other_tree = sections(directory / "k0.img")
+    assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
+    with tempfile.TemporaryDirectory() as work:
+        tree = firmware(Path(work), tree, initrd, BOOTARGS, False)
+    for case, blob in variants(tree):
+        exercise(case, blob, kernel, payload, directory.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    main(parser.parse_args().directory)

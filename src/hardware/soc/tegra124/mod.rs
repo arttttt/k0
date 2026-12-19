@@ -2,10 +2,17 @@
 use super::mmio::Mmio;
 use k0::drivers::{Registers, Timer};
 
-type Car = Mmio<0x60006000, 0x1000>;
+#[cfg(feature = "storage")]
+mod sdmmc;
+#[cfg(feature = "storage")]
+pub use sdmmc::Sdmmc;
+
+const CAR_BASE: usize = 0x60006000;
+const CAR_SIZE: usize = 0x1000;
+type Car = Mmio<CAR_BASE, CAR_SIZE>;
 type Pmc = Mmio<0x7000e400, 0x400>;
 #[cfg(feature = "storage")]
-pub type Sdmmc4 = Mmio<0x700b0600, 0x200>;
+pub type Sdmmc4 = Mmio<{ sdmmc::BASE }, { sdmmc::SIZE }>;
 #[cfg(feature = "display")]
 type DisplayA = Mmio<0x54200000, 0x4000>;
 
@@ -53,8 +60,8 @@ impl Clocks {
     }
 
     #[cfg(feature = "storage")]
-    pub fn with_sdmmc4(&mut self, run: impl FnOnce(&mut Sdmmc4, bool)) {
-        if self.live(1 << 15) {
+    pub fn with_sdmmc(&mut self, host: Sdmmc, run: impl FnOnce(&mut Sdmmc4, bool)) {
+        if self.live(1 << host.gate()) {
             // SAFETY: SDMMC4 is clocked and out of reset. Active reads
             // additionally require the 51 MHz source assumed by the divider.
             let mut io = unsafe { Sdmmc4::take() };

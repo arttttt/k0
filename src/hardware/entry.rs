@@ -120,10 +120,11 @@ impl<'a> Firmware<'a> {
         }
     }
 
-    pub fn prepare(
+    pub fn prepare<D>(
         self,
         memory: MemoryMap,
-        inspect: impl FnOnce(Handoff<'_>, PeripheralAccess, EntryMemory<'_>),
+        describe: impl FnOnce(&[u8]) -> D,
+        inspect: impl FnOnce(Handoff<'_>, PeripheralAccess, EntryMemory<'_>, D),
     ) -> Result<(), Error> {
         let (size, room) = memory.check(self.image, self.kernel, self.dtb)?;
         // SAFETY: the checked payload follows the live stack in the loaded image.
@@ -141,6 +142,8 @@ impl<'a> Firmware<'a> {
         #[cfg(feature = "stage")]
         let no_reservations =
             tree[16..20] == 40u32.to_be_bytes() && tree.get(40..56) == Some(&[0; 16]);
+        // Finish all immutable device discovery before borrowing /chosen mutably.
+        let devices = describe(tree);
         let mut inputs = mark_handoff(tree)?;
         if let Some(record) = inputs.probe.entry_map.take() {
             let words = [
@@ -170,7 +173,7 @@ impl<'a> Firmware<'a> {
             #[cfg(feature = "stage")]
             free,
         };
-        inspect(inputs, PeripheralAccess(()), ram);
+        inspect(inputs, PeripheralAccess(()), ram, devices);
         Ok(())
     }
 }

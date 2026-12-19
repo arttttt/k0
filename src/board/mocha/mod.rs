@@ -29,7 +29,11 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
     let mut target = Destination::Embedded;
     #[cfg(not(feature = "verify"))]
     let target = Destination::Embedded;
-    entry.prepare(MEMORY, |inputs, _access, _ram| {
+    #[cfg(feature = "storage")]
+    let describe = crate::hardware::soc::tegra124::Sdmmc::emmc;
+    #[cfg(not(feature = "storage"))]
+    let describe = |_: &[u8]| ();
+    entry.prepare(MEMORY, describe, |inputs, _access, _ram, _emmc| {
         // All diagnostic paths return to the embedded kernel.
         let _fields = inputs.probe;
         #[cfg(any(feature = "storage", feature = "display"))]
@@ -54,7 +58,9 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     .and_then(|part| part.file.as_ref())
                     .is_some_and(|file| file.stream);
             #[cfg(feature = "storage")]
-            clocks.with_sdmmc4(|io, ready| {
+            let Some(emmc) = _emmc else { return };
+            #[cfg(feature = "storage")]
+            clocks.with_sdmmc(emmc, |io, ready| {
                 let controller = k0::drivers::mmc::tegra::Controller::new(io, &timer);
                 #[cfg(feature = "verify")]
                 if let (Some(request), Some(source)) = (inputs.verification, inputs.source.as_ref())
