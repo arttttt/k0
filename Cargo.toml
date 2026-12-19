@@ -21,6 +21,10 @@ ext4 = ["storage"]
 zip = ["storage"]
 android = ["storage"]
 display = []
+stage = ["ext4", "zip", "android", "dep:sha2"]
+
+[dependencies]
+sha2 = { version = "0.11", default-features = false, optional = true }
 
 [profile.release]
 opt-level = "z"
