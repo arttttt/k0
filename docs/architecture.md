@@ -16,7 +16,7 @@ binary
   board             → hardware public API, library
   hardware/arch     → board::start, hardware/entry, boot
   hardware/entry    → boot, linux
-  hardware/soc      → hardware/entry, driver interfaces
+  hardware/soc      → hardware/entry, driver interfaces, linux device tree reader
 
 library
   probe             → drivers, storage, fs, zip, android, linux
@@ -81,6 +81,15 @@ even if it compiles.
 | Registers and time | Borrow registers exclusively for the interval in which the device can be accessed. Share the timer by immutable reference. | The enclosing callback ends before the clock owner withdraws access. |
 | Controller state | The session owns cleanup of the state it changed. | `Drop` runs on normal return and on a propagated error. Abort or a hardware hang cannot guarantee cleanup. |
 | Storage | A partition borrows its parent and exposes offsets relative to its own start. The caller owns the output buffer. | The partition borrow ends before its parent is reused. Only a successful read defines a valid byte count. |
+
+### Device discovery
+
+The board supplies a function to `Firmware::prepare` that reads the incoming
+tree and returns an owned description of the devices it needs. Discovery
+finishes before the entry grants writable access to the probe fields.
+A missing optional device can be represented by `None`. The SoC adapter
+validates each requested resource and owns physical access. No address
+from a device tree is converted directly into a register pointer.
 
 ### Why the sector interface is separate
 

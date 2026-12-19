@@ -11,10 +11,11 @@ ARM _start
   ├─ board_main                         constructs Firmware once
   │   └─ board::start(entry)            selects the board's MemoryMap
   │       └─ entry.prepare(...)         validates RAM, zImage and DTB
-  │           └─ inspect(inputs, access, memory)
+  │           ├─ describe(tree)         resolves the eMMC controller
+  │           └─ inspect(inputs, access, memory, emmc)
   │               ├─ acquire(access)    → Clocks, Counter
   │               ├─ with_display       → Display  → display probe
-  │               └─ with_sdmmc4        → Controller → storage probe
+  │               └─ with_sdmmc         → Controller → storage probe
   └─ back in _start
       ├─ r1 != 0                        → checked kernel and tree in r0 and r1
       ├─ r1 == 0 and r0 == 0            → embedded zImage
@@ -99,6 +100,32 @@ the observed framebuffer and upper firmware reservations.
 [The planner](../src/boot/placement.rs) aligns each section to 4 KiB
 and checks the complete span, including gaps and tree growth. Addresses
 in the Android header have no role in this calculation.
+
+## Finding eMMC
+
+The [Mocha port](../src/board/mocha/mod.rs) requests eMMC from the
+[firmware tree](../src/linux/fdt.rs) before borrowing the probe buffers in
+`/chosen`. The release DTB is still on disk at that point. The existing
+`k0,boot-source` only locates bytes on the selected medium.
+
+| Tegra124 host | Board connection | Access by k0 |
+| --- | --- | --- |
+| SDMMC1 | Wi-Fi over SDIO | None |
+| SDMMC2 | Disabled | None |
+| SDMMC3 | microSD slot | None |
+| SDMMC4 | Soldered eMMC | PIO when available |
+
+The [Tegra124 adapter](../src/hardware/soc/tegra124/sdmmc.rs) accepts a
+single root-bus host with the SDMMC4 window at `0x700b0600` of size
+`0x200`. It checks the compatible string, status, eight wired data lines
+and `non-removable`. The Wi-Fi controller also has `non-removable`.
+Reordering the `mmcN` aliases has no effect.
+
+Both the clock and reset must reference the same enabled Tegra124 CAR
+provider and line 15. The phandle value can change between builds.
+Only the SoC adapter can grant access to the register window, after checking
+the live clock and reset. Missing or conflicting device descriptions skip
+storage checks and preserve the embedded path.
 
 ## Card read clock
 

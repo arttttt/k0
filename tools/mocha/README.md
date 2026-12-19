@@ -430,8 +430,15 @@ python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --acm \
     --boot-source APP /kernels/kernel-1/kernel.zip boot.img
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
 python3 -B tests/integration/acm.py "out/probe/$NONCE"
+python3 -B tests/integration/emmc_tree.py "out/probe/$NONCE"
 python3 -B tests/integration/release.py "out/probe/$NONCE"
 ```
+
+The eMMC tree test watches all four host windows in the ARM model.
+It simulates an unpowered card and checks which registers the loader
+reads before returning to the embedded kernel. It also checks the release
+control tree as a second firmware fixture when present. The release test
+then exercises the complete transfer from a simulated eMMC.
 
 For a separate USB control add `--release-control "$RELEASE/components/kernel-1"`
 to the packaging command. This enables `--acm` and uses OpenSSL to check the
