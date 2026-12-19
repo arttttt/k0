@@ -1,17 +1,22 @@
 # k0
 
-A lightweight bootloader for starting Linux directly.
+A small, modular bootloader that starts Linux directly. k0 uses
+freestanding Rust with no allocator, external crates or intermediate
+Linux instance.
 
-The first milestone is a RAM-only handoff. Firmware loads k0, a Linux
-kernel, an initramfs and a device tree. k0 checks the kernel header and
-updates a test marker in the firmware-provided tree. It then jumps to
-the embedded kernel in place. There is no intermediate Linux instance.
+The first port is the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
+loads k0, a standalone zImage, an initramfs and a device tree into RAM.
+k0 validates the image and tree, updates a handoff marker and enters
+Linux in place. Optional checks read eMMC, locate a named GPT partition
+and exercise the running display.
+
+- [Architecture and component ownership](docs/architecture.md)
+- [Build paired test images and verify on Mocha](tools/mocha/README.md)
 
 ## Build
 
 Use GNU Make, stable Rust with Cargo (tested with Rust 1.100.1) and
-`llvm-objcopy`. Rust provides the linker. Supply a standalone ARM zImage
-without an appended device tree.
+`llvm-objcopy`. Rust supplies the linker.
 
 ```sh
 rustup target add armv7a-none-eabi
@@ -19,40 +24,27 @@ make host-test
 make ZIMAGE=/path/to/zImage
 ```
 
-The only available board is selected automatically. Set `BOARD=<name>`
-to choose a port explicitly. The output under `out/<board>/` contains
-`k0.bin`, `k0.elf` and `k0.map`. The binary already includes the zImage.
-Without `ZIMAGE` the build produces a stub that stops before handoff.
+Make selects the only available board automatically. Set `BOARD=mocha`
+to select it explicitly. The default modules are `storage` and `display`.
+Use a space-separated list to change the selection without editing code.
 
-## Ports
+```sh
+make MODULES=storage ZIMAGE=/path/to/zImage
+make MODULES=display ZIMAGE=/path/to/zImage
+make MODULES= ZIMAGE=/path/to/zImage
+```
 
-| Board | Architecture | Test |
-| --- | --- | --- |
-| Xiaomi Mi Pad (`mocha`) | ARMv7-A | [RAM handoff, eMMC read and display checks](tools/mocha/README.md) |
+Each build produces one image in `out/<board>/`. The directory contains
+`k0.bin` (including the zImage), `k0.elf` and `k0.map`. Without `ZIMAGE`
+the result stops before handoff. The raw binary needs packaging before
+a temporary RAM boot.
 
-## Layout
+## Development status
 
-The loader uses `no_std` Rust with no allocator or external crates.
-`src/lib.rs` forbids unsafe code and runs on the host for tests. The
-freestanding binary in `src/main.rs` connects it to ARM assembly, firmware
-memory and volatile register access. `build.rs` selects the linker script
-and tracks the kernel file embedded by the binary.
-
-- `src/boot/` checks input addresses and memory ranges.
-- `src/linux/` handles the zImage and FDT formats.
-- `src/arch/` supplies entry code and the calling convention for Linux.
-- `src/board/` describes each board's RAM limits, layout and firmware inputs.
-- `src/drivers/` contains the single-block MMC and display drivers.
-- `src/storage/` checks both GPT copies and limits reads to a named partition.
-- `src/soc/` supplies clock, timer and register definitions.
-- `tests/integration/` executes the assembled image in an ARM emulator.
-
-## Limits
-
-This is a development probe for trusted inputs. The DTB must contain
-the dedicated test property described in the port instructions. The
-default probe changes one byte in RAM. Opt-in diagnostics can read an
-eMMC sector, locate a partition and exercise an already running display. k0 still starts
-the embedded kernel and does not authenticate images or implement
-recovery. A rejected boot input leaves the CPU waiting.
-The raw binary is not a flashable boot image.
+The current port expects trusted firmware inputs and a dedicated
+`/chosen/k0,probe` marker. The storage path checks both GPT copies and
+reads one sector relative to a partition. Linux still comes from RAM.
+There is no filesystem reader, persistent installation, image
+authentication or automatic recovery yet. Invalid boot inputs leave
+the CPU waiting. Use the paired test procedure and keep a way to
+return to fastboot.

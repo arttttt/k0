@@ -1,5 +1,10 @@
 # Temporary RAM boot on Xiaomi Mi Pad
 
+See the [build options](../../README.md#build) and
+[architecture](../../docs/architecture.md). Use the default build for
+all checks below. A build with a module omitted skips the corresponding
+hardware checks even if the packaged DTB requests them.
+
 Use an ARM32 Linux test build with a standalone initramfs and USB CDC ACM
 control. The probe expects a trusted firmware entry in privileged ARM state
 with the MMU and data cache off. The payload must be 8-byte aligned and
@@ -86,10 +91,15 @@ the board. They do not initialize a powered-off panel or storage rail.
   k0 hides the active windows, commits two background colors for about
   two seconds each and restores the previous window options and
   background. It never writes through a firmware framebuffer pointer.
-- `--read-app` finds a unique GPT entry named `APP` on the same eMMC.
+- `--read-app` is shorthand for `--partition APP`. The packaging tool
+  places the name in `/chosen/k0,partition`. Pass `--partition NAME` to
+  check another unique GPT entry on the same eMMC. Use 1 to 36 ASCII
+  letters, digits, dots, underscores or hyphens. The legacy `k0,app`
+  output buffer and USB field names stay the same for every label.
+  Regenerate old partition probes to supply the label.
   It reads one 512-byte sector at byte offset 1024 inside the partition.
   This includes the start of the superblock on an ext4 filesystem.
-  Linux independently selects APP by PARTNAME and hashes sector 2 through
+  Linux independently selects the label by PARTNAME and hashes sector 2 through
   the partition device. Neither side mounts the filesystem.
 
 All active checks imply `--trace`. They can be used together. Before
@@ -113,7 +123,7 @@ untouched buffer does not demonstrate a read. This checks one sector
 only. The separate APP check uses the partition table. Linux still
 starts from the embedded zImage in both cases.
 
-### APP verification
+### Partition verification
 
 The reader supports GPT 1.0 with 92-byte headers, 512-byte sectors and
 up to 128 entries of 128 bytes each. It checks each header's CRC and
@@ -122,13 +132,17 @@ array metadata, byte equality of the tables and their CRC. All occupied
 ranges must fit without overlapping. If either copy is invalid or the
 name is ambiguous, the probe skips the partition and continues to Linux.
 
-Use the control and candidate with the same nonce. Require exactly one
+Use the control and candidate with the same nonce. Check that
+`linux.app.name` matches the requested label. Require exactly one
 MMC device, a 512-byte block size and `linux.app.count=1`. Compare the
 decimal `linux.app.start` and `linux.app.sectors` with slots 36 and 37
 in hexadecimal. Require slot 35 to be 1, slot 38 to be 0 and
 `k0.app.block2` to equal `linux.app.block2` from both runs. The control
 buffer must still be empty. A magic value of `ef53` at offset 56 is
 consistent with ext2/3/4. It does not establish filesystem integrity.
+Use small partition-relative offsets with the test initramfs. Its ARM
+BusyBox can truncate large byte offsets and fall back to a sequential
+read of the entire disk.
 
 ### Trace fields
 
