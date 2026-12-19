@@ -65,3 +65,5 @@ host-test:
 	out/host/boot_test
 	$(HOSTCC) $(WARN) -std=c11 -Isrc tests/unit/image_test.c $(LINUX) -o out/host/image_test
 	out/host/image_test
+	$(HOSTCC) $(WARN) -std=c11 -Isrc tests/unit/emmc_test.c src/drivers/mmc/emmc.c -o out/host/emmc_test
+	out/host/emmc_test

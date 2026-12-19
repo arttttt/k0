@@ -15,4 +15,16 @@ static inline uint32_t read32(uintptr_t addr)
     return *(volatile uint32_t *)addr;
 }
 
+#define DEFINE_WRITE(bits) \
+    static inline void write##bits(uintptr_t addr, uint##bits##_t v) \
+    { \
+        *(volatile uint##bits##_t *)addr = v; \
+        __asm__ volatile ("dsb sy" ::: "memory"); \
+    }
+
+DEFINE_WRITE(8)
+DEFINE_WRITE(16)
+DEFINE_WRITE(32)
+#undef DEFINE_WRITE
+
 #endif

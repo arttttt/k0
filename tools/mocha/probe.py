@@ -84,6 +84,7 @@ def main():
     parser.add_argument("mkbootimg", type=Path, help="legacy Python tool with --dt")
     parser.add_argument("--out", type=Path, default=Path("out/probe"))
     parser.add_argument("--trace", action="store_true", help="capture firmware hardware state")
+    parser.add_argument("--read-emmc", action="store_true", help="PIO read user LBA 1")
     args = parser.parse_args()
     build = args.build.resolve()
     recipe = build.parent.parent
@@ -118,7 +119,11 @@ def main():
         work = Path(tmp).resolve()
         initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
         (work / "init.gz").write_bytes(initrd)
-        extra = b'k0,trace = "' + b'-------- ' * 40 + b'";' if args.trace else b''
+        extra = b''
+        if args.trace or args.read_emmc:
+            extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
+        if args.read_emmc:
+            extra += b'k0,sector = [' + b'00 ' * 512 + b'];'
         overlay = b'''/dts-v1/; /plugin/;
         / { fragment@0 { target-path = "/chosen";
             __overlay__ { k0,probe = "0-%s"; %s }; }; };
