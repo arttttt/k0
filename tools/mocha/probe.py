@@ -266,6 +266,41 @@ def pack(args, bootimg, work, output, name, program, initrd, dtb, cmdline):
     print(hashlib.sha256(data).hexdigest(), image)
 
 
+def valid_path(path):
+    parts = path.split("/")
+    return (len(path) <= 255 and 2 <= len(parts) <= 9 and not parts[0]
+            and all(c not in (".", "..") and re.fullmatch(r"[a-zA-Z0-9._-]+", c)
+                    for c in parts[1:]))
+
+
+def select_kit(path, role):
+    if sys.version_info < (3, 11):
+        raise ValueError("--kits requires Python 3.11 or later")
+    import tomllib
+
+    with path.open("rb") as stream:
+        config = tomllib.load(stream)
+    roles = ("working", "trial")
+    if set(config) != {"partition", *roles} or not isinstance(config["partition"], str):
+        raise ValueError("expected partition and both working and trial tables")
+    for name in roles:
+        entry = config[name]
+        if not isinstance(entry, dict) or set(entry) != {"directory", "sha256"}:
+            raise ValueError(f"{name} requires directory and sha256")
+        directory, digest = entry["directory"], entry["sha256"]
+        if not isinstance(directory, str) or not valid_path(directory + "/latest.json"):
+            raise ValueError(f"invalid {name} directory")
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError(f"invalid {name} archive SHA-256")
+    for field in ("directory", "sha256"):
+        if config["working"][field] == config["trial"][field]:
+            raise ValueError(f"working and trial must differ in {field}")
+    selected = config[role]
+    base = selected["directory"]
+    source = [config["partition"], base + "/kernel.zip", "boot.img"]
+    return source, base + "/latest.json", bytes.fromhex(selected["sha256"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="SmokeMainline output directory")
@@ -282,6 +317,8 @@ def main():
     parser.add_argument("--member", help="read the first 4096 bytes of a stored ZIP member")
     parser.add_argument("--boot-source", nargs="+", metavar="FIELD",
                         help="validate a boot source: PARTITION PATH [MEMBER]")
+    parser.add_argument("--kits", type=Path, help="trusted TOML file describing a pair of signed kits")
+    parser.add_argument("--select", choices=("working", "trial"), help="select one kit from --kits")
     parser.add_argument("--handoff", action="store_true", help="enter the verified kernel with the USB test initramfs")
     parser.add_argument("--release-control", type=Path, metavar="DIRECTORY",
                         help="also package the signed kernel-1 with the same temporary ACM initramfs")
@@ -293,19 +330,25 @@ def main():
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    pin = None
+    if args.kits is not None or args.select is not None:
+        if not args.kits or not args.select:
+            parser.error("--kits and --select must be used together")
+        if args.boot_source or args.verify is not None or args.release_control:
+            parser.error("--kits conflicts with --boot-source, --verify and --release-control")
+        try:
+            args.boot_source, args.verify, pin = select_kit(args.kits, args.select)
+        except (OSError, ValueError) as error:
+            parser.error(f"invalid kit configuration: {error}")
     if args.release_control:
         args.acm = True
     if args.handoff:
         if not args.verify:
-            parser.error("--handoff requires --verify")
+            parser.error("--handoff requires --verify or --kits with --select")
         args.acm = True
     if args.verify is not None:
-        parts = args.verify.split("/")
         if (not args.boot_source or len(args.boot_source) != 3 or args.boot_source[2] != "boot.img"
-                or args.display or args.stage or not args.verify.startswith("/")
-                or len(args.verify) > 255 or len(parts) > 9
-                or any(c in (".", "..") or not re.fullmatch(r"[a-zA-Z0-9._-]+", c)
-                       for c in parts[1:])):
+                or args.display or args.stage or not valid_path(args.verify)):
             parser.error("--verify needs an absolute manifest path, --boot-source with boot.img and no other probe")
         args.trace = True
     if args.stage and (not args.boot_source or args.display):
@@ -322,10 +365,7 @@ def main():
     if label is not None and not re.fullmatch(r"[a-zA-Z0-9._-]{1,36}", label):
         parser.error("invalid GPT partition name")
     if path is not None:
-        parts = path.split("/")
-        if (not label or len(path) > 255 or not 2 <= len(parts) <= 9 or parts[0]
-                or any(c in (".", "..") or not re.fullmatch(r"[a-zA-Z0-9._-]+", c)
-                       for c in parts[1:])):
+        if not label or not valid_path(path):
             parser.error("expected a partition and a simple absolute path")
     if args.stream and (not args.member or args.sections or args.display):
         parser.error("--stream requires --member and excludes --sections and --display")
@@ -378,6 +418,9 @@ def main():
         if args.boot_source:
             values = b'", "'.join(field.encode("ascii") for field in args.boot_source)
             extra += b'k0,boot-source = "' + values + b'";'
+        if pin is not None:
+            extra += b'k0,archive-sha256 = [' + pin.hex(" ").encode("ascii") + b'];'
+            print(f"{args.select} {label}:{path} sha256={pin.hex()}")
         if args.handoff:
             extra += b'k0,handoff = <1>;'
         if args.verify:

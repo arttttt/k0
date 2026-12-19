@@ -53,8 +53,7 @@ fn payload(text: &str, device: &str, system: &str) -> Option<Manifest> {
     if sequence > i32::MAX as u32 {
         return None;
     }
-    let (hash, rest) = rest
-        .split_once(r#"","size":"#)?;
+    let (hash, rest) = rest.split_once(r#"","size":"#)?;
     let (size, rest) = rest.split_once(r#","system":""#)?;
     let (url, version) = rest
         .strip_prefix(system)?
@@ -168,7 +167,16 @@ mod tests {
 
     #[test]
     fn numbered_tag_must_match_a_canonical_sequence() {
-        for number in ["2", "137", "2147483647", "0", "01", "+1", "-2", "2147483648"] {
+        for number in [
+            "2",
+            "137",
+            "2147483647",
+            "0",
+            "01",
+            "+1",
+            "-2",
+            "2147483648",
+        ] {
             let text = SAMPLE
                 .replace(r#""sequence":1"#, &std::format!(r#""sequence":{number}"#))
                 .replace("kernel-1/", &std::format!("kernel-{number}/"));
