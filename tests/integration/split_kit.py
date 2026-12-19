@@ -67,7 +67,8 @@ def main(args, tmp):
         disk = release.make_volume(tmp, sectors=64 * 1024 * 1024 // 512)
         blocks = {}
         for kit in kits:
-            files = {p.name: extents(tmp, kit.path + "/" + p.name) for p in kit.folder(tmp).iterdir()}
+            files = {p.name: extents(tmp, kit.path + "/" + p.name)
+                     for p in kit.folder(tmp).iterdir() if p.stat().st_size}
             files[""] = extents(tmp, kit.path)
             blocks[kit] = files
         return disk, blocks
@@ -109,12 +110,28 @@ def main(args, tmp):
             for sibling in FILES:
                 if sibling != name:
                     assert opened.isdisjoint(files.get(sibling, set())), (case, name, sibling)
-            if name == "board.dtb" and case in ("missing-tree", "short-tree"):
+            if name == "kit.bin" and case in ("missing-kit", "empty-kit", "long-kit"):
+                assert opened.isdisjoint(files.get(name, set()))
+            elif name == "board.dtb" and case in ("missing-tree", "short-tree"):
                 assert opened.isdisjoint(files.get(name, set()))
             elif name == "board.dtb" and case == "io":
                 assert opened & files[name] and fault_block not in opened
             else:
                 assert files[name] <= opened, (case, name)
+
+    # A valid 512-byte prefix cannot authorize a larger file. Only the
+    # truncated case reaches the record's data block before rejection.
+    record = folder / "kit.bin"
+    original_record = record.read_bytes()
+    record.unlink()
+    disk, blocks = volume()
+    exercise("missing-kit")
+    for case, data in (("empty-kit", b""), ("short-kit", original_record[:-1]),
+                       ("long-kit", original_record + b"\0")):
+        record.write_bytes(data)
+        disk, blocks = volume()
+        exercise(case)
+    record.write_bytes(original_record)
 
     disk, blocks = volume()
     for kit in kits:

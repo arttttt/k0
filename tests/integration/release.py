@@ -356,7 +356,7 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         return
     reads = card.check(trace)
     early = case in ("missing-manifest", "signature", "incompatible", "substitute",
-                     "kit-mismatch", "unpinned")
+                     "kit-mismatch", "unpinned", "missing-kit", "empty-kit", "short-kit", "long-kit")
     opens = 4 if split else 2
     if early:
         opens = 1

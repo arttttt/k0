@@ -659,8 +659,9 @@ Changing just the requested record digest must accept it. The model
 also reuses the working request while the substituted trial remains on
 the same disk.
 
-For split reads the model leaves archive RAM unmapped. It checks access
-to each file, rejects mismatched pins, signatures and boards, and tests
+For split reads the model leaves archive RAM unmapped. It rejects a
+missing, empty, 511-byte or 513-byte record before reading any section.
+It checks file access, rejects mismatched pins, signatures and boards, and tests
 a damaged section, missing or truncated tree, late I/O error and rejected
 firmware arguments. The prefilled buffers distinguish an early refusal
 from clearing all three destinations after a partial load.
