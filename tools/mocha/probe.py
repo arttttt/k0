@@ -22,7 +22,7 @@ def run(*cmd, **kwargs):
     return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, **kwargs).stdout
 
 
-def ramdisk(work, obj, archive, inputs, recipe, revision):
+def ramdisk(work, obj, archive, inputs, recipe, revision, acm):
     # Repack only the standalone init, avoiding storage and module dependencies.
     cpio = gzip.decompress(archive)
     for name in ("bin/busybox", "bin/bootloader", "bin/control", "init"):
@@ -34,6 +34,12 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
             original = run("git", "-C", recipe, "show", f"{revision}:scripts/{short}")
             if data != original:
                 raise ValueError(f"Unexpected {short}")
+        if short == "init" and acm:
+            anchor = b"    unset args\n"
+            if data.count(anchor) != 1:
+                raise ValueError("Unsupported USB init")
+            helpers = Path(__file__).with_name("acm.sh").read_bytes()
+            data = data.replace(anchor, anchor + helpers + b"\n")
         if short == "busybox":
             checked(data, inputs["BUSYBOX"])
         if short == "control":
@@ -200,6 +206,7 @@ file /bin/bootloader bootloader 0755 0 0
 file /bin/control control 0644 0 0
 file /init init 0755 0 0
 """
+    run("sh", "-n", work / "init")
     run("sh", "-n", work / "control")
     return gzip.compress(run(obj / "usr/gen_init_cpio", "-t", "0", "-",
                              cwd=work, input=manifest), mtime=0)
@@ -221,6 +228,7 @@ def main():
     parser.add_argument("--member", help="read the first 4096 bytes of a stored ZIP member")
     parser.add_argument("--boot-source", nargs="+", metavar="FIELD",
                         help="validate a boot source: PARTITION PATH [MEMBER]")
+    parser.add_argument("--acm", action="store_true", help="configure a temporary ACM gadget if g_serial is absent")
     parser.add_argument("--verify", metavar="MANIFEST", help="verify a signed release and prepare its DTB")
     parser.add_argument("--stage", action="store_true", help="copy the selected image to RAM without executing it")
     parser.add_argument("--stream", action="store_true", help="read and checksum a complete ZIP member")
@@ -296,7 +304,7 @@ def main():
     output.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         work = Path(tmp).resolve()
-        initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
+        initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"], args.acm)
         (work / "init.gz").write_bytes(initrd)
         extra = b''
         if args.entry_map:
