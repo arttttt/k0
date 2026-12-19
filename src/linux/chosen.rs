@@ -1,0 +1,181 @@
+//! Populate an empty /chosen in a separate, writable copy of a release DTB.
+use core::ops::Range;
+
+const MAX_TREE: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Tree,
+    Chosen,
+    Initrd,
+    String,
+    Space,
+}
+
+fn word(data: &[u8], at: usize) -> Result<usize, Error> {
+    let bytes = data.get(at..).and_then(|b| b.first_chunk()).ok_or(Error::Tree)?;
+    Ok(u32::from_be_bytes(*bytes) as usize)
+}
+
+fn name_char(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || b",._+-".contains(&c)
+}
+
+// Walk the entire structure, including nodes after /chosen. Returning from
+// any child means that its parent's property list has already ended.
+fn insertion(data: &[u8], strings: &[u8]) -> Result<usize, Error> {
+    // DTC can reuse suffixes of names. Validate the strings block once,
+    // then allow offsets at any nonzero byte inside it.
+    if !strings.is_empty() && (!strings.ends_with(&[0])
+        || !strings.iter().all(|&c| name_char(c) || matches!(c, 0 | b'#' | b'?')))
+    {
+        return Err(Error::Tree);
+    }
+    let (mut depth, mut root, mut children) = (0usize, false, false);
+    let mut chosen = None;
+    let mut pos = 0;
+    loop {
+        let token = word(data, pos)?;
+        pos += 4;
+        match token {
+            1 => {
+                let node = &data[pos..];
+                let len = node.iter().position(|&b| b == 0).ok_or(Error::Tree)?;
+                let node = &node[..len];
+                if depth == 0 {
+                    if root || !node.is_empty() {
+                        return Err(Error::Tree);
+                    }
+                    root = true;
+                } else if node.is_empty() || node.starts_with(b"@") || node.ends_with(b"@")
+                    || !node.iter().all(|&c| c == b'@' || name_char(c))
+                {
+                    return Err(Error::Tree);
+                }
+                pos += (len + 1).next_multiple_of(4);
+                if depth == 1 && node.starts_with(b"chosen@") {
+                    return Err(Error::Chosen);
+                }
+                if depth == 1 && node == b"chosen" {
+                    if chosen.is_some() || word(data, pos)? != 2 {
+                        return Err(Error::Chosen);
+                    }
+                    chosen = Some(pos);
+                }
+                depth += 1;
+                children = false;
+            }
+            2 => {
+                depth = depth.checked_sub(1).ok_or(Error::Tree)?;
+                children = true;
+            }
+            3 if depth > 0 && !children => {
+                let len = word(data, pos)?;
+                let key = word(data, pos + 4)?;
+                if strings.get(key).is_none_or(|&b| b == 0) {
+                    return Err(Error::Tree);
+                }
+                pos += 8;
+                if len > data.len() - pos {
+                    return Err(Error::Tree);
+                }
+                pos += len.next_multiple_of(4);
+            }
+            4 => {}
+            9 if root && depth == 0 && pos == data.len() => return chosen.ok_or(Error::Chosen),
+            _ => return Err(Error::Tree),
+        }
+    }
+}
+
+fn reservations(data: &[u8]) -> Result<(), Error> {
+    for pair in data.chunks_exact(16) {
+        let start = u64::from_be_bytes(pair[..8].try_into().unwrap());
+        let size = u64::from_be_bytes(pair[8..].try_into().unwrap());
+        if start == 0 && size == 0 {
+            return Ok(());
+        }
+        if size == 0 || start.checked_add(size).is_none() {
+            return Err(Error::Tree);
+        }
+    }
+    Err(Error::Tree)
+}
+
+fn put(tree: &mut [u8], offset: usize, value: usize) {
+    tree[offset..offset + 4].copy_from_slice(&(value as u32).to_be_bytes());
+}
+
+/// Accept a packed version 17 tree followed by caller-provided capacity.
+/// On error the entire buffer, including the spare capacity, is unchanged.
+pub fn prepare(
+    tree: &mut [u8],
+    bootargs: &str,
+    initrd: Range<u32>,
+    marker: &str,
+) -> Result<usize, Error> {
+    if initrd.is_empty() || initrd.start == 0 {
+        return Err(Error::Initrd);
+    }
+    if bootargs.contains('\0') || marker.contains('\0') || marker.is_empty() {
+        return Err(Error::String);
+    }
+    let size = super::tree_size(tree, u32::MAX).map_err(|_| Error::Tree)?;
+    let blob = tree.get(..size).ok_or(Error::Tree)?;
+    let structure = word(blob, 8)?;
+    let strings = word(blob, 12)?;
+    let reserve = word(blob, 16)?;
+    if word(blob, 20)? != 17 || word(blob, 24)? != 16
+        || reserve < 40 || !reserve.is_multiple_of(8) || !structure.is_multiple_of(4)
+        || structure.checked_add(word(blob, 36)?) != Some(strings)
+        || strings.checked_add(word(blob, 32)?) != Some(size)
+    {
+        return Err(Error::Tree);
+    }
+    reservations(blob.get(reserve..structure).ok_or(Error::Tree)?)?;
+    let offset = structure + insertion(&blob[structure..strings], &blob[strings..])?;
+
+    let start = initrd.start.to_be_bytes();
+    let end = initrd.end.to_be_bytes();
+    let props: [(&[u8], &[u8], bool); 4] = [
+        (b"bootargs\0", bootargs.as_bytes(), true),
+        (b"linux,initrd-start\0", &start, false),
+        (b"linux,initrd-end\0", &end, false),
+        (b"k0,probe\0", marker.as_bytes(), true),
+    ];
+    let mut grow = 0;
+    let mut names = 0;
+    for (key, value, text) in props {
+        if value.len() > MAX_TREE {
+            return Err(Error::Space);
+        }
+        grow += 12 + (value.len() + usize::from(text)).next_multiple_of(4);
+        names += key.len();
+    }
+    let total = size + grow + names;
+    if total > tree.len() || total > MAX_TREE {
+        return Err(Error::Space);
+    }
+
+    // Every slice below was bounded above. Moving the original strings
+    // together preserves the offsets of all existing property names.
+    tree.copy_within(offset..size, offset + grow);
+    tree[offset..offset + grow].fill(0);
+    let mut pos = offset;
+    let mut key_pos = size + grow;
+    for (key, value, text) in props {
+        let len = value.len() + usize::from(text);
+        put(tree, pos, 3);
+        put(tree, pos + 4, len);
+        put(tree, pos + 8, key_pos - (strings + grow));
+        tree[pos + 12..pos + 12 + value.len()].copy_from_slice(value);
+        pos += 12 + len.next_multiple_of(4);
+        tree[key_pos..key_pos + key.len()].copy_from_slice(key);
+        key_pos += key.len();
+    }
+    put(tree, 4, total);
+    put(tree, 12, strings + grow);
+    put(tree, 32, size - strings + names);
+    put(tree, 36, strings - structure + grow);
+    Ok(total)
+}

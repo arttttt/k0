@@ -1,3 +1,4 @@
+pub mod chosen;
 mod fdt;
 
 #[cfg(feature = "ext4")]
