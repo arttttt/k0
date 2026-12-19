@@ -191,3 +191,39 @@ fn bootargs_are_bounded_by_the_property_and_invalid_input_preserves_fallback() {
         assert!(v.bootargs.is_none());
     }
 }
+
+#[test]
+fn archive_pin_requires_a_single_digest_and_verification() {
+    let name = "k0,archive-sha256";
+    let pin = (name, [0x73; 32].as_slice());
+    let request = [
+        MARKER,
+        (SOURCE, b"APP\0/trial/kernel.zip\0boot.img\0"),
+        ("k0,trace", &[0; 361]),
+        ("k0,manifest", b"/trial/latest.json\0"),
+        ("k0,verify", &[0; 40]),
+    ];
+    let mut pinned = request.to_vec();
+    pinned.push(pin);
+    let mut blob = tree(&pinned);
+    if cfg!(feature = "verify") {
+        let v = mark_handoff(&mut blob).unwrap().verification.unwrap();
+        assert_eq!(v.archive_sha256, Some([0x73; 32]));
+        assert!(!v.handoff);
+    } else {
+        assert!(mark_handoff(&mut blob).is_err());
+    }
+    let mut blob = tree(&[MARKER, pin]);
+    assert!(mark_handoff(&mut blob).is_err());
+    for bytes in [&[][..], &[0; 31], &[0; 33], pin.1] {
+        let mut props = request.to_vec();
+        if bytes == pin.1 {
+            props.push(pin);
+        }
+        props.push((name, bytes));
+        let mut blob = tree(&props);
+        let original = blob.clone();
+        assert!(mark_handoff(&mut blob).is_err());
+        assert_eq!(blob, original);
+    }
+}

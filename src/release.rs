@@ -12,6 +12,7 @@ pub struct Policy<'a> {
     pub key: &'a [u8; 32],
     pub device: &'a str,
     pub system: &'a str,
+    pub archive_sha256: Option<[u8; 32]>,
 }
 
 /// Only fetch constructs this object. Its archive is still unverified.
@@ -52,6 +53,16 @@ pub fn fetch<'a, D: ReadBlocks>(
     else {
         return Ok(None);
     };
+    // A named kit is pinned by the trusted request, even if the other
+    // directory also holds a valid signed release. Keep unpinned probes
+    // limited to the original kernel-1 profile.
+    let selected = match policy.archive_sha256 {
+        Some(expected) => signed.sha256 == expected,
+        None => signed.sequence == 1,
+    };
+    if !selected {
+        return Ok(None);
+    }
     let mut scratch = [0; 512];
     let mut file = match fs::open_with_budget(
         &mut part,

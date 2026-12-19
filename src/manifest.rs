@@ -1,4 +1,4 @@
-//! Verify the original kernel-1 latest.json. This deliberately accepts one
+//! Verify the numbered kernel release's latest.json. This deliberately accepts one
 //! serialization only. The caller still has to check the entire ZIP against
 //! the returned length and digest before using its contents.
 
@@ -7,6 +7,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Manifest {
+    pub sequence: u32,
     pub size: u32,
     pub sha256: [u8; 32],
 }
@@ -22,10 +23,12 @@ fn identifier(value: &str) -> bool {
 }
 
 // The signed URL identifies the release. Firmware never follows it.
-fn asset(url: &str) -> Option<()> {
+fn asset(url: &str, sequence: &str) -> Option<()> {
     let path = url
         .strip_prefix("https://")?
-        .strip_suffix("/releases/download/kernel-1/kernel.zip")?;
+        .strip_suffix("/kernel.zip")?
+        .strip_suffix(sequence)?
+        .strip_suffix("/releases/download/kernel-")?;
     let (host, repository) = path.split_once('/')?;
     let (owner, name) = repository.split_once('/')?;
     let valid_host = host.split('.').all(|label| {
@@ -38,17 +41,26 @@ fn payload(text: &str, device: &str, system: &str) -> Option<Manifest> {
     if !identifier(device) || !identifier(system) {
         return None;
     }
-    let (hash, rest) = text
+    let (number, rest) = text
         .strip_prefix(r#"{"component":"kernel","device":""#)?
         .strip_prefix(device)?
-        .strip_prefix(r#"","peer":"*","sequence":1,"sha256":""#)?
+        .strip_prefix(r#"","peer":"*","sequence":"#)?
+        .split_once(r#","sha256":""#)?;
+    if !matches!(number.as_bytes(), [b'1'..=b'9', ..]) {
+        return None;
+    }
+    let sequence = number.parse::<u32>().ok()?;
+    if sequence > i32::MAX as u32 {
+        return None;
+    }
+    let (hash, rest) = rest
         .split_once(r#"","size":"#)?;
     let (size, rest) = rest.split_once(r#","system":""#)?;
     let (url, version) = rest
         .strip_prefix(system)?
         .strip_prefix(r#"","url":""#)?
         .split_once(r#"","version":""#)?;
-    asset(url)?;
+    asset(url, number)?;
     let version = version.strip_suffix(r#""}"#)?;
     if !identifier(version) || !matches!(size.as_bytes(), [b'1'..=b'9', ..]) {
         return None;
@@ -66,7 +78,11 @@ fn payload(text: &str, device: &str, system: &str) -> Option<Manifest> {
     for (out, pair) in sha256.iter_mut().zip(hash.as_bytes().as_chunks::<2>().0) {
         *out = u8::from_str_radix(core::str::from_utf8(pair).ok()?, 16).ok()?;
     }
-    Some(Manifest { size, sha256 })
+    Some(Manifest {
+        sequence,
+        size,
+        sha256,
+    })
 }
 
 /// Check the exact signed bytes against the caller's trusted public key.
@@ -147,6 +163,21 @@ mod tests {
             "4294967296",
         ] {
             assert!(payload(&SAMPLE.replace("123", size), "board", "os-v1").is_none());
+        }
+    }
+
+    #[test]
+    fn numbered_tag_must_match_a_canonical_sequence() {
+        for number in ["2", "137", "2147483647", "0", "01", "+1", "-2", "2147483648"] {
+            let text = SAMPLE
+                .replace(r#""sequence":1"#, &std::format!(r#""sequence":{number}"#))
+                .replace("kernel-1/", &std::format!("kernel-{number}/"));
+            let parsed = payload(&text, "board", "os-v1");
+            if matches!(number, "2" | "137" | "2147483647") {
+                assert_eq!(parsed.unwrap().sequence, number.parse::<u32>().unwrap());
+            } else {
+                assert!(parsed.is_none());
+            }
         }
     }
 

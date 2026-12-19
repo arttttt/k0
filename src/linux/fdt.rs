@@ -22,6 +22,7 @@ pub struct PartitionProbe<'a> {
 pub struct Verification<'a> {
     pub handoff: bool,
     pub manifest: &'a str,
+    pub archive_sha256: Option<[u8; 32]>,
     pub bootargs: Option<&'a str>,
     pub args_info: [u32; 3],
     pub marker: &'a str,
@@ -72,6 +73,7 @@ struct Fields {
     handoff: bool,
     verify: Option<Range<usize>>,
     manifest: Option<Range<usize>>,
+    archive_sha256: Option<[u8; 32]>,
     args: Option<Range<usize>>,
     args_info: [u32; 3],
     initrd_start: Option<u32>,
@@ -161,6 +163,12 @@ impl Fields {
                     return None;
                 }
                 self.verify = Some(offset..offset + data.len());
+            }
+            b"k0,archive-sha256" => {
+                if !cfg!(feature = "verify") || self.archive_sha256.is_some() {
+                    return None;
+                }
+                self.archive_sha256 = Some(data.try_into().ok()?);
             }
             b"k0,manifest" => {
                 if !cfg!(feature = "verify") || self.manifest.is_some() {
@@ -421,7 +429,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             && (fields.source.is_none() || fields.trace.is_none() || fields.display))
         || (fields.plan.is_some() && !fields.sections)
         || (fields.stream && (fields.member.is_none() || fields.sections))
-        || (fields.handoff && fields.verify.is_none())
+        || ((fields.handoff || fields.archive_sha256.is_some()) && fields.verify.is_none())
         || fields.verify.is_some() != fields.manifest.is_some()
         || (fields.verify.is_some()
             && (fields.stage.is_some()
@@ -509,6 +517,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     } else {
         Some(Verification {
             handoff: fields.handoff,
+            archive_sha256: fields.archive_sha256,
             manifest,
             bootargs,
             args_info: fields.args_info,

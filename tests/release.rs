@@ -132,6 +132,7 @@ fn fetch<'a>(
         key,
         device: "mocha",
         system: "smokemainline-armhf-v1",
+        archive_sha256: None,
     };
     release::fetch(
         disk,

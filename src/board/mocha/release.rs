@@ -47,6 +47,7 @@ impl Job<'_, '_> {
             key: include_bytes!(env!("K0_PUBLIC_KEY")),
             device: "mocha",
             system: "smokemainline-armhf-v1",
+            archive_sha256: self.request.archive_sha256,
         };
         let downloaded = with_disk(controller, ready, trace, |disk, _| {
             fetch(disk, self.source, self.request.manifest, policy, |size| {
