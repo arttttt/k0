@@ -15,7 +15,7 @@ pub struct Buffers<'a> {
 }
 
 impl Buffers<'_> {
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         for part in &mut self.parts {
             part.fill(0);
         }
@@ -47,7 +47,7 @@ impl Buffers<'_> {
     }
 }
 
-fn copy<'a, R: ReadAt>(
+pub(crate) fn copy<'a, R: ReadAt>(
     image: &mut R,
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
 ) -> Result<Option<Buffers<'a>>, R::Error> {
@@ -64,11 +64,11 @@ fn copy<'a, R: ReadAt>(
         return Ok(None);
     };
     for (part, section) in buffers.parts.iter_mut().zip(sections) {
-        if part.len() != section.size as usize {
+        let Some(dst) = part.get_mut(..section.size as usize) else {
             buffers.clear();
             return Ok(None);
-        }
-        if let Err(e) = image.read_at(section.offset, part) {
+        };
+        if let Err(e) = image.read_at(section.offset, dst) {
             buffers.clear();
             return Err(e);
         }
@@ -76,7 +76,7 @@ fn copy<'a, R: ReadAt>(
     let [kernel, ramdisk, tree] = &buffers.parts;
     if !linux::valid_zimage(kernel)
         || !ramdisk.starts_with(&[0x1f, 0x8b, 8])
-        || linux::tree_size(tree, layout.tree.size) != Ok(tree.len())
+        || linux::tree_size(tree, layout.tree.size) != Ok(layout.tree.size as usize)
     {
         buffers.clear();
         return Ok(None);

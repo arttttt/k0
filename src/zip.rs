@@ -20,6 +20,13 @@ pub struct Member<'a, R> {
     pub crc32: u32,
 }
 
+#[cfg(feature = "verify")]
+impl<R> Member<'_, R> {
+    pub(crate) fn offset(&self) -> u32 {
+        self.start
+    }
+}
+
 impl<R: ReadAt> ReadAt for Member<'_, R> {
     type Error = Error<R::Error>;
 

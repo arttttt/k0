@@ -12,6 +12,8 @@ pub mod fs;
 pub mod linux;
 #[cfg(feature = "verify")]
 pub mod manifest;
+#[cfg(feature = "verify")]
+pub mod release;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod probe;
 pub mod source;
