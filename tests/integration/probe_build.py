@@ -21,6 +21,36 @@ def check(directory, source, error=None):
         assert "control=0-" in result.stdout and "k0=1-" in result.stdout
 
 
+def check_kits(work):
+    config = work / "kits.toml"
+    template = f"""partition = "APP"
+[working]
+directory = "/stable"
+sha256 = "{'aa' * 32}"
+[trial]
+directory = "/next"
+sha256 = "{'bb' * 32}"
+"""
+    config.write_text(template)
+    kits = ["--kits", config]
+    request = [*kits, "--select", "working"]
+    check(work, kits, "must be used together")
+    check(work, ["--select", "trial"], "must be used together")
+    check(work, [*kits, "--select", "latest"], "invalid choice")
+    for option in (["--verify", "/other.json"], ["--boot-source", "APP", "/kernel.zip"],
+                   ["--release-control", "anything"]):
+        check(work, [*request, *option], "--kits conflicts")
+    for old, new in (("/next", "/stable"), ("/next", "/../bad"), ("/next", "relative"),
+                     ("/next", "/x/" + "y" * 241), ("bb" * 32, "aa" * 32),
+                     ("bb" * 32, "B" * 64), ("bb" * 32, "b" * 63),
+                     ("[trial]", "[other]"), ("[working]", "extra = 1\n[working]")):
+        config.write_text(template.replace(old, new))
+        check(work, request, "invalid kit configuration")
+    config.write_text(template)
+    check(work, request)
+    check(work, [*kits, "--select", "trial", "--handoff"])
+
+
 def main(zimage):
     plain = ["--boot-source", "APP", "/boot.img"]
     archive = ["--boot-source", "APP", "/kernel.zip", "boot.img"]
@@ -44,6 +74,7 @@ def main(zimage):
             if missing:
                 check(work, request, "missing features: " + missing)
             else:
+                check_kits(work)
                 for args in (plain, archive, stage, verify, direct):
                     check(work, args)
             with (output / "k0.bin").open("ab") as image:
