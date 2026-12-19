@@ -235,6 +235,34 @@ def load_payload(directory, args):
     return payload
 
 
+def make_tree(obj, work, output, name, base, kernel, bootimg, nonce, extra=b""):
+    overlay = b'''/dts-v1/; /plugin/;
+    / { fragment@0 { target-path = "/chosen";
+        __overlay__ { k0,probe = "0-%s"; %s }; }; };
+    ''' % (nonce.encode(), extra)
+    dtc = obj / "scripts/dtc"
+    run(dtc / "dtc", "-I", "dts", "-O", "dtb", "-o", work / "probe.dtbo",
+        "-", input=overlay)
+    dtb = output / (name + ".dtb")
+    run(dtc / "fdtoverlay", "-i", base, "-o", dtb, work / "probe.dtbo")
+    bootimg.validate_payloads(kernel, dtb.read_bytes())
+    return dtb
+
+
+def pack(args, bootimg, work, output, name, program, initrd, dtb, cmdline):
+    image = output / (name + ".img")
+    (work / "kernel").write_bytes(program)
+    run(sys.executable, args.mkbootimg, "--header_version", "0",
+        "--base", "0x10000000", "--pagesize", "2048",
+        "--kernel_offset", "0x8000", "--ramdisk_offset", "0x02000000",
+        "--tags_offset", "0x100", "--kernel", work / "kernel",
+        "--ramdisk", work / "init.gz", "--dt", dtb, "--cmdline", cmdline,
+        "--output", image)
+    data = image.read_bytes()
+    bootimg.verify(data, program, initrd, dtb.read_bytes(), cmdline)
+    print(hashlib.sha256(data).hexdigest(), image)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="SmokeMainline output directory")
@@ -252,6 +280,8 @@ def main():
     parser.add_argument("--boot-source", nargs="+", metavar="FIELD",
                         help="validate a boot source: PARTITION PATH [MEMBER]")
     parser.add_argument("--handoff", action="store_true", help="enter the verified kernel with the USB test initramfs")
+    parser.add_argument("--release-control", type=Path, metavar="DIRECTORY",
+                        help="also package the signed kernel-1 with the same temporary ACM initramfs")
     parser.add_argument("--acm", action="store_true", help="configure a temporary ACM gadget if g_serial is absent")
     parser.add_argument("--verify", metavar="MANIFEST", help="verify a signed release and prepare its DTB")
     parser.add_argument("--stage", action="store_true", help="copy the selected image to RAM without executing it")
@@ -260,6 +290,8 @@ def main():
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    if args.release_control:
+        args.acm = True
     if args.handoff:
         if not args.verify:
             parser.error("--handoff requires --verify")
@@ -370,28 +402,20 @@ def main():
             extra += b'k0,sections = <1>;'
         if args.member:
             extra += b'k0,member = "' + args.member.encode("ascii") + b'";'
-        overlay = b'''/dts-v1/; /plugin/;
-        / { fragment@0 { target-path = "/chosen";
-            __overlay__ { k0,probe = "0-%s"; %s }; }; };
-        ''' % (nonce.encode(), extra)
-        dtc = obj / "scripts/dtc"
-        run(dtc / "dtc", "-I", "dts", "-O", "dtb", "-o", work / "probe.dtbo",
-            "-", input=overlay)
-        dtb = output / "probe.dtb"
-        run(dtc / "fdtoverlay", "-i", build / tree, "-o", dtb, work / "probe.dtbo")
-        bootimg.validate_payloads(kernel, dtb.read_bytes())
+        dtb = make_tree(obj, work, output, "probe", build / tree, kernel, bootimg, nonce, extra)
+        if args.release_control:
+            from release_control import read_release
+
+            key = recipe / "rootfs/apps/mipad-manager/release.pub"
+            program, base, version = read_release(args.release_control, key, work, bootimg)
+            (work / "release.dtb").write_bytes(base)
+            release_tree = make_tree(obj, work, output, "release-control", work / "release.dtb",
+                                     program, bootimg, nonce)
+            pack(args, bootimg, work, output, "release-control", program, initrd,
+                 release_tree, bootimg.PUBLIC_ARGS)
+            print(version, "release-control=0-" + nonce)
         for name, program in (("control", kernel), ("k0", payload)):
-            image = output / (name + ".img")
-            (work / "kernel").write_bytes(program)
-            run(sys.executable, args.mkbootimg, "--header_version", "0",
-                "--base", "0x10000000", "--pagesize", "2048",
-                "--kernel_offset", "0x8000", "--ramdisk_offset", "0x02000000",
-                "--tags_offset", "0x100", "--kernel", work / "kernel",
-                "--ramdisk", work / "init.gz", "--dt", dtb, "--cmdline", cmdline,
-                "--output", image)
-            data = image.read_bytes()
-            bootimg.verify(data, program, initrd, dtb.read_bytes(), cmdline)
-            print(hashlib.sha256(data).hexdigest(), image)
+            pack(args, bootimg, work, output, name, program, initrd, dtb, cmdline)
     print(info["kernel_release"], "control=0-" + nonce, "k0=1-" + nonce)
 
 
