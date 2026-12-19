@@ -12,14 +12,14 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R2
 from arm_handoff import check_alignment, sections
 
 
-def gpt(corrupt):
-    entries = bytearray(128 * 128)
+def gpt(count, corrupt, mismatch):
+    entries = bytearray(count * 128)
     # Put APP last so a reader that only inspects the first block fails.
     struct.pack_into("<16s16sQQQ72s", entries, len(entries) - 128, b"type",
                      b"id", 2048, 6143, 0, "APP".encode("utf-16le"))
     header = bytearray(512)
     struct.pack_into("<8sIIIIQQQQ16sQIII", header, 0, b"EFI PART", 0x10000,
-                     92, 0, 0, 1, 0x0747bfff, 34, 0x0747bfde, b"disk", 2, 128,
+                     92, 0, 0, 1, 0x0747bfff, 34, 0x0747bfde, b"disk", 2, count,
                      128, zlib.crc32(entries))
     struct.pack_into("<I", header, 16, zlib.crc32(header[:92]))
     if corrupt:
@@ -30,13 +30,17 @@ def gpt(corrupt):
     struct.pack_into("<Q", backup, 72, 0x0747bfdf)
     struct.pack_into("<I", backup, 16, zlib.crc32(backup[:92]))
     blocks = {1: header, 0x0747bfff: backup}
-    for i in range(32):
-        blocks[i + 2] = entries[i * 512:(i + 1) * 512]
-        blocks[i + 0x0747bfdf] = blocks[i + 2]
+    for i in range((count + 3) // 4):
+        data = entries[i * 512:(i + 1) * 512]
+        # Padding outside the declared array may differ.
+        blocks[i + 2] = data.ljust(512, b"\0")
+        blocks[i + 0x0747bfdf] = data.ljust(512, b"\xff")
+    if mismatch:
+        blocks[i + 0x0747bfdf][len(data) - 1] ^= 1
     return blocks
 
 
-def check(directory, fault, corrupt=False):
+def check(directory, fault, count=128, corrupt=False, mismatch=False):
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     base, dt = 0x80a00000, 0x82000000
@@ -69,11 +73,11 @@ def check(directory, fault, corrupt=False):
     app = b"k0,app\0" in tree
     sector = bytearray(bytes(range(256)) * 2)
     struct.pack_into("<H", sector, 56, 0xef53)
-    blocks = gpt(corrupt) if app else {1: sector}
+    blocks = gpt(count, corrupt, mismatch) if app else {1: sector}
     expected = list(blocks)
     if app and b"k0,sector\0" in tree:
         expected.insert(0, 1)
-    if app and not corrupt:
+    if app and not corrupt and not mismatch:
         blocks[2050] = sector
         expected.append(2050)
     reads = []
@@ -152,9 +156,10 @@ def check(directory, fault, corrupt=False):
     result = cpu.mem_read(dt, len(tree))
     if fault:
         assert sector not in result and b"00000000 00000008 00608021" in result
-    elif corrupt:
+    elif corrupt or mismatch:
         assert sector not in result
-        assert b"00000000 -------- -------- 00000004 --------" in result
+        code = 9 if mismatch else 4
+        assert f"00000000 -------- -------- {code:08x} --------".encode() in result
     else:
         assert sector in result
         assert b"00000001 00000011 00000002 00000900 0747c000" in result
@@ -168,5 +173,7 @@ if __name__ == "__main__":
     depth = max(check(directory, fault) for fault in (False, True))
     if b"k0,app\0" in sections(directory / "control.img")[1]:
         depth = max(depth, check(directory, False, corrupt=True))
-        print("APP bounds, sector 2 and rejection of corrupt GPT verified")
+        depth = max(depth, check(directory, False, count=29))
+        depth = max(depth, check(directory, False, count=29, mismatch=True))
+        print("APP sector 2, partial tables, CRC and copy disagreement verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")
