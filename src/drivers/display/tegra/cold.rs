@@ -55,8 +55,14 @@ impl Setup {
         let stride = width.checked_mul(4)?;
         base.checked_add(u32::from(stride) * u32::from(height))?;
         let fields = [
-            mode.width, mode.height, mode.hfront, mode.hsync, mode.hback, mode.vfront,
-            mode.vsync, mode.vback,
+            mode.width,
+            mode.height,
+            mode.hfront,
+            mode.hsync,
+            mode.hback,
+            mode.vfront,
+            mode.vsync,
+            mode.vback,
         ];
         if fields.iter().any(|&v| !(1..=0x1fff).contains(&v))
             || width == 0
@@ -87,7 +93,11 @@ impl Setup {
             0,
             0,
         ];
-        Some(Self { mode, shift, window })
+        Some(Self {
+            mode,
+            shift,
+            window,
+        })
     }
 
     fn timings(&self) -> [(usize, u32); 12] {
@@ -169,8 +179,14 @@ fn run(
         dc.write(4 * reg, value);
     }
     let latched = commit(dc, timer, GENERAL_AND_A)
-        && WINDOW_A.into_iter().zip(setup.window).all(|(reg, value)| active(dc, 4 * reg) == value)
-        && setup.timings().into_iter().all(|(reg, value)| active(dc, 4 * reg) == value);
+        && WINDOW_A
+            .into_iter()
+            .zip(setup.window)
+            .all(|(reg, value)| active(dc, 4 * reg) == value)
+        && setup
+            .timings()
+            .into_iter()
+            .all(|(reg, value)| active(dc, 4 * reg) == value);
     let result = if !latched {
         Err(Error::Activate)
     } else {

@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn require_every_gate_reset_source_and_lock() {
         for (reg, mask) in [
-            (0x04, 0x1800_0000),
+            (0x04, 0x1800_0000u32),
             (0x08, 0x0101_0000),
             (0x0c, 1 << 18),
             (0x10, 0x1800_0000),

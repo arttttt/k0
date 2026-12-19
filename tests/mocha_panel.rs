@@ -4,7 +4,10 @@
 use core::cell::{Cell, RefCell};
 use k0::drivers::{
     Registers, Timer,
-    display::panel::{Dcs, sharp},
+    display::{
+        panel::sharp,
+        tegra::{Mode, command::Commands, prepare, video},
+    },
     i2c::Bus,
     pmic::palmas::{Grant, Grants, Palmas},
 };
@@ -117,30 +120,96 @@ fn grants() -> Grants {
     }
 }
 
-#[derive(Default)]
-struct Pair(Vec<u8>);
-impl Dcs for Pair {
-    type Error = ();
+// Each host shares its actual register image across calibration,
+// command transmission, video and the transition back to LP.
+struct Bank {
+    words: [Cell<u32>; 0x56],
+    packets: RefCell<Vec<u32>>,
+    calibration: bool,
+}
 
-    fn write(&mut self, command: u8, _: Option<u8>) -> Result<(), ()> {
-        self.0.push(command);
-        Ok(())
+impl Bank {
+    fn new(calibration: bool) -> Self {
+        let bank = Self {
+            words: [const { Cell::new(0) }; 0x56],
+            packets: RefCell::default(),
+            calibration,
+        };
+        if !calibration {
+            bank.words[0x0f].set(0x43);
+            bank.words[0x4b].set(0x010f_010f);
+            bank.words[0x51].set(0x1000_0000);
+        }
+        bank
     }
 }
+
+impl Registers for Bank {
+    fn read(&self, offset: usize) -> u32 {
+        let reg = offset / 4;
+        if !self.calibration && reg == 0x13 {
+            return self.words[reg].replace(0);
+        }
+        self.words[reg].get()
+    }
+
+    fn write(&self, offset: usize, value: u32) {
+        let reg = offset / 4;
+        match (self.calibration, reg) {
+            (true, 0) if value & 1 != 0 => self.words[2].set(1 << 16),
+            (true, 2) => self.words[2].set(self.words[2].get() & !value),
+            (false, 0x10) => {
+                self.words[reg].set(value);
+                self.words[0x15].set(if value & 2 == 0 { 0x400 } else { 0 });
+            }
+            (false, 0x13) => {
+                assert_eq!(self.words[0x10].get(), 1);
+                self.packets.borrow_mut().push(self.words[0x0a].get());
+                self.words[reg].set(value);
+            }
+            _ => self.words[reg].set(value),
+        }
+    }
+}
+
+const MODE: Mode = Mode {
+    width: 1536,
+    height: 2048,
+    hfront: 136,
+    hsync: 28,
+    hback: 28,
+    vfront: 14,
+    vsync: 8,
+    vback: 2,
+};
 
 #[test]
 fn command_cycle_releases_only_the_panel_supplies() {
     let (mut bus, mut gpio, clock) = (Supplies::default(), Gpio::default(), Clock::default());
     let mut pmic = Palmas::new(&mut bus, &clock, grants());
     let mut lines = panel::Power::from_idle(&mut gpio, &Mux(false), &mut pmic).unwrap();
+    let (mut mipi, mut a, mut b) = (Bank::new(true), Bank::new(false), Bank::new(false));
+    let timing = prepare::Timing::new(80_559_000, 645_000_000, 60, 0x2000).unwrap();
+    let mut lp = prepare::commands(&mut mipi, &mut a, &mut b, &clock, timing).unwrap();
     let mut panel = sharp::power_on(&mut lines, &clock).unwrap();
-    let mut commands = Pair::default();
-    panel.wake(&mut commands).unwrap();
-    assert_eq!(clock.now(), 366_500);
-    panel.sleep(&mut commands).unwrap();
+    panel.wake(&mut lp).unwrap();
+    assert_eq!(clock.now(), 376_650);
+    video::start(&mut a, &mut b, &clock, MODE).unwrap();
+    assert_eq!(a.words[0x54].get(), 0);
+    assert_eq!(b.words[0x54].get(), 768);
+    // DC is left stopped in this test. The DC model checks the interval
+    // between these calls, including the frame-end and shutdown failures.
+    video::stop(&mut a, &mut b, &clock, MODE).unwrap();
+    let mut lp = Commands::new(&mut a, &mut b, &clock).unwrap();
+    panel.sleep(&mut lp).unwrap();
     panel.power_off_after_video_stop().unwrap();
-    assert_eq!(commands.0, [0x11, 0x51, 0x55, 0x53, 0x29, 0x28, 0x10]);
-    assert_eq!(clock.now(), 646_500);
+    for host in [a, b] {
+        assert_eq!(
+            *host.packets.borrow(),
+            [0x1105, 0xff5115, 0x015515, 0x2c5315, 0x2905, 0x2805, 0x1005]
+        );
+    }
+    assert_eq!(clock.now(), 667_250);
     assert_eq!(gpio.writes.get(), 8);
     assert_eq!(*gpio.output.borrow(), [false; 4]);
     assert!(!bus.avdd && !bus.vio);
