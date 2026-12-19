@@ -5,7 +5,7 @@ import struct
 import sys
 
 import probe_image
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn import UC_PROT_READ, Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 
@@ -27,6 +27,8 @@ def exercise(payload, prefix, tree, expected, base, dtb, *, peripherals=True):
     if peripherals:
         for addr in (0x60005000, 0x60006000, 0x7000e000):
             cpu.mem_map(addr, 4096)
+        for addr in (0x6000d000, 0x70000000):  # GPIO, APB_MISC
+            cpu.mem_map(addr, 4096, UC_PROT_READ)
     for addr, data in ((base, payload), (dtb, tree)):
         cpu.mem_map(addr, (len(data) + 4095) & ~4095)
         cpu.mem_write(addr, data)
@@ -56,6 +58,12 @@ def main(directory):
     updated = tree.replace(marker, b"1" + marker[1:])
     empty = b"-------- " * 40
     snapshot = b"00000000 " * 7 + b"-------- " * 13 + b"00000000 " + b"-------- " * 19
+    if b"k0,display\0" in tree:
+        strings = struct.unpack_from(">I", tree, 12)[0]
+        key = tree.index(b"k0,display\0", strings) - strings
+        if struct.pack(">IIII", 3, 4, key, 4) in tree:
+            snapshot = (b"00000000 " * 12 + b"-------- " * 8 + b"00000000 " * 5
+                        + b"-------- " * 12 + b"00000000 " * 3)
     updated = updated.replace(empty, snapshot)
     for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
         expected = updated

@@ -11,7 +11,7 @@ from unicorn.arm_const import (
 )
 
 from emmc_tree import node
-from logo import ACCESS, CAR, DC, DISP1, HEADER, HOST1X, Head, PMC, TIMER
+from logo import ACCESS, ACTIVATE, CAR, DC, DISP1, HEADER, HOST1X, Head, PMC, TIMER
 from probe_image import sections
 from release import BASE, BOOTARGS, IN_TREE, USB_INITRD, chosen_overlay
 
@@ -26,9 +26,9 @@ NO_DC = ("dc-off", "dc-reset", "dis-off", "host-reset", "host-stuck")
 NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off",
           "lp-a-off", "lp-b-off", "lp-a-reset", "lp-b-reset", "plld-off",
           "plld-output-off", "mux-off")
-RUNNING = ("live", "host-on", "backlight-low")
-CASES = (*RUNNING, "busy", "inactive", "mode", "reset-low", "stream-off", "same-half",
-         *NO_DC, *NO_DSI)
+RUNNING = ("live", "host-on", "backlight-low", "inputs-disabled")
+CASES = (*RUNNING, "busy", "inactive", "active-stopped", "mode", "reset-low",
+         "vsp-floating", "vsn-muxed", "stream-off", "same-half", "link-error", *NO_DC, *NO_DSI)
 
 
 class Panel(Head):
@@ -48,19 +48,32 @@ class Panel(Head):
         })
         if case == "dc-off":
             self.reg[CAR + 0x10] &= ~DISP1
+        if case == "active-stopped":
+            self.active[0x032] = 0  # Snapshot sees continuous mode in the shadow bank.
+        self.original_active = self.active.copy()
         self.pins = [0xf, 0xf, 0xf, 0xf]
         if case == "reset-low":
             self.pins[0] &= ~4  # PH3 OUT
+        if case == "vsp-floating":
+            self.pins[1] &= ~2  # PI4 OE
+        if case == "vsn-muxed":
+            self.pins[2] &= ~1  # PS2 CNF
         if case == "backlight-low":
             self.pins[3] = 3  # PBB4 OUT and IN
+        if case == "inputs-disabled":
+            self.pins = [7] * 4
         for (port, bit), state in zip(PINS, self.pins):
             for i in range(4):
-                self.reg[GPIO + port + i * 0x10] = (1 << bit) if state & (1 << i) else 0
+                # Set unrelated pins high whenever the selected bit is clear.
+                value = (1 << bit) if state & (1 << i) else 0xff ^ (1 << bit)
+                self.reg[GPIO + port + i * 0x10] = value
         self.links = [[1, 0x3032, 0, 1, start, 0x03000300] for start in (0, 768)]
         if case == "same-half":
             self.links[1][4] = 0
         if case == "stream-off":
             self.links[0][1] = 0
+        if case == "link-error":
+            self.links[1][2] = 0x100
         for base, values in zip(DSI, self.links):
             self.reg.update({base + 4 * word: val for word, val in zip(WORDS, values)})
         self.before = self.reg.copy()
@@ -93,9 +106,12 @@ class Panel(Head):
         gated = self.case == "host-stuck" or (self.dc and self.case != "host-on")
         assert self.gates == ([0x320, 0x324] if gated else []), self.case
         assert self.before == self.reg and self.selector == (self.access, self.header, self.pending)
-        assert self.active == self.initial and self.shadow == self.original_shadow
+        assert self.active == self.original_active and self.shadow == self.original_shadow
         assert not self.commits and self.armed is None
         required = {GPIO + port + i * 0x10 for port, _ in PINS for i in range(4)}
+        if self.dc:
+            snapshot = (0x032, 0x036, ACCESS, ACTIVATE, HEADER, 0x402, 0x409, 0x4e4)
+            required.update(DC + 4 * word for word in snapshot)
         if self.dsi:
             required.update(base + 4 * word for base in DSI for word in WORDS)
         assert required <= self.seen, (self.case, required - self.seen)
@@ -114,7 +130,7 @@ class Panel(Head):
         registers(0, [CAR + 0x10, CAR + 4, CAR + 0x14, CAR + 0x18, PMC + 0x438, CAR + 0x164])
         registers(7, [CAR + 8, CAR + 12, CAR + 0x364, CAR + 0xd0, APB + 0x820])
         if self.dc:
-            words(12, [self.initial[0x032], self.initial[0x036], *self.selector,
+            words(12, [self.initial[0x032], self.initial[0x036], self.access, self.pending, self.header,
                        self.initial[0x402], self.initial[0x409], self.initial[0x4e4]])
         words(21, self.pins)
         if self.dsi:
@@ -123,8 +139,8 @@ class Panel(Head):
         registers(38, [CAR + 0xdc, CAR + 0x35c])
         assert int(trace[6], 16) != int(trace[20], 16)
         expected[6], expected[20] = trace[6], trace[20]
-        assert trace == expected, (self.case, [(i, a, b) for i, (a, b) in
-                                              enumerate(zip(trace, expected)) if a != b])
+        for i, (actual, wanted) in enumerate(zip(trace, expected)):
+            assert actual == wanted, (self.case, i, actual, wanted)
 
 
 def exercise(case, kernel, payload, initrd, tree, nonce):
