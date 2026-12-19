@@ -8,6 +8,12 @@ use k0::boot::Image;
 #[cfg(feature = "mocha")]
 #[path = "board/mocha/mod.rs"]
 mod board;
+#[path = "drivers/display/tegra.rs"]
+mod display;
+#[path = "drivers/mmc/tegra.rs"]
+mod sdmmc;
+#[path = "soc/tegra124/mod.rs"]
+mod soc;
 
 #[cfg(target_arch = "arm")]
 global_asm!(include_str!("arch/arm32/entry.S"), options(raw));

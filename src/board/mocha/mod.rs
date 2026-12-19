@@ -1,3 +1,5 @@
+mod probe;
+
 use core::slice;
 use k0::boot::{Error, Image};
 use k0::linux::{mark_handoff, tree_size, valid_zimage};
@@ -28,6 +30,8 @@ pub unsafe fn prepare(image: &Image, kernel: u32, dtb: u32) -> Result<(), Error>
     // SAFETY: firmware owns this tree until handoff. Its declared length fits
     // the available space, and the shared prefix borrow is finished.
     let tree = unsafe { slice::from_raw_parts_mut(dtb as *mut u8, len) };
-    mark_handoff(tree)?;
+    let fields = mark_handoff(tree)?;
+    // SAFETY: the firmware granted exclusive access until the kernel starts.
+    unsafe { probe::run(fields) };
     Ok(())
 }
