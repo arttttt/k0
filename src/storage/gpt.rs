@@ -40,7 +40,7 @@ fn lba<E>(bytes: &[u8], offset: usize) -> Result<u32, Error<E>> {
 }
 
 fn matches_name(raw: &[u8], name: &str) -> bool {
-    let utf16 = raw.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]]));
+    let utf16 = raw.as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes([p[0], p[1]]));
     utf16.take_while(|&c| c != 0).eq(name.encode_utf16())
 }
 
@@ -111,7 +111,7 @@ pub fn open<'a, D: ReadBlocks>(
         disk.read(table + (i / 4) as u32, &mut block).map_err(Error::Io)?;
         let bytes = &block[..(count - i).min(4) * 128];
         crc = crc32(crc, bytes);
-        for entry in bytes.chunks_exact(128) {
+        for entry in bytes.as_chunks::<128>().0 {
             if entry[..16] == [0; 16] {
                 continue;
             }
@@ -135,4 +135,136 @@ pub fn open<'a, D: ReadBlocks>(
     }
     let (start, end) = found.ok_or(Error::Missing)?;
     Ok(Partition { disk, start, count: end - start + 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    struct Disk {
+        header: Block,
+        entries: [Block; 2],
+        reads: Vec<u32>,
+        fail: Option<u32>,
+    }
+
+    impl ReadBlocks for Disk {
+        type Error = ();
+
+        fn sectors(&self) -> u32 {
+            4096
+        }
+
+        fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), ()> {
+            self.reads.push(lba);
+            if Some(lba) == self.fail {
+                return Err(());
+            }
+            *out = match lba {
+                1 => self.header,
+                2 | 3 => self.entries[lba as usize - 2],
+                102..=105 => [lba as u8; 512],
+                _ => panic!("unexpected sector {lba}"),
+            };
+            Ok(())
+        }
+    }
+
+    fn set(block: &mut Block, pos: usize, n: u32) {
+        block[pos..pos + 4].copy_from_slice(&n.to_le_bytes());
+    }
+
+    impl Disk {
+        fn new() -> Self {
+            let mut d = Self { header: [0; 512], entries: [[0; 512]; 2], reads: Vec::new(), fail: None };
+            d.header[..8].copy_from_slice(b"EFI PART");
+            for (off, value) in [(8, 65536), (12, 92), (24, 1), (32, 4095),
+                (40, 34), (48, 4062), (72, 2), (80, 5), (84, 128)] {
+                set(&mut d.header, off, value);
+            }
+            for (i, start) in [40, 102].into_iter().enumerate() {
+                let b = &mut d.entries[i];
+                b[0] = 1;
+                b[16] = i as u8 + 1;
+                set(b, 32, start);
+                set(b, 40, start + 3);
+                b[56..62].copy_from_slice(b"A\0P\0P\0");
+            }
+            d.entries[0][62] = b'X';
+            d.seal();
+            d
+        }
+
+        fn seal(&mut self) {
+            let crc = crc32(crc32(!0, &self.entries[0]), &self.entries[1][..128]);
+            set(&mut self.header, 88, !crc);
+            set(&mut self.header, 16, 0);
+            let sum = !crc32(!0, &self.header[..92]);
+            set(&mut self.header, 16, sum);
+        }
+
+        fn rejects(&mut self, expected: Error<()>) {
+            assert_eq!(open(self, "APP").err(), Some(expected));
+            assert!(self.reads.iter().all(|n| (1..=3).contains(n)));
+        }
+    }
+
+    #[test]
+    fn read_only_inside_the_named_partition() {
+        assert_eq!(!crc32(!0, b"123456789"), 0xcbf43926);
+        let mut d = Disk::new();
+        d.entries[1][128] = 1; // Padding outside the declared array.
+        let mut p = open(&mut d, "APP").unwrap();
+        assert_eq!((p.start(), p.sectors()), (102, 4));
+        let mut b = [0; 512];
+        for i in [0, 2, 3] {
+            p.read(i, &mut b).unwrap();
+            assert_eq!(b, [102 + i as u8; 512]);
+        }
+        for i in [4, u32::MAX] {
+            assert_eq!(p.read(i, &mut b), Err(Error::Range));
+        }
+        assert_eq!(d.reads, [1, 2, 3, 102, 104, 105]);
+    }
+
+    #[test]
+    fn reject_corruption_and_incomplete_reads() {
+        let mut d = Disk::new();
+        d.header[56] ^= 1;
+        d.rejects(Error::HeaderCrc);
+        let mut d = Disk::new();
+        d.entries[0][31] ^= 1;
+        d.rejects(Error::TableCrc);
+        for lba in 1..=3 {
+            let mut d = Disk::new();
+            d.fail = Some(lba);
+            d.rejects(Error::Io(()));
+        }
+    }
+
+    #[test]
+    fn reject_unbounded_or_ambiguous_tables() {
+        for (off, value) in [(24, 0), (32, 4094), (40, 3), (48, 4094),
+            (72, u32::MAX), (76, 1), (80, 0), (80, 129), (84, 256)] {
+            let mut d = Disk::new();
+            set(&mut d.header, off, value);
+            d.seal();
+            d.rejects(Error::Geometry);
+        }
+        for (off, value, error) in [
+            (0, 0, Error::Missing), (32, 43, Error::Overlap),
+            (32, 33, Error::Range), (36, 1, Error::Geometry),
+            (40, 101, Error::Range), (40, 4063, Error::Range),
+        ] {
+            let mut d = Disk::new();
+            set(&mut d.entries[1], off, value);
+            d.seal();
+            d.rejects(error);
+        }
+        let mut d = Disk::new();
+        d.entries[0][62] = 0;
+        d.seal();
+        d.rejects(Error::Duplicate);
+    }
 }
