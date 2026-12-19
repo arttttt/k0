@@ -68,7 +68,7 @@ def check(directory, fault):
                 put(addr, 0x01fb00f0 | (0x800 if fifo else 0))
             elif offset == 0x20:
                 assert size == 4 and fifo
-                cpu.mem_write(addr, fifo[:4])
+                cpu.mem_write(addr, bytes(fifo[:4]))
                 fifo = fifo[4:]
                 if not fifo:
                     irq |= 2
