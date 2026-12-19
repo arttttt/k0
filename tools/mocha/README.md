@@ -169,3 +169,18 @@ the full sequence with APP in the final entry and a corrupt array case.
 A successful display check requires physical confirmation as well as
 register readback. The USB connection may take several extra seconds
 to appear because the color holds happen before Linux starts.
+
+## Check module combinations
+
+Use a pair built with both `--display` and `--read-app`. From the
+repository root, run the following in the Unicorn environment.
+
+```sh
+python3 -B tests/integration/modules.py "out/probe/$NONCE" "$BUILD/zImage"
+```
+
+This rebuilds each module combination, verifies the linker map on
+cache hits and runs the ARM binary with omitted devices left unmapped.
+The last build restores the default modules. For a synthetic GPT label
+other than APP, pass the same label as the second argument to
+`tests/integration/emmc.py`.

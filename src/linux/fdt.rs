@@ -62,18 +62,21 @@ impl Fields {
                 }
                 self.marker = Some(offset);
             }
+            #[cfg(any(feature = "storage", feature = "display"))]
             b"k0,trace" => {
                 if self.trace.is_some() || data.len() != 361 || data[360] != 0 {
                     return None;
                 }
                 self.trace = Some(offset..offset + 360);
             }
+            #[cfg(feature = "storage")]
             b"k0,sector" => {
                 if self.sector.is_some() || data.len() != 512 {
                     return None;
                 }
                 self.sector = Some(offset..offset + 512);
             }
+            #[cfg(feature = "storage")]
             b"k0,partition" => {
                 let name = data.strip_suffix(&[0])?;
                 if self.label.is_some()
@@ -86,12 +89,14 @@ impl Fields {
                 }
                 self.label = Some(offset..offset + name.len());
             }
+            #[cfg(feature = "storage")]
             b"k0,app" => {
                 if self.app.is_some() || data.len() != 512 {
                     return None;
                 }
                 self.app = Some(offset..offset + 512);
             }
+            #[cfg(feature = "display")]
             b"k0,display" => {
                 if self.display || data != [0, 0, 0, 1] {
                     return None;
@@ -186,14 +191,17 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "storage")]
     #[test]
     fn bounded_partition_selection() {
+        let mut too_long = [b'x'; 38];
+        too_long[37] = 0;
         for bad in [
             b"\0".as_slice(),
             b"no-terminator",
             b"a/b\0",
             b"a\0b\0",
-            &[b'x'; 38],
+            &too_long,
         ] {
             assert!(
                 Fields::default()

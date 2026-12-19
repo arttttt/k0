@@ -1,5 +1,9 @@
 BOARD ?= $(notdir $(patsubst %/board.mk,%,$(wildcard src/board/*/board.mk)))
 MODULES ?= storage display
+ifneq ($(filter-out storage display,$(MODULES)),)
+$(error Unknown module in MODULES=$(MODULES))
+endif
+FEATURES := $(sort $(MODULES))
 OBJCOPY ?= llvm-objcopy
 CARGO ?= cargo
 export ZIMAGE
@@ -23,15 +27,19 @@ OUT := out/$(BOARD)
 CARGO_TARGET_DIR := $(CURDIR)/out/cargo
 export CARGO_TARGET_DIR
 RELEASE := $(CARGO_TARGET_DIR)/$(TARGET)/release
+empty :=
+space := $(empty) $(empty)
+# Cargo can reuse different feature sets without invoking the linker again.
+MAP := $(RELEASE)/k0-$(subst $(space),-,$(strip $(BOARD) $(FEATURES))).map
 
 all:
 	@mkdir -p $(OUT)
-	$(CARGO) rustc --locked --release --target $(TARGET) --no-default-features --features "$(BOARD) $(MODULES)" --bin k0 -- \
-		-C link-arg=-Map=$(RELEASE)/k0.map
+	$(CARGO) rustc --locked --release --target $(TARGET) --no-default-features --features "$(BOARD) $(FEATURES)" --bin k0 -- \
+		-C link-arg=-Map=$(MAP)
 	cp $(RELEASE)/k0 $(OUT)/k0.elf
-	cp $(RELEASE)/k0.map $(OUT)/k0.map
+	cp $(MAP) $(OUT)/k0.map
 	$(OBJCOPY) -O binary $(OUT)/k0.elf $(OUT)/k0.bin
 endif
 
 host-test:
-	$(CARGO) test --locked --lib
+	$(CARGO) test --locked --lib --no-default-features --features "$(FEATURES)"

@@ -1,3 +1,4 @@
+use super::Trace;
 use crate::drivers::{
     Timer,
     mmc::{
@@ -5,7 +6,6 @@ use crate::drivers::{
         tegra::{Controller, Port, Status},
     },
 };
-use super::Trace;
 use crate::linux::PartitionProbe;
 use crate::storage::{Block, ReadBlocks, gpt};
 
