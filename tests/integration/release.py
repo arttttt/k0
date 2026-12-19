@@ -32,7 +32,7 @@ SHA256 = "c48fd1adc97a6ad92af7e352379b171f0d79a7cbb89aeab96a01a6eb78c24023"
 KIT = "/" + str(Path(FILE).parent)
 
 
-def firmware(tmp, tree, initrd, raw, duplicate, kit=KIT):
+def chosen_overlay(tmp, tree, initrd, raw, duplicate=False):
     # A byte array keeps missing terminators and padding visible to the parser.
     prop = f"bootargs = [{raw.hex(' ')}];" if raw else ""
     if duplicate:
@@ -54,6 +54,11 @@ def firmware(tmp, tree, initrd, raw, duplicate, kit=KIT):
         # fdtoverlay would merge equal names. Rename the second one afterwards.
         assert tree.count(b"twinargs\0") == 1
         tree = tree.replace(b"twinargs\0", b"bootargs\0")
+    return tree
+
+
+def firmware(tmp, tree, initrd, raw, duplicate, kit=KIT):
+    tree = chosen_overlay(tmp, tree, initrd, raw, duplicate)
     assert b"k0,boot-source\0" in tree and b"k0,manifest\0" in tree
     assert b"APP\0" + kit.encode() + b"/kernel.zip\0boot.img\0" in tree
     assert kit.encode() + b"/latest.json\0" in tree
@@ -223,7 +228,7 @@ def check_control(directory, image, initrd):
     print("Release control matches the signed kernel, command and DTB plus the nonce")
 
 
-def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest):
+def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
     assert (k, r, d) == (7944712, 1784193, 84727)
@@ -243,7 +248,7 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
     dts = subprocess.check_output(["dtc", "-qqq", "-I", "dtb", "-O", "dts", path],
                                   text=True)
     chosen = dts.split("\n\tchosen {", 1)[1].split("\n\t};", 1)[0].strip().splitlines()
-    args = image[64:576].split(b"\0", 1)[0].decode() + " " + PLATFORM
+    args = image[64:576].split(b"\0", 1)[0].decode() + " " + platform
     start, end = (USB_INITRD, USB_INITRD + len(initrd)) if handoff else (RAMDISK, 0x84947981)
     assert [line.strip() for line in chosen] == [
         f'bootargs = "{args}";',
@@ -272,7 +277,7 @@ def check_firmware(tree, incoming, nonce, embedded, payload_size):
 
 
 def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status,
-        *, kit=KIT, digest=SHA256):
+        *, kit=KIT, digest=SHA256, platform=PLATFORM):
     tree = firmware(tmp, tree, initrd, raw, status == 2, kit)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     card = Card(disk, case == "io")
@@ -317,7 +322,7 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
     assert [int(t, 16) for t in trace[35:38]] == info, (case, trace)
     assert int(trace[39], 16) == (4 if success else 2 if case == "archive" else 1)
     if success:
-        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd, digest)
+        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd, digest, platform)
     else:
         assert report == bytes(40)
     if status != 1:

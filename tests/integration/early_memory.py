@@ -1,0 +1,163 @@
+"""Replay the kernel-1 ARM Image through the release of early boot memory."""
+
+import argparse
+import hashlib
+import io
+import os
+from pathlib import Path
+import struct
+import tempfile
+import zipfile
+import zlib
+
+from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM
+from unicorn.arm_const import (
+    UC_CPU_ARM_CORTEX_A15, UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,
+    UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+)
+
+from probe_image import sections
+import release
+
+
+# Linux 7.3.9-smoke-f4277af8b3ed only. Addresses from the Image's kallsyms.
+IMAGE_SHA256 = "40bcad1cb014f7d8e0926385dfe31f18584bdb5dff8a0a06c2a6df4deb1f5442"
+SMC = 0xc0126c20 + 12  # SMC instruction in __arm_smccc_smc
+ADD_RANGE = 0xc0324c18
+ALLOC_OR_PANIC = 0xc111da20
+CMDLINE_CALLERS = (0xc1100a70, 0xc1100a94)  # return addresses in setup_command_line
+FREE_PAGES = 0xc111cfa8  # __free_pages_core
+STOP = 0xc111e440  # kmem_cache_init, after memblock_free_all
+PANIC = 0xc01026f8
+PAGE = 4096
+CMA = 64 << 20
+RAM = 2006 << 20
+
+
+def regions(cpu, address):
+    # 32-bit struct memblock_type and non-NUMA struct memblock_region.
+    count, capacity, total, pointer = struct.unpack("<4I", cpu.mem_read(address, 16))
+    assert 0 < count <= capacity <= 128
+    data = cpu.mem_read(pointer - 0x40000000, 12 * count)
+    ranges = list(struct.iter_unpack("<3I", data))
+    assert sum(size for _, size, _ in ranges) == total
+    return ranges
+
+
+def pages(start, length):
+    return range(start // PAGE, (start + length + PAGE - 1) // PAGE)
+
+
+def measure(image, initrd, tree, address, arg_size):
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
+    cpu.mem_map(0x80000000, 0x80000000)
+    cpu.mem_map(0x40000000, 0x40000)  # IRAM for the CPU reset handler
+    cpu.mem_map(0x6000c000, PAGE)
+    cpu.mem_map(0x6000f000, PAGE)
+    pc = 0x80008000
+    cpu.mem_write(pc, image)
+    cpu.mem_write(address, tree)
+    cpu.mem_write(release.USB_INITRD, initrd)
+    cpu.reg_write(UC_ARM_REG_CPSR, 0xd3)
+    cpu.reg_write(UC_ARM_REG_R1, 0xffffffff)
+    cpu.reg_write(UC_ARM_REG_R2, address)
+
+    additions, copies, freed = [], [], []
+
+    def observe(uc, at, size, data):
+        if at == ADD_RANGE:
+            additions.append(tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2)))
+        elif at == FREE_PAGES:
+            freed.append(1 << uc.reg_read(UC_ARM_REG_R1))
+        elif uc.reg_read(UC_ARM_REG_LR) in CMDLINE_CALLERS:
+            copies.append(uc.reg_read(UC_ARM_REG_R0))
+
+    for point in (ADD_RANGE, ALLOC_OR_PANIC, FREE_PAGES):
+        cpu.hook_add(UC_HOOK_CODE, observe, begin=point, end=point)
+    cpu.ctl_exits_enabled(True)
+    cpu.ctl_set_exits([STOP, SMC, PANIC])
+    # Emulate PSCI 0.2 and an unsupported MIGRATE_INFO_TYPE query.
+    for expected, result in [(0x84000000, 2), (0x84000006, 0xffffffff)]:
+        cpu.emu_start(pc, 0, timeout=10_000_000)
+        assert cpu.reg_read(UC_ARM_REG_PC) == SMC and cpu.reg_read(UC_ARM_REG_R0) == expected
+        cpu.reg_write(UC_ARM_REG_R0, result)
+        pc = SMC + 4
+    cpu.emu_start(pc, 0, timeout=10_000_000)
+    assert cpu.reg_read(UC_ARM_REG_PC) == STOP
+    assert copies == [arg_size, arg_size], copies
+
+    # The first addition is the RAM bank. The next memblock_type is reserved.
+    memory = additions[0][0] - 0x40000000
+    banks = regions(cpu, memory)
+    reserved = regions(cpu, memory + 20)
+    assert sum(size for _, size, _ in banks) == RAM
+    assert (address, len(tree), 0) in reserved
+    assert (0xf9400000, CMA, 32) in reserved
+    used = set()
+    for start, length, flags in banks:
+        if flags & 4:  # MEMBLOCK_NOMAP
+            used.update(pages(start, length))
+    for start, length, _ in reserved:
+        used.update(pages(start, length))
+    assert len(used) + sum(freed) == RAM // PAGE
+    kib = (RAM - CMA - sum(freed) * PAGE) // 1024
+    print(f"r2={address:#x} fdt={len(tree)} copies={copies} freed={sum(freed)} reserved={kib} KiB")
+    return kib, used
+
+
+def compare(tmp, pair):
+    zimage, initrd, control = sections(pair / "release-control.img")
+    image = zlib.decompress(zimage[zimage.index(b"\x1f\x8b\x08"):], 31)
+    if hashlib.sha256(image).hexdigest() != IMAGE_SHA256:
+        raise ValueError("This memory model requires the original kernel-1 Image")
+    kernel, other, tree = sections(pair / "control.img")
+    payload, ramdisk, request = sections(pair / "k0.img")
+    assert initrd == other == ramdisk and request == tree and payload.endswith(kernel)
+    archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
+    manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
+    with zipfile.ZipFile(io.BytesIO(archive)) as package:
+        boot = package.read("boot.img")
+    release.check_control(pair, boot, initrd)
+
+    # Reproduce the measured property length without storing a device serial.
+    platform = release.PLATFORM.replace("TEST", "TEST0001")
+    short = boot[64:576].split(b"\0", 1)[0] + b" " + platform.encode() + b"\0"
+    long = short[:-1].ljust(937, b" ")
+    args = argparse.Namespace(directory=pair, handoff=True)
+    release.run(tmp, args, kernel, payload, tree, boot, initrd, release.volume(tmp, manifest, archive),
+                "ebt-length", long, 1, platform=platform)
+    direct = (tmp / "out.dtb").read_bytes()
+    assert len(direct) == 84997 and short in direct
+
+    def padded(raw, size):
+        blob = bytearray(release.chosen_overlay(tmp, control, initrd, raw))
+        assert len(blob) <= size
+        struct.pack_into(">I", blob, 4, size)
+        return bytes(blob).ljust(size, b"\0")
+
+    def check(blob, address, raw, expected):
+        kib, used = measure(image, initrd, blob, address, len(raw))
+        assert kib == expected, (kib, expected)
+        return used - set(pages(address, len(blob)))
+
+    # Remove the DTB pages before comparing all remaining page numbers.
+    small = check(direct, release.TREE, short, 39424)
+    assert check(direct, release.IN_TREE, short, 39424) == small
+    expanded = len(control) + 2048
+    assert expanded == 86808
+    assert check(padded(short, expanded), release.IN_TREE, short, 39428) == small
+    large = check(padded(long, expanded), release.IN_TREE, long, 39432)
+    assert large == small | {0xaef05000 // PAGE} and len(large) == len(small) + 1
+    assert check(padded(long, 21 * PAGE), release.IN_TREE, long, 39428) == large
+    assert check(padded(long, expanded), release.TREE, long, 39432) == large
+    for length, expected, layout in [(704, 39428, small), (705, 39432, large)]:
+        raw = short[:-1].ljust(length, b" ")
+        assert check(padded(raw, expanded), release.IN_TREE, raw, expected) == layout
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    with tempfile.TemporaryDirectory() as work:
+        compare(Path(work), parser.parse_args().directory)
