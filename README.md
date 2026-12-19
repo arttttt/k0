@@ -30,7 +30,7 @@ C11 compiler selected with `HOSTCC`.
 
 | Board | Architecture | Test |
 | --- | --- | --- |
-| Xiaomi Mi Pad (`mocha`) | ARMv7-A | [Temporary RAM boot and USB verification](tools/mocha/README.md) |
+| Xiaomi Mi Pad (`mocha`) | ARMv7-A | [RAM handoff, eMMC read and display checks](tools/mocha/README.md) |
 
 ## Layout
 
@@ -38,12 +38,16 @@ C11 compiler selected with `HOSTCC`.
 - `src/linux/` embeds the kernel and handles the zImage and FDT formats.
 - `src/arch/` supplies entry code and the calling convention for Linux.
 - `src/board/` describes each board's RAM limits, layout and firmware inputs.
+- `src/drivers/` contains the single-block MMC and display drivers.
+- `src/soc/` supplies clock, timer and register definitions.
 - `tests/` covers the common code and the assembled ARM handoff.
 
 ## Limits
 
 This is a development probe for trusted inputs. The DTB must contain
 the dedicated test property described in the port instructions. The
-probe changes one byte in RAM. It does not authenticate images, read
-storage or implement recovery. A rejected input leaves the CPU waiting.
+default probe changes one byte in RAM. Opt-in diagnostics can read an
+eMMC sector and exercise an already running display. k0 still starts
+the embedded kernel and does not authenticate images or implement
+recovery. A rejected boot input leaves the CPU waiting.
 The raw binary is not a flashable boot image.
