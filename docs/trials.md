@@ -1,10 +1,37 @@
 # Automatic boot trials
 
-**Status** — host model only. The firmware still uses [manual selection](../tools/mocha/README.md#manual-kit-selection)
-and read-only storage. Run `cargo test --locked --no-default-features --test trial`
-to exercise the [state transitions](../tests/trial.rs).
+## Current RAM test
 
-## Decisions and owners
+The operator [selects one role](../tools/mocha/README.md#manual-kit-selection)
+when packaging a temporary RAM image. k0 verifies the selected kit and
+reads storage without writing to it. A rejected kit starts the embedded
+USB kernel. A hang can require a manual reset. Returning to the working
+kit requires booting its RAM image. The device stores no selection,
+attempt count or confirmation.
+
+Both roles in `kits.toml` use the same format and distinct directories.
+
+| Format | `sha256` | `kit_sha256` |
+| --- | --- | --- |
+| ZIP | SHA-256 of the entire original `kernel.zip` | Omitted |
+| Split | SHA-256 of the ZIP used to produce this kit | SHA-256 of all 512 bytes of the signed `kit.bin` |
+
+The ZIP digests must differ between `working` and `trial`. Two descriptions
+of one ZIP cannot stand in for two releases. Split roles also require
+distinct descriptor digests. The [descriptor](kit-layouts.md#experimental-kitbin-v1)
+signature covers the first 448 bytes. The descriptor digest covers those
+bytes **and** the 64-byte signature. For split kits, k0 compares the
+trusted ZIP digest to the value in the signed descriptor. It reads the
+three files directly without opening the ZIP.
+
+## Proposed automatic trials
+
+The remaining sections describe a [host model](../tests/trial.rs).
+Run `cargo test --locked --no-default-features --test trial` to exercise
+it. The model accepts verified digests as inputs and represents two
+durable records in memory. It performs no device I/O.
+
+### Decisions and owners
 
 | Event | Writer | Durable effect |
 | --- | --- | --- |
@@ -14,13 +41,14 @@ to exercise the [state transitions](../tests/trial.rs).
 | Confirm the current trial | Linux health service | Mark that exact attempt confirmed. Future automatic boots select that release. |
 | Manually boot the old working kit | None | Bypass automatic selection for one boot. Leave both records unchanged. |
 
-A trusted plan identifies the installation epoch, the SHA-256 of each
-archive and the attempt limit. Reinstalling the same bytes must allocate
-a fresh epoch. The model uses two attempts as an example. The mutable
-record repeats the plan and adds a spent count and a confirmation bit.
-A count alone cannot identify a boot across installations.
+A trusted plan identifies the installation epoch, the digest or digest
+pair for each role and the attempt limit. Reinstalling the same bytes
+must allocate a fresh epoch. The model uses two attempts as an example.
+Each mutable record repeats the plan and adds a spent count and a
+confirmation bit. Changing either role's `kit_sha256` invalidates the
+previous records even when both copies agree and both ZIPs are unchanged.
 
-## Boot and confirmation
+### Boot and confirmation
 
 1. An explicit working request takes precedence. Automatic selection
    requires two matching valid records for the trusted plan. On missing,
@@ -37,9 +65,10 @@ A count alone cannot identify a boot across installations.
    boot as `Reset`. A failed arm can consume an attempt.
 4. Only the trial handoff carries a ticket for this boot. The ticket
    identifies the plan and the new spent count. Linux must compare it
-   with the current pending record and the running kit. The health
-   service checks the expected kernel release, matching modules, root
-   filesystem and required services before confirming. Neither a k0
+   with the current pending record and the running kit. For a split
+   trial, the running kit must match both `sha256` and `kit_sha256`.
+   The health service checks the expected kernel release, matching
+   modules, root filesystem and required services before confirming. Neither a k0
    marker nor opening a watchdog proves that this succeeded.
 5. The health service commits confirmation once before handing normal
    watchdog maintenance to the system. Expired, repeated, wrong-kit and
@@ -53,7 +82,7 @@ can leave the scheduler and watchdog feeder running. The feeder must
 stop at the deadline unless the health check has completed. Suspend
 during a pending trial would also need explicit handling.
 
-## Interrupted writes
+### Interrupted writes
 
 The model requires two independently durable copies. Commit the first,
 flush, commit the second, flush, then verify both. A torn or unreadable
@@ -74,7 +103,7 @@ model assumes one writer at a time, independent failures and trustworthy
 flushes. It cannot detect coordinated replay of both copies or establish
 physical eMMC write guarantees.
 
-## Before enabling on a board
+### Before enabling on a board
 
 - Establish a trusted source for the plan, a per-boot ticket transport
   and a way to verify the running release. The model passes these values

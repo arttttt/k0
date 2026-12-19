@@ -3,19 +3,56 @@
 
 type Digest = [u8; 32];
 
+// Inputs from verification. For split kits, kit_sha256 covers all 512 bytes
+// of kit.bin, including the signature. sha256 always identifies the ZIP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Kit {
+    sha256: Digest,
+    kit_sha256: Option<Digest>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Plan {
     epoch: u64,
-    working: Digest,
-    trial: Digest,
+    working: Kit,
+    trial: Kit,
     limit: u8,
+}
+
+impl Plan {
+    fn valid(self) -> bool {
+        self.working.sha256 != self.trial.sha256
+            && match (self.working.kit_sha256, self.trial.kit_sha256) {
+                (None, None) => true,
+                (Some(working), Some(trial)) => working != trial,
+                _ => false,
+            }
+    }
 }
 
 const PLAN: Plan = Plan {
     epoch: 7,
-    working: [1; 32],
-    trial: [2; 32],
+    working: Kit {
+        sha256: [1; 32],
+        kit_sha256: Some([11; 32]),
+    },
+    trial: Kit {
+        sha256: [2; 32],
+        kit_sha256: Some([12; 32]),
+    },
     limit: 2,
+};
+
+const ZIP_PLAN: Plan = Plan {
+    working: Kit {
+        kit_sha256: None,
+        ..PLAN.working
+    },
+    trial: Kit {
+        kit_sha256: None,
+        ..PLAN.trial
+    },
+    ..PLAN
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +88,12 @@ const CUTS: [Fault; 6] = [
 
 impl Store {
     fn installed() -> Self {
+        Self::for_plan(PLAN)
+    }
+
+    fn for_plan(plan: Plan) -> Self {
         let ready = Record {
-            plan: PLAN,
+            plan,
             spent: 0,
             confirmed: false,
         };
@@ -65,7 +106,7 @@ impl Store {
         };
         (a == b
             && a.plan == plan
-            && plan.working != plan.trial
+            && plan.valid()
             && a.spent <= plan.limit
             && (!a.confirmed || a.spent > 0))
             .then_some(a)
@@ -129,8 +170,9 @@ fn service_watchdog(elapsed: u32, feeder_alive: bool) -> bool {
 
 fn confirm(
     store: &mut Store,
+    plan: Plan,
     ticket: Record,
-    running: Digest,
+    running: Kit,
     healthy: bool,
     elapsed: u32,
     fault: Fault,
@@ -140,7 +182,7 @@ fn confirm(
         || ticket.confirmed
         || ticket.spent == 0
         || ticket.plan.trial != running
-        || store.load(PLAN) != Some(ticket)
+        || store.load(plan) != Some(ticket)
     {
         return false;
     }
@@ -153,8 +195,8 @@ fn confirm(
     )
 }
 
-fn report(store: &mut Store, ticket: Record, running: Digest, healthy: bool) -> bool {
-    confirm(store, ticket, running, healthy, 1, Fault::None)
+fn report(store: &mut Store, ticket: Record, running: Kit, healthy: bool) -> bool {
+    confirm(store, PLAN, ticket, running, healthy, 1, Fault::None)
 }
 
 fn choose(store: &mut Store, manual_working: bool) -> Boot {
@@ -173,6 +215,97 @@ fn trial(store: &mut Store) -> Record {
         panic!("trial was not launched");
     };
     ticket
+}
+
+#[test]
+fn zip_only_trials_still_use_the_archive_digest() {
+    let mut store = Store::for_plan(ZIP_PLAN);
+    let start = |store: &mut Store| automatic(store, ZIP_PLAN, Watchdog::Armed, Fault::None);
+    let Boot::Trial(ticket) = start(&mut store) else {
+        panic!("ZIP trial was not launched");
+    };
+    let report_zip = |store: &mut Store, running| {
+        confirm(store, ZIP_PLAN, ticket, running, true, 1, Fault::None)
+    };
+    assert!(!report_zip(&mut store, ZIP_PLAN.working));
+    assert!(!report_zip(&mut store, PLAN.trial));
+    assert!(report_zip(&mut store, ZIP_PLAN.trial));
+    assert_eq!(start(&mut store), Boot::Confirmed);
+}
+
+#[test]
+fn roles_require_one_format_and_distinct_releases() {
+    let same_zip = Plan {
+        trial: ZIP_PLAN.working,
+        ..ZIP_PLAN
+    };
+    assert!(!same_zip.valid());
+    for trial in [
+        ZIP_PLAN.trial,
+        Kit {
+            sha256: PLAN.working.sha256,
+            ..PLAN.trial
+        },
+        Kit {
+            kit_sha256: PLAN.working.kit_sha256,
+            ..PLAN.trial
+        },
+    ] {
+        let plan = Plan { trial, ..PLAN };
+        let mut store = Store::for_plan(plan);
+        assert_eq!(
+            automatic(&mut store, plan, Watchdog::Armed, Fault::None),
+            Boot::Working
+        );
+        assert!(store.load(plan).is_none());
+    }
+}
+
+#[test]
+fn split_confirmation_requires_both_digests() {
+    let mut store = Store::installed();
+    let pending = trial(&mut store);
+    for running in [
+        ZIP_PLAN.trial,
+        Kit {
+            kit_sha256: Some([13; 32]),
+            ..PLAN.trial
+        },
+        Kit {
+            sha256: [3; 32],
+            ..PLAN.trial
+        },
+    ] {
+        assert!(!report(&mut store, pending, running, true));
+        assert_eq!(store.load(PLAN), Some(pending));
+    }
+    assert!(report(&mut store, pending, PLAN.trial, true));
+}
+
+#[test]
+fn changing_either_signed_descriptor_invalidates_both_matching_records() {
+    let mut store = Store::installed();
+    let pending = trial(&mut store);
+    for working in [false, true] {
+        let mut changed = PLAN;
+        if working {
+            changed.working.kit_sha256 = Some([13; 32]);
+        } else {
+            changed.trial.kit_sha256 = Some([13; 32]);
+        }
+        assert!(changed.valid());
+        for confirmed in [false, true] {
+            let record = Record {
+                plan: changed,
+                confirmed,
+                ..pending
+            };
+            let mut copies = Store([Some(record); 2]);
+            assert!(!report(&mut copies, record, changed.trial, true));
+            assert_eq!(boot(&mut copies), Boot::Working);
+            assert_eq!(copies.0, [Some(record); 2]);
+        }
+    }
 }
 
 #[test]
@@ -228,6 +361,7 @@ fn a_live_feeder_cannot_mask_a_hung_health_service() {
     assert!(!service_watchdog(DEADLINE, true));
     assert!(!confirm(
         &mut store,
+        PLAN,
         pending,
         PLAN.trial,
         true,
@@ -276,7 +410,7 @@ fn a_cut_during_confirmation_requires_both_durable_copies() {
         let mut store = Store::installed();
         trial(&mut store);
         let last = trial(&mut store);
-        confirm(&mut store, last, PLAN.trial, true, 1, fault);
+        confirm(&mut store, PLAN, last, PLAN.trial, true, 1, fault);
         let expected = match fault {
             Fault::AfterFlush | Fault::None => Boot::Confirmed,
             _ => Boot::Working,
@@ -300,11 +434,17 @@ fn stale_or_unreadable_state_does_not_restart_the_budget() {
     for new in [
         Plan { epoch: 8, ..PLAN },
         Plan {
-            trial: [3; 32],
+            trial: Kit {
+                sha256: [3; 32],
+                ..PLAN.trial
+            },
             ..PLAN
         },
         Plan {
-            working: [3; 32],
+            working: Kit {
+                sha256: [3; 32],
+                ..PLAN.working
+            },
             ..PLAN
         },
     ] {
