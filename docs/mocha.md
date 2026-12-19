@@ -28,31 +28,25 @@ probe. In both cases the same ARM entry starts the same embedded kernel.
 
 ### Display lifetime
 
-This is the display branch of the [composition root](../src/board/mocha/mod.rs),
-with imports shortened. The storage branch uses the same timer.
-
-```rust
-let fields = inputs.probe;
-let (mut clocks, timer) = tegra124::acquire(access);
-let mut trace = Trace::start(buffer, clocks.snapshot(), timer.now());
-
-clocks.with_display(&timer, |io, dsi| {
-    let display = Display::new(io, &timer, 1536, 2048);
-    probe::display::inspect(display, dsi && fields.display, &mut trace);
-});
-```
+The [board](../src/board/mocha/mod.rs) calls
+`clocks.with_display(&timer, |io, dsi, soc| …)`. The callback receives
+exclusive access to head A, the combined gate/reset check for both DSI
+hosts and a shared SoC reference for reading memory translation state.
+It constructs `Display` with the panel size of 1536 × 2048.
 
 | Decision | Owner | Consequence |
 | --- | --- | --- |
-| Which head and panel geometry belong to this board? | [Mocha](../src/board/mocha/mod.rs) | The driver receives width and height in its constructor. |
-| Is the head accessible? | [Tegra124 clocks](../src/hardware/soc/tegra124/mod.rs) | Skip the callback if power, reset or clocks prevent access. |
-| Can the color test run? | [Display](../src/drivers/display/tegra.rs) | Check the active mode and pending updates before touching windows. |
-| Where does the result go? | [Display probe](../src/probe/display.rs) | Record the window mask, both colors, restore status and stage in slots 30–34. |
+| Is the head accessible? | [Tegra124 clocks](../src/hardware/soc/tegra124/mod.rs) | Check DISP1, the display domain and HOST1X reset. Temporarily enable HOST1X if necessary. |
+| Which operation was requested? | [Board](../src/board/mocha/mod.rs) | Dispatch the DTB request to inspection, colors or the optional logo. |
+| Can the controller use our scratch RAM? | [Logo](../src/board/mocha/logo.rs) and [entry](../src/hardware/entry.rs) | Check addressing and borrow a bounded buffer outside the live inputs. |
+| Can the current window be changed? | [Scanout](../src/drivers/display/tegra/scanout.rs) | Check both register banks and require a known linear window. Restore and verify it after presentation. |
+| Can RAM be reused? | [Board](../src/board/mocha/mod.rs) | Stop before Linux if the display might still be reading the buffer. |
 
-The display borrows `&mut R` for its registers and `&T` for time.
-The register borrow ends inside the callback. A caller cannot retain
-the display when the SoC releases the temporary HOST1X clock. After
-the callback the board can borrow the clocks for SDMMC4.
+The register borrow ends before HOST1X returns to its original state.
+The color check can run alongside SDMMC4. Inspection of window A and
+the logo each use a standalone trace and skip storage. See
+[display ownership](display.md) for the measured register values and
+the separate work required to start a powered-off panel.
 
 ## Physical layout
 

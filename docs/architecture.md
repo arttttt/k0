@@ -62,6 +62,7 @@ library
 | Check a location independent of its transport | [source](../src/source.rs) | Device access, executing an image |
 | Validate Linux images and expose bounded DTB fields | [linux](../src/linux/) | Disk reads, controller state |
 | Implement a controller or card protocol | [drivers](../src/drivers/) | GPT, paths, trace encoding |
+| Decode a bounded frame and program the display window | [drivers/display](../src/drivers/display/) | Physical RAM allocation, board wiring and image selection |
 | Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
 | Resolve a path and map file offsets to sectors | [fs](../src/fs/) | Partition selection, executable selection |
 | Resolve a stored archive member and translate byte offsets | [zip](../src/zip.rs) | Filesystem paths, boot image formats |
@@ -80,7 +81,8 @@ even if it compiles.
 | Firmware inputs | The private entry creates one `Firmware`. Its `prepare(self, …)` consumes it, checks the RAM layout and validates the image and tree. | The callback returns. It cannot retain a mutable DTB field. |
 | Peripheral access | A single `PeripheralAccess` value grants the right to acquire devices. It implements neither `Copy` nor `Clone`. | Acquisition consumes the value. |
 | Registers and time | Borrow registers exclusively for the interval in which the device can be accessed. Share the timer by immutable reference. | The enclosing callback ends before the clock owner withdraws access. |
-| Controller state | The session owns cleanup of the state it changed. | `Drop` runs on normal return and on a propagated error. Abort or a hardware hang cannot guarantee cleanup. |
+| [Display frame](display.md) | The driver borrows a frame from scratch RAM. The display controller can still read it after CPU writes stop. | Confirm restoration by reading the active window before allowing Linux to reuse RAM. An unconfirmed restore stops handoff. |
+| Storage controller state | The session owns cleanup of the state it changed. | `Drop` runs on normal return and on a propagated error. Abort or a hardware hang cannot guarantee cleanup. |
 | Storage | A partition borrows its parent and exposes offsets relative to its own start. The caller owns the output buffer. | The partition borrow ends before its parent is reused. Only a successful read defines a valid byte count. |
 
 ### Device discovery

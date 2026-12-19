@@ -1,8 +1,12 @@
+Warning: truncated output (original token count: 10120)
+Total output lines: 821
+
 # Temporary RAM boot on Xiaomi Mi Pad
 
 See the [build options](../../README.md#build) and
-[architecture](../../docs/architecture.md). Use the default build except for
-[file verification](#file-verification). Peripheral diagnostics can request checks that a
+[architecture](../../docs/architecture.md). Use the default build for basic checks.
+[Logo](#boot-logo) and [file verification](#file-verification) require
+additional modules. Peripheral diagnostics can request checks that a
 minimal build skips. A boot source, staging, verification or direct entry
 requires the corresponding modules in the binary.
 
@@ -146,7 +150,7 @@ the board. They do not initialize a powered-off panel or storage rail.
   Linux independently selects the label by PARTNAME and hashes sector 2 through
   the partition device. Neither side mounts the filesystem.
 
-All active checks imply `--trace`. They can be used together. Before
+These checks imply `--trace` and can be used together. Before
 booting, run the register models for the enabled checks. The eMMC model
 checks the command sequence and controller cleanup on success and on a
 simulated error during EXT_CSD.
@@ -420,17 +424,7 @@ Path("out/release/public.raw").write_bytes(data[12:])
 PY
 export K0_PUBLIC_KEY="$PWD/out/release/public.raw"
 export K0_TEST_KEY="$K0_PUBLIC_KEY"
-export K0_TEST_MANIFEST="$RELEASE/components/kernel-1/latest.json"
-export K0_TEST_ARCHIVE="$RELEASE/components/kernel-1/kernel.zip"
-export MODULES="verify display fast-emmc"
-make host-test
-make lint ZIMAGE="$BUILD/zImage"
-make ZIMAGE="$BUILD/zImage"
-python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --acm \
-    --verify /kernels/kernel-1/latest.json \
-    --boot-source APP /kernels/kernel-1/kernel.zip boot.img
-python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
-python3 -B tests/integration/acm.py "out/probe/$NONCE"
+export K0_TEST_MANIFEST="$RELEASE/compone…120 tokens truncated…obe/$NONCE"
 python3 -B tests/integration/emmc_tree.py "out/probe/$NONCE"
 python3 -B tests/integration/release.py "out/probe/$NONCE"
 ```
@@ -746,8 +740,8 @@ that the corresponding measurement was skipped.
 | 20 | Time after display checks |
 | 21–25 | Transport success (1), last command (11 hex for CMD17), interrupt status, card response, sector count |
 | 26–29 | Final present state, clock, end time, initial auto-command status and host control 2 |
-| 30–34 with display test | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
-| 30–33 without display test | Raw CSD TRAN_SPEED, faster clock active, CMD17 count, stack watermark in bytes for full member reads |
+| 30–34 with `--display` | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
+| 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, CMD17 count, stack watermark in bytes for full member reads |
 | 35–39 | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
 
 GPT results are 0 for success, 1 for header format, 2 for header CRC,
@@ -758,7 +752,46 @@ the full sequence with APP in the final entry and a corrupt array case.
 
 A successful display check requires physical confirmation as well as
 register readback. The USB connection may take several extra seconds
-to appear because the color holds happen before Linux starts.
+to appear because the color or logo hold happens before Linux starts.
+
+## Boot logo
+
+Use the [matched pair](#prepare-a-matched-pair) procedure with one of
+these standalone display requests. Each implies `--trace` and occupies
+slots otherwise used by storage. A matching module is required.
+
+- `--display-info` requires `display`. It reads window A without committing
+  a frame. Slots 21–23 contain MC offsets `0x010`, `0x228` and `0x240`.
+  Slots 24–39 follow the [window register list](../../src/drivers/display/tegra.rs).
+- `--logo` requires `logo`, which includes `display`. Slots 21–23 use
+  the same MC layout. Slots 30–34 report buffer address, position, size,
+  restore success and stage. Stage 1 means programming started, 2 means
+  the active window matched and 3 means the three-second hold completed.
+  Check restoration independently. The [measured trace](../../docs/display.md)
+  includes both values.
+
+Use ImageMagick 7 with SVG support and a trusted local image on the
+build host. Run the ARM tests with a Python environment containing
+Unicorn. The capture is the 512 × 256 RGBA window in the model.
+
+```sh
+export K0_LOGO="$PWD/assets/k0.svg"  # or an absolute path to a PNG
+make MODULES=logo ZIMAGE="$BUILD/zImage"
+python3 -B tools/logo.py "$K0_LOGO" out/expected.rgba --preview out/logo.png
+python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --logo
+# Set NONCE to the directory printed above.
+python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/logo.py "out/probe/$NONCE" out/expected.rgba --capture out/display.rgba
+cmp out/expected.rgba out/display.rgba
+unset K0_LOGO
+```
+
+The conversion fits the image on black and encodes runs at build time.
+Rebuild and repackage after changing the image. Boot the control and
+candidate from RAM, check the logo visually and check the new Linux
+boot ID and trace over USB. The previous firmware frame should return
+before Linux. A missing or unfamiliar display is skipped. An attempted
+restore that cannot be confirmed stops k0 before Linux can reuse the RAM.
 
 ## Check module combinations
 

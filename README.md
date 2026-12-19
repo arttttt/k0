@@ -9,10 +9,11 @@ loads k0, a standalone zImage, an initramfs and a device tree into RAM.
 k0 validates the image and tree, updates a handoff marker and enters
 Linux in place. Optional checks read eMMC, locate a named GPT partition,
 read files and stored ZIP members, stage Linux images in RAM and
-exercise the running display.
+show a logo on a running display.
 
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
+- [Display ownership, hardware results and panel startup](docs/display.md)
 - [Automatic trial policy and failure model](docs/trials.md)
 - [Kernel kit format, measurements and migration](docs/kit-layouts.md)
 - [Build paired test images and verify on Mocha](tools/mocha/README.md)
@@ -38,8 +39,14 @@ make MODULES="ext4 zip display" ZIMAGE=/path/to/zImage
 make MODULES="ext4 display" ZIMAGE=/path/to/zImage
 make MODULES=storage ZIMAGE=/path/to/zImage
 make MODULES=display ZIMAGE=/path/to/zImage
+make MODULES=logo ZIMAGE=/path/to/zImage
 make MODULES= ZIMAGE=/path/to/zImage
 ```
+
+The optional [boot logo](tools/mocha/README.md#boot-logo) pulls in
+`display`. It needs ImageMagick 7 on the build host. Set `K0_LOGO` to
+a local SVG or PNG to replace [the default](assets/k0.svg). Request
+`--logo` when packaging a test image. This requires an active panel.
 
 The optional `ext4` reader pulls in `storage`. Its tests require
 `mkfs.ext4` on a Linux host. Run `make MODULES=ext4 host-test`.
