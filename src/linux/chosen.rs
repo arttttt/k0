@@ -13,7 +13,10 @@ pub enum Error {
 }
 
 fn word(data: &[u8], at: usize) -> Result<usize, Error> {
-    let bytes = data.get(at..).and_then(|b| b.first_chunk()).ok_or(Error::Tree)?;
+    let bytes = data
+        .get(at..)
+        .and_then(|b| b.first_chunk())
+        .ok_or(Error::Tree)?;
     Ok(u32::from_be_bytes(*bytes) as usize)
 }
 
@@ -26,8 +29,11 @@ fn name_char(c: u8) -> bool {
 fn insertion(data: &[u8], strings: &[u8]) -> Result<usize, Error> {
     // DTC can reuse suffixes of names. Validate the strings block once,
     // then allow offsets at any nonzero byte inside it.
-    if !strings.is_empty() && (!strings.ends_with(&[0])
-        || !strings.iter().all(|&c| name_char(c) || matches!(c, 0 | b'#' | b'?')))
+    if !strings.is_empty()
+        && (!strings.ends_with(&[0])
+            || !strings
+                .iter()
+                .all(|&c| name_char(c) || matches!(c, 0 | b'#' | b'?')))
     {
         return Err(Error::Tree);
     }
@@ -47,7 +53,9 @@ fn insertion(data: &[u8], strings: &[u8]) -> Result<usize, Error> {
                         return Err(Error::Tree);
                     }
                     root = true;
-                } else if node.is_empty() || node.starts_with(b"@") || node.ends_with(b"@")
+                } else if node.is_empty()
+                    || node.starts_with(b"@")
+                    || node.ends_with(b"@")
                     || !node.iter().all(|&c| c == b'@' || name_char(c))
                 {
                     return Err(Error::Tree);
@@ -125,8 +133,11 @@ pub fn prepare(
     let structure = word(blob, 8)?;
     let strings = word(blob, 12)?;
     let reserve = word(blob, 16)?;
-    if word(blob, 20)? != 17 || word(blob, 24)? != 16
-        || reserve < 40 || !reserve.is_multiple_of(8) || !structure.is_multiple_of(4)
+    if word(blob, 20)? != 17
+        || word(blob, 24)? != 16
+        || reserve < 40
+        || !reserve.is_multiple_of(8)
+        || !structure.is_multiple_of(4)
         || structure.checked_add(word(blob, 36)?) != Some(strings)
         || strings.checked_add(word(blob, 32)?) != Some(size)
     {

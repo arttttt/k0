@@ -36,7 +36,16 @@ fn tree(count: usize, properties: &[(&str, &[u8])]) -> Vec<u8> {
     let len = names.len() as u32;
     blob.extend(names);
     let header = [
-        0xd00d_feed, strings + len, 72, strings, 40, 17, 16, 0, len, strings - 72,
+        0xd00d_feed,
+        strings + len,
+        72,
+        strings,
+        40,
+        17,
+        16,
+        0,
+        len,
+        strings - 72,
     ];
     for (out, word) in blob.chunks_exact_mut(4).zip(header) {
         out.copy_from_slice(&word.to_be_bytes());
@@ -93,7 +102,9 @@ fn validates_blocks_and_tokens_past_chosen_before_writing() {
         assert_unchanged(blob[..n].to_vec(), Error::Tree);
     }
     blob.extend([0xa5; 256]);
-    for i in [0, 4, 8, 12, 16, 20, 24, 32, 36, 56, 72, 76, 100, 104, 108, 112, 120, 124, 128, 138] {
+    for i in [
+        0, 4, 8, 12, 16, 20, 24, 32, 36, 56, 72, 76, 100, 104, 108, 112, 120, 124, 128, 138,
+    ] {
         let mut bad = blob.clone();
         bad[i] = 0xff;
         assert_unchanged(bad, Error::Tree);
