@@ -5,7 +5,7 @@ use core::cell::{Cell, RefCell};
 use k0::drivers::{
     Registers, Timer,
     display::{
-        panel::sharp,
+        panel::sharp::lq079l1sx01,
         tegra::{Mode, command::Commands, prepare, video},
     },
     i2c::Bus,
@@ -82,6 +82,8 @@ struct Supplies {
     writes: Vec<(u8, u8, u8)>,
     avdd: bool,
     vio: bool,
+    lost_ack: Option<usize>,
+    stuck_vio: bool,
 }
 
 impl Bus for Supplies {
@@ -105,8 +107,11 @@ impl Bus for Supplies {
         match (device, register, value) {
             (0x58, 0x52, _) => self.avdd = value & 1 != 0,
             (0x59, 0x85, 16) => self.vio = true,
-            (0x59, 0x84, 16) => self.vio = false,
+            (0x59, 0x84, 16) => self.vio = self.stuck_vio,
             _ => panic!("unexpected PMIC write"),
+        }
+        if self.lost_ack == Some(self.writes.len()) {
+            return Err(());
         }
         Ok(())
     }
@@ -191,7 +196,7 @@ fn command_cycle_releases_only_the_panel_supplies() {
     let (mut mipi, mut a, mut b) = (Bank::new(true), Bank::new(false), Bank::new(false));
     let timing = prepare::Timing::new(80_559_000, 645_000_000, 60, 0x2000).unwrap();
     let mut lp = prepare::commands(&mut mipi, &mut a, &mut b, &clock, timing).unwrap();
-    let mut panel = sharp::power_on(&mut lines, &clock).unwrap();
+    let mut panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
     panel.wake(&mut lp).unwrap();
     assert_eq!(clock.now(), 376_650);
     video::start(&mut a, &mut b, &clock, MODE).unwrap();
@@ -230,5 +235,49 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
         assert!(panel::Power::from_idle(&mut gpio, &Mux(case == 5), &mut pmic).is_none());
         assert_eq!(gpio.writes.get(), 0);
         assert!(bus.writes.is_empty());
+    }
+}
+
+#[test]
+fn shared_io_sources_are_preserved_individually() {
+    for (avdd, vio) in [(true, false), (false, true), (true, true)] {
+        let mut bus = Supplies { avdd, vio, ..Supplies::default() };
+        let (mut gpio, clock, mut access) = (Gpio::default(), Clock::default(), grants());
+        if avdd {
+            access.ldo2 = Grant::SharedActiveHigh;
+        }
+        if vio {
+            access.gpio4 = Grant::SharedActiveHigh;
+        }
+        let mut pmic = Palmas::new(&mut bus, &clock, access);
+        let mut power = panel::Power::from_idle(&mut gpio, &Mux(false), &mut pmic).unwrap();
+        let panel = lq079l1sx01::power_on(&mut power, &clock).unwrap();
+        panel.power_off_after_video_stop().unwrap();
+        assert_eq!((bus.avdd, bus.vio), (avdd, vio));
+        assert_eq!(bus.writes.len(), if avdd && vio { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn uncertain_io_write_unwinds_only_acquired_sources_in_reverse() {
+    for (write, stuck) in [(1, false), (2, false), (2, true)] {
+        let mut bus = Supplies {
+            lost_ack: Some(write),
+            stuck_vio: stuck,
+            ..Supplies::default()
+        };
+        let (mut gpio, clock) = (Gpio::default(), Clock::default());
+        let mut pmic = Palmas::new(&mut bus, &clock, grants());
+        let mut power = panel::Power::from_idle(&mut gpio, &Mux(false), &mut pmic).unwrap();
+        let err = lq079l1sx01::power_on(&mut power, &clock).err().unwrap();
+        assert_eq!(err.rollback.is_some(), stuck);
+        assert_eq!(gpio.writes.get(), 0);
+        assert_eq!((bus.avdd, bus.vio), (stuck, stuck));
+        let registers: Vec<_> = bus.writes.iter().map(|&(_, reg, _)| reg).collect();
+        match (write, stuck) {
+            (1, _) => assert_eq!(registers, [0x52, 0x52]),
+            (2, true) => assert_eq!(registers, [0x52, 0x85, 0x84]),
+            _ => assert_eq!(registers, [0x52, 0x85, 0x84, 0x52]),
+        }
     }
 }

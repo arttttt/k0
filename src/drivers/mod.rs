@@ -12,6 +12,8 @@ pub mod i2c;
 pub mod mmc;
 #[cfg(feature = "panel")]
 pub mod pmic;
+#[cfg(feature = "panel")]
+pub mod power;
 
 pub trait Registers {
     fn read(&self, offset: usize) -> u32;

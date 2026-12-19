@@ -1,7 +1,7 @@
 //! Sharp LQ079L1SX01 short writes on both links, following the tested
 //! Linux command order. No command may be sent over an active video link.
 use super::Powered;
-use crate::drivers::{Timer, display::panel::Dcs};
+use crate::drivers::{Timer, display::panel::DisplayCommandSetWriter};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
@@ -22,7 +22,11 @@ const ON: [Step; 5] = [
 ];
 const OFF: [Step; 2] = [(0x28, None, 100_000), (0x10, None, 150_000)];
 
-fn send<D: Dcs>(io: &mut D, timer: &impl Timer, commands: &[Step]) -> Result<(), Error<D::Error>> {
+fn send<D: DisplayCommandSetWriter>(
+    io: &mut D,
+    timer: &impl Timer,
+    commands: &[Step],
+) -> Result<(), Error<D::Error>> {
     for &(opcode, parameter, wait) in commands {
         io.write(opcode, parameter)
             .map_err(|e| Error::Command(opcode, e))?;
@@ -36,13 +40,13 @@ fn send<D: Dcs>(io: &mut D, timer: &impl Timer, commands: &[Step]) -> Result<(),
 impl<L, T: Timer> Powered<'_, L, T> {
     /// Run once after reset and before video. A partial failure requires
     /// recovery of both links, even if only one host reported the fault.
-    pub fn wake<D: Dcs>(&mut self, commands: &mut D) -> Result<(), Error<D::Error>> {
+    pub fn wake<D: DisplayCommandSetWriter>(&mut self, commands: &mut D) -> Result<(), Error<D::Error>> {
         send(commands, self.timer, &ON)
     }
 
     /// The caller has stopped video and turned off the external light.
     /// Keep the supplies up if the link or settling interval fails.
-    pub fn sleep<D: Dcs>(&mut self, commands: &mut D) -> Result<(), Error<D::Error>> {
+    pub fn sleep<D: DisplayCommandSetWriter>(&mut self, commands: &mut D) -> Result<(), Error<D::Error>> {
         send(commands, self.timer, &OFF)
     }
 }
@@ -83,7 +87,7 @@ mod tests {
         }
     }
 
-    impl Dcs for &Model {
+    impl DisplayCommandSetWriter for &Model {
         type Error = ();
 
         fn write(&mut self, opcode: u8, parameter: Option<u8>) -> Result<(), ()> {

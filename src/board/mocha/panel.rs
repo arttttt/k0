@@ -3,10 +3,11 @@
 use super::pins::{BL_IO, PANEL, RESET, VSN, VSP};
 use k0::drivers::{
     Registers, Timer,
-    display::panel::sharp::{Line, Lines, State},
+    display::panel::sharp::lq079l1sx01::PowerResources,
     gpio::tegra::Pin,
     i2c::Bus,
     pmic::palmas::{Level, Palmas, Rail},
+    power::{Reset, Supply},
 };
 
 pub struct Power<'a, 'b, G, M, B, T> {
@@ -19,8 +20,8 @@ impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B
     /// The caller has stopped DC, reserved the GPIOs and brought up
     /// the DSI supply. An active or unknown panel cannot enter here.
     pub fn from_idle(gpio: &'a mut G, mux: &'a M, pmic: &'a mut Palmas<'b, B, T>) -> Option<Self> {
-        let power = Self { gpio, mux, pmic };
-        if !PANEL.iter().all(|&pin| power.level(pin) == State::Low)
+        let mut power = Self { gpio, mux, pmic };
+        if !PANEL.iter().all(|&pin| power.output(pin).level() == Some(false))
             || !matches!(
                 power.pmic.state(Rail::Ldo5),
                 Ok(Level::High | Level::SharedHigh)
@@ -31,50 +32,114 @@ impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B
         Some(power)
     }
 
-    fn level(&self, (number, pad): (u8, u16)) -> State {
-        if self.mux.read(pad.into()) & (1 << 4) != 0 {
-            return State::Unknown;
-        }
-        match Pin(number).output(self.gpio) {
-            Some(true) => State::High,
-            Some(false) => State::Low,
-            None => State::Unknown,
-        }
-    }
-
-    fn supply(&mut self, rail: Rail) -> State {
-        match self.pmic.state(rail) {
-            Ok(Level::Low) => State::Low,
-            Ok(Level::High) => State::High,
-            Ok(Level::SharedHigh) => State::SharedHigh,
-            Err(_) => State::Unknown,
+    fn output(&mut self, (number, pad): (u8, u16)) -> Output<'_, G, M> {
+        Output {
+            gpio: self.gpio,
+            mux: self.mux,
+            pin: Pin(number),
+            pad,
         }
     }
 }
 
-impl<G: Registers, M: Registers, B: Bus, T: Timer> Lines for Power<'_, '_, G, M, B, T> {
-    fn backlight_off(&mut self) -> bool {
-        self.level(BL_IO) == State::Low
+struct Output<'a, G, M> {
+    gpio: &'a mut G,
+    mux: &'a M,
+    pin: Pin,
+    pad: u16,
+}
+
+impl<G: Registers, M: Registers> Output<'_, G, M> {
+    fn level(&self) -> Option<bool> {
+        if self.mux.read(self.pad.into()) & (1 << 4) != 0 {
+            return None;
+        }
+        self.pin.output(self.gpio)
     }
 
-    fn state(&mut self, line: Line) -> State {
-        match line {
-            Line::Avdd => self.supply(Rail::Ldo2),
-            Line::Vddio => self.supply(Rail::Gpio4),
-            Line::Vsp => self.level(VSP),
-            Line::Vsn => self.level(VSN),
-            Line::Reset => self.level(RESET),
+    fn set(&mut self, high: bool) -> bool {
+        self.level().is_some() && self.pin.set(self.gpio, high) && self.level() == Some(high)
+    }
+}
+
+impl<G: Registers, M: Registers> Supply for Output<'_, G, M> {
+    fn ready(&mut self) -> bool {
+        self.level() == Some(false)
+    }
+
+    fn enable(&mut self) -> bool {
+        self.ready() && self.set(true)
+    }
+
+    fn release(&mut self) -> bool {
+        match self.level() {
+            Some(false) => true,
+            Some(true) => self.set(false),
+            None => false,
         }
     }
+}
 
-    fn drive(&mut self, line: Line, high: bool) -> bool {
-        let pin = match line {
-            Line::Avdd => return self.pmic.drive(Rail::Ldo2, high).is_ok(),
-            Line::Vddio => return self.pmic.drive(Rail::Gpio4, high).is_ok(),
-            Line::Vsp => VSP,
-            Line::Vsn => VSN,
-            Line::Reset => RESET,
-        };
-        self.level(pin) != State::Unknown && Pin(pin.0).set(self.gpio, high)
+impl<G: Registers, M: Registers> Reset for Output<'_, G, M> {
+    fn asserted(&mut self) -> Option<bool> {
+        self.level().map(|high| !high)
+    }
+
+    fn set_asserted(&mut self, asserted: bool) -> bool {
+        self.set(!asserted)
+    }
+}
+
+// Preserve both Mocha prerequisites in their original order. Their
+// individual connections to the panel still need board verification.
+struct PanelIo<'a, 'b, B, T>(&'a mut Palmas<'b, B, T>);
+
+const IO_RAILS: [Rail; 2] = [Rail::Ldo2, Rail::Gpio4];
+
+impl<B: Bus, T: Timer> Supply for PanelIo<'_, '_, B, T> {
+    fn ready(&mut self) -> bool {
+        IO_RAILS.into_iter().all(|rail| {
+            matches!(self.0.state(rail), Ok(Level::Low | Level::SharedHigh))
+        })
+    }
+
+    fn enable(&mut self) -> bool {
+        IO_RAILS.into_iter().all(|rail| match self.0.state(rail) {
+            Ok(Level::SharedHigh) => true,
+            Ok(Level::Low) => self.0.drive(rail, true).is_ok(),
+            _ => false,
+        })
+    }
+
+    fn release(&mut self) -> bool {
+        // Palmas tracks uncertain writes. Stop before LDO2 if GPIO4
+        // cannot be confirmed back in its original state.
+        IO_RAILS.into_iter().rev().all(|rail| match self.0.state(rail) {
+            Ok(Level::Low | Level::SharedHigh) => true,
+            Ok(Level::High) => self.0.drive(rail, false).is_ok(),
+            Err(_) => false,
+        })
+    }
+}
+
+impl<G: Registers, M: Registers, B: Bus, T: Timer> PowerResources for Power<'_, '_, G, M, B, T> {
+    fn backlight_off(&mut self) -> bool {
+        self.output(BL_IO).level() == Some(false)
+    }
+
+    fn iovcc(&mut self) -> impl Supply + '_ {
+        PanelIo(self.pmic)
+    }
+
+    fn vsp(&mut self) -> impl Supply + '_ {
+        self.output(VSP)
+    }
+
+    fn vsn(&mut self) -> impl Supply + '_ {
+        self.output(VSN)
+    }
+
+    fn reset(&mut self) -> impl Reset + '_ {
+        self.output(RESET)
     }
 }

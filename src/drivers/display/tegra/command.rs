@@ -3,7 +3,7 @@
 //! The owner supplies calibrated, powered, settled hosts with empty TX
 //! FIFOs and keeps their clocks on throughout the borrow. These registers
 //! alone cannot establish calibration, panel power or exclusive ownership.
-use crate::drivers::{Registers, Timer};
+use crate::drivers::{Registers, Timer, display::panel::DisplayCommandSetWriter};
 
 // Tegra DSI register numbers are word offsets.
 const WR_DATA: usize = 4 * 0x0a;
@@ -162,8 +162,7 @@ impl<'a, A: Registers, B: Registers, T: Timer> Commands<'a, A, B, T> {
     }
 }
 
-impl<A: Registers, B: Registers, T: Timer> crate::drivers::display::panel::Dcs
-    for Commands<'_, A, B, T>
+impl<A: Registers, B: Registers, T: Timer> DisplayCommandSetWriter for Commands<'_, A, B, T>
 {
     type Error = Error;
 
