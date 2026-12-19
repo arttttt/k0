@@ -9,6 +9,32 @@ use crate::drivers::{
 use crate::linux::PartitionProbe;
 use crate::storage::{Block, ReadBlocks, gpt};
 
+#[cfg(feature = "ext4")]
+fn read_file<D: ReadBlocks>(
+    part: &mut gpt::Partition<'_, D>,
+    file: crate::linux::FileProbe<'_>,
+) -> Result<(), D::Error> {
+    use crate::fs::{self, Error as FileError};
+    let (word, data) = file.result.split_at_mut(4);
+    let result = fs::read_file(part, file.path, data);
+    if result.is_err() {
+        data.fill(0);
+    }
+    let code = match result {
+        Ok(size) => size as u32,
+        Err(FileError::Io(gpt::Error::Io(e))) => return Err(e),
+        Err(FileError::Io(_)) => 0x10001,
+        Err(FileError::Format) => 0x10002,
+        Err(FileError::Unsupported) => 0x10003,
+        Err(FileError::Corrupt) => 0x10004,
+        Err(FileError::Missing) => 0x10005,
+        Err(FileError::TooLarge) => 0x10006,
+        Err(FileError::InvalidPath) => 0x10007,
+    };
+    word.copy_from_slice(&code.to_le_bytes());
+    Ok(())
+}
+
 /// Partition diagnostics work on any read-only sector provider.
 pub fn read<D: ReadBlocks>(
     disk: &mut D,
@@ -34,24 +60,7 @@ pub fn read<D: ReadBlocks>(
                         t.record(39, u16::from_le_bytes([block[56], block[57]]) as u32);
                         #[cfg(feature = "ext4")]
                         if let Some(file) = partition.file {
-                            use crate::fs::{self, Error as FileError};
-                            let (word, data) = file.result.split_at_mut(4);
-                            let result = fs::read_file(&mut part, file.path, data);
-                            if result.is_err() {
-                                data.fill(0);
-                            }
-                            let code = match result {
-                                Ok(size) => size as u32,
-                                Err(FileError::Io(Io(e))) => return Err(e),
-                                Err(FileError::Io(_)) => 0x10001,
-                                Err(FileError::Format) => 0x10002,
-                                Err(FileError::Unsupported) => 0x10003,
-                                Err(FileError::Corrupt) => 0x10004,
-                                Err(FileError::Missing) => 0x10005,
-                                Err(FileError::TooLarge) => 0x10006,
-                                Err(FileError::InvalidPath) => 0x10007,
-                            };
-                            word.copy_from_slice(&code.to_le_bytes());
+                            read_file(&mut part, file)?;
                         }
                     }
                     Err(Io(e)) => return Err(e),

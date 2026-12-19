@@ -186,7 +186,8 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     if fields.path.is_some() != fields.result.is_some()
-        || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none())) {
+        || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none()))
+    {
         return Err(Error::Tree);
     }
     let [flag, trace, sector, app, label, _path, _result] = blob

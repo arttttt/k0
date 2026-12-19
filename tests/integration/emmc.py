@@ -1,7 +1,9 @@
 """Run the ARM image against a single-block SDMMC4 register model."""
 
 import struct
+import subprocess
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -40,7 +42,26 @@ def gpt(count, corrupt, mismatch, label):
     return blocks
 
 
-def check(directory, fault, count=128, corrupt=False, mismatch=False):
+DATA = bytes(range(251)) * 7
+FILE = "kernels/kernel-1/latest.json"
+
+
+def volume(missing):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "root"
+        item = root / FILE
+        item.parent.mkdir(parents=True)
+        if not missing:
+            item.write_bytes(DATA)
+        image = Path(tmp) / "image"
+        with image.open("wb") as disk:
+            disk.truncate(4096 * 512)
+        subprocess.run(["mkfs.ext4", "-q", "-F", "-b", "1024", "-O",
+                        "^has_journal", "-d", root, image], check=True)
+        return image.read_bytes()
+
+
+def check(directory, fault, count=128, corrupt=False, mismatch=False, missing=False):
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     base, dt = 0x80a00000, 0x82000000
@@ -78,6 +99,13 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False):
     expected = list(blocks)
     if app and b"k0,sector\0" in tree:
         expected.insert(0, 1)
+    file = b"k0,file-data\0" in tree
+    check_file = file and not (fault or corrupt or mismatch)
+    if check_file:
+        assert app and b"/" + FILE.encode() + b"\0" in tree
+        image = volume(missing)
+        blocks.update({2048 + i: image[i * 512:(i + 1) * 512] for i in range(4096)})
+        sector = blocks[2050]
     if app and not corrupt and not mismatch:
         blocks[2050] = sector
         expected.append(2050)
@@ -147,7 +175,12 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False):
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, io, begin=start, end=end)
     cpu.emu_start(base, entry, count=6000000)
     assert cpu.reg_read(UC_ARM_REG_PC) == entry
-    assert reads == ([] if fault else expected), reads
+    if check_file:
+        assert reads[:len(expected)] == expected
+        extra = reads[len(expected):]
+        assert 0 < len(extra) <= 256 and all(2048 <= lba <= 6143 for lba in extra)
+    else:
+        assert reads == ([] if fault else expected), reads
     assert commands == [0, 1, 2, 3, 9, 7, 13, 8] + [17] * len(reads)
     assert not fifo and not irq
     assert resets == ([6] if fault else [])
@@ -166,6 +199,10 @@ def check(directory, fault, count=128, corrupt=False, mismatch=False):
         assert b"00000001 00000011 00000002 00000900 0747c000" in result
         if app:
             assert b"00000001 00000800 00001000 00000000 0000ef53" in result
+    if file:
+        code = (0x10005 if missing else len(DATA)) if check_file else 0
+        data = DATA if check_file and not missing else b""
+        assert struct.pack("<I", code) + data.ljust(4096, b"\0") in result, reads
     return depth
 
 
@@ -177,4 +214,7 @@ if __name__ == "__main__":
         depth = max(depth, check(directory, False, count=29))
         depth = max(depth, check(directory, False, count=29, mismatch=True))
         print("Partition sector 2, partial tables, CRC and copy disagreement verified")
+    if b"k0,file-data\0" in sections(directory / "control.img")[1]:
+        depth = max(depth, check(directory, False, missing=True))
+        print("ext4 file bytes, missing file and skipped reads verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")
