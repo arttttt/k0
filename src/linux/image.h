@@ -8,6 +8,7 @@ bool zimage_valid(const void *image, uint32_t length);
 struct probe_fields {
     char *trace;
     uint8_t *sector;
+    bool display;
 };
 
 enum { TRACE_WORDS = 40, TRACE_BYTES = 9 * TRACE_WORDS + 1 };

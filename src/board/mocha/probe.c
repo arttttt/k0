@@ -1,6 +1,7 @@
 #include "probe.h"
 #include "drivers/mmc/host.h"
-#include "soc/tegra124/io.h"
+#include "drivers/display/tegra.h"
+#include "soc/tegra124/timer.h"
 
 /* Stable 8-digit slots let the initramfs report pre-Linux state over USB. */
 static void record(char *trace, unsigned slot, uint32_t value)
@@ -42,7 +43,7 @@ void board_probe(struct probe_fields *fields)
     bool enable_host = dc && !(gates & BIT(28));
     if (enable_host) {
         write32(CAR + 0x320, BIT(28));
-        dc = (read32(CAR + 0x10) & BIT(28)) && mmc_delay(10);
+        dc = (read32(CAR + 0x10) & BIT(28)) && tegra_delay_us(10);
     }
     if (dc) {
         record(t, 12, read32(DC_A + 4 * 0x032));
@@ -53,6 +54,16 @@ void board_probe(struct probe_fields *fields)
         record(t, 17, read32(DC_A + 4 * 0x402));
         record(t, 18, read32(DC_A + 4 * 0x409));
         record(t, 19, read32(DC_A + 4 * 0x4e4));
+        if (fields->display && (read32(CAR + 0x14) & BIT(16)) &&
+            (read32(CAR + 0x18) & BIT(18))) {
+            struct display_result r = { 0 };
+            tegra_show_colors(&r);
+            record(t, 30, r.windows);
+            record(t, 31, r.first);
+            record(t, 32, r.second);
+            record(t, 33, r.restored);
+            record(t, 34, r.stage);
+        }
     }
     if (enable_host)
         write32(CAR + 0x324, BIT(28));

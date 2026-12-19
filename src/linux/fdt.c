@@ -93,6 +93,10 @@ bool fdt_mark_handoff(void *blob, uint32_t available, struct probe_fields *out)
                 if (fields.sector || len != 512)
                     return false;
                 fields.sector = b + pos;
+            } else if (depth == 2 && chosen && named(name, strsize - key, "k0,display")) {
+                if (fields.display || len != 4 || be32(b + pos) != 1)
+                    return false;
+                fields.display = true;
             }
             pos += (len + 3) & ~3u;
             break;

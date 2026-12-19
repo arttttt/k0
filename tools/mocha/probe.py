@@ -85,6 +85,7 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("out/probe"))
     parser.add_argument("--trace", action="store_true", help="capture firmware hardware state")
     parser.add_argument("--read-emmc", action="store_true", help="PIO read user LBA 1")
+    parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
     build = args.build.resolve()
     recipe = build.parent.parent
@@ -120,8 +121,10 @@ def main():
         initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
         (work / "init.gz").write_bytes(initrd)
         extra = b''
-        if args.trace or args.read_emmc:
+        if args.trace or args.read_emmc or args.display:
             extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
+        if args.display:
+            extra += b'k0,display = <1>;'
         if args.read_emmc:
             extra += b'k0,sector = [' + b'00 ' * 512 + b'];'
         overlay = b'''/dts-v1/; /plugin/;

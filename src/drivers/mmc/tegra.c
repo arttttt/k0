@@ -1,5 +1,5 @@
 #include "host.h"
-#include "soc/tegra124/io.h"
+#include "soc/tegra124/timer.h"
 
 enum {
     BLOCK = 0x04, ARG = 0x08, COMMAND = 0x0c, RESPONSE = 0x10,
@@ -22,11 +22,7 @@ static bool wait_mask(uintptr_t addr, uint32_t mask, uint32_t wanted)
 
 bool mmc_delay(uint32_t us)
 {
-    uint32_t start = read32(TIMERUS);
-    for (unsigned n = 0; n < 1000000; ++n)
-        if (read32(TIMERUS) - start >= us)
-            return true;
-    return false;
+    return tegra_delay_us(us);
 }
 
 static bool event(struct mmc_host *h, uint32_t bit)
