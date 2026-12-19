@@ -327,7 +327,10 @@ impl<'a> Node<'a> {
 }
 
 /// Read the firmware tree without requiring a packed layout or an empty /chosen.
-pub fn visit_nodes<'a>(blob: &'a [u8], mut visit: impl FnMut(Node<'a>) -> Option<()>) -> Option<()> {
+pub fn visit_nodes<'a>(
+    blob: &'a [u8],
+    mut visit: impl FnMut(Node<'a>) -> Option<()>,
+) -> Option<()> {
     let blob = blob.get(..tree_size(blob, u32::MAX).ok()?)?;
     let start = word(blob, 8)?;
     let names = word(blob, 12)?;

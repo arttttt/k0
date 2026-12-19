@@ -52,31 +52,71 @@ impl Sdmmc {
             }
             Some(())
         })?;
-        let provider = car_handle(car?)?;
         let host = host?;
-        let [compatible, status, width, fixed, clocks, resets, clock_name, reset_name] =
-            host.properties([b"compatible", b"status", b"bus-width", b"non-removable",
-                             b"clocks", b"resets", b"clock-names", b"reset-names"])?;
-        if compatible? != b"nvidia,tegra124-sdhci\0" || !enabled(status)
-            || width? != 8u32.to_be_bytes() || !fixed?.is_empty()
-            || clock_name? != b"sdhci\0" || reset_name? != b"sdhci\0"
+        let [
+            compatible,
+            status,
+            width,
+            fixed,
+            clocks,
+            resets,
+            clock_name,
+            reset_name,
+        ] = host.properties([
+            b"compatible",
+            b"status",
+            b"bus-width",
+            b"non-removable",
+            b"clocks",
+            b"resets",
+            b"clock-names",
+            b"reset-names",
+        ])?;
+        if compatible? != b"nvidia,tegra124-sdhci\0"
+            || !enabled(status)
+            || width? != 8u32.to_be_bytes()
+            || !fixed?.is_empty()
+            || clock_name? != b"sdhci\0"
+            || reset_name? != b"sdhci\0"
             || clocks? != resets?
         {
             return None;
         }
         let (phandle, id) = clocks?.split_at_checked(4)?;
         let gate = u32::from_be_bytes(id.try_into().ok()?);
-        (phandle == provider && gate == 15).then_some(Self { gate })
+        if gate != 15 || phandle != car_handle(car?)? {
+            return None;
+        }
+        // phandles are tree-wide. A second owner, even below a bus,
+        // makes the controller's clock and reset references ambiguous.
+        let mut found = false;
+        visit_nodes(tree, |node| {
+            let [handle] = node.properties([b"phandle"])?;
+            if handle == Some(phandle) {
+                if found {
+                    return None;
+                }
+                found = true;
+            }
+            Some(())
+        })?;
+        Some(Self { gate })
     }
 }
 
 fn car_handle(node: Node<'_>) -> Option<&[u8]> {
     let [compatible, status, clocks, resets, handle] = node.properties([
-        b"compatible", b"status", b"#clock-cells", b"#reset-cells", b"phandle",
+        b"compatible",
+        b"status",
+        b"#clock-cells",
+        b"#reset-cells",
+        b"phandle",
     ])?;
     let handle = handle?;
-    if compatible? != b"nvidia,tegra124-car\0" || !enabled(status)
-        || clocks? != 1u32.to_be_bytes() || resets? != clocks?
+    if compatible? != b"nvidia,tegra124-car\0"
+        || !enabled(status)
+        || clocks? != 1u32.to_be_bytes()
+        || resets? != clocks?
         || matches!(u32::from_be_bytes(handle.try_into().ok()?), 0 | u32::MAX)
     {
         return None;

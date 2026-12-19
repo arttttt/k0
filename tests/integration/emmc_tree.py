@@ -58,6 +58,8 @@ def variants(tree):
     start, end, mmc = node(tree, b"mmc@700b0600")
     _, _, other = node(tree, b"mmc@700b0000")
     _, _, aliases = node(tree, b"aliases")
+    _, _, car = node(tree, b"clock@60006000")
+    handle = struct.unpack_from(">I", tree, car[b"phandle"] + 8)[0]
 
     def replace(pos, value):
         old = struct.unpack_from(">I", tree, pos)[0]
@@ -71,6 +73,20 @@ def variants(tree):
     assert tree.startswith(b"/mmc@700b0000\0", b + 4)
     swapped[a:a + 4], swapped[b:b + 4] = tree[b:b + 4], tree[a:a + 4]
     yield "swapped", bytes(swapped)
+    moved = bytearray(tree)
+    for offset in (car[b"phandle"], mmc[b"clocks"], mmc[b"resets"]):
+        struct.pack_into(">I", moved, offset + 8, 0x1234)
+    yield "renumbered", bytes(moved)
+    yield "wrong-car", replace(car[b"phandle"], cells(0x1234))
+    yield "bad-clock-cells", replace(car[b"#clock-cells"], cells(2))
+    yield "bad-car-reg", replace(car[b"reg"], cells(0, 0x60006000, 0, 0x200))
+    yield "wrong-window", replace(mmc[b"reg"], cells(0, 0x700b0600, 0, 0x400))
+    yield "high-address", replace(mmc[b"reg"], cells(1, 0x700b0600, 0, 0x200))
+    yield "bad-boolean", replace(mmc[b"non-removable"], cells(1))
+    prop = mmc[b"bus-width"] - 4
+    yield "duplicate-width", splice(tree, prop, prop, tree[prop:prop + 16])
+    prop = car[b"phandle"] - 4
+    yield "duplicate-handle", splice(tree, end - 4, end - 4, tree[prop:prop + 16])
     yield "disabled", replace(mmc[b"status"], b"disabled\0")
     yield "compatible", replace(mmc[b"compatible"], b"test,unsupported\0")
     yield "reg", replace(mmc[b"reg"], cells(0, 0x700b0000, 0, 0x200))
@@ -78,8 +94,8 @@ def variants(tree):
     yield "duplicate-reg", replace(other[b"reg"], cells(0, 0x700b0600, 0, 0x200))
     yield "duplicate-node", splice(tree, end, end, tree[start:end])
     yield "bus-width", replace(mmc[b"bus-width"], cells(4))
-    yield "clocks", replace(mmc[b"clocks"], cells(3, 14))
-    yield "resets", replace(mmc[b"resets"], cells(3, 14))
+    yield "clocks", replace(mmc[b"clocks"], cells(handle, 14))
+    yield "resets", replace(mmc[b"resets"], cells(handle, 14))
     yield "gated", tree
     yield "in-reset", tree
 
@@ -115,7 +131,7 @@ def exercise(case, tree, kernel, payload, nonce):
     incoming = cpu.mem_read(IN_TREE, len(tree))
     _, report = check_firmware(tree, incoming, nonce, embedded, len(payload))
     assert report == bytes(40), case
-    assert bool(reads) == (case in ("original", "swapped")), (case, reads)
+    assert bool(reads) == (case in ("original", "swapped", "renumbered")), (case, reads)
     assert all(0x600 <= off and off + size <= 0x800 for off, size in reads), (case, reads)
     print(f"{case}: {len(reads)} SDMMC4 reads, embedded fallback")
 
