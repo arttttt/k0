@@ -28,17 +28,32 @@ pub fn valid_path(path: &str) -> bool {
         })
 }
 
-/// The metadata walk and all reads share the caller's single-sector cache
-/// and one I/O budget. Borrowing the cache avoids copying it on return.
+fn relative<E>(path: &str) -> Result<&str, Error<E>> {
+    if !valid_path(path) {
+        return Err(Error::InvalidPath);
+    }
+    Ok(&path[1..])
+}
+
+/// Path lookup and all file reads share a budget of 256 sector reads.
 pub fn open<'a, D: ReadBlocks>(
     disk: &'a mut D,
     path: &str,
     scratch: &'a mut Block,
 ) -> Result<impl ReadAt<Error = Error<D::Error>> + use<'a, D>, Error<D::Error>> {
-    if !valid_path(path) {
-        return Err(Error::InvalidPath);
-    }
-    ext4::open(disk, &path[1..], scratch)
+    ext4::open(disk, relative(path)?, scratch, None)
+}
+
+/// Allow up to 256 sector reads for path lookup, then a separate budget
+/// for the lifetime of the file. Count each attempted sector read, including
+/// archive metadata and failed transfers. Cache hits cost nothing.
+pub fn open_with_budget<'a, D: ReadBlocks>(
+    disk: &'a mut D,
+    path: &str,
+    scratch: &'a mut Block,
+    data_sectors: u32,
+) -> Result<impl ReadAt<Error = Error<D::Error>> + use<'a, D>, Error<D::Error>> {
+    ext4::open(disk, relative(path)?, scratch, Some(data_sectors))
 }
 
 /// The output is valid only on success, up to the returned byte count.

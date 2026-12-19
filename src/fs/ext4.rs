@@ -15,7 +15,7 @@ struct Reader<'a, D> {
     disk: &'a mut D,
     buf: &'a mut Block,
     current: Option<u32>,
-    left: u16,
+    left: u32,
     limit: u32,
 }
 
@@ -280,6 +280,7 @@ pub(super) fn open<'a, D: ReadBlocks>(
     disk: &'a mut D,
     relative: &str,
     scratch: &'a mut Block,
+    data_sectors: Option<u32>,
 ) -> Result<impl ReadAt<Error = Error<D::Error>> + use<'a, D>, Error<D::Error>> {
     let capacity = disk.sectors();
     let mut io = Reader {
@@ -298,6 +299,10 @@ pub(super) fn open<'a, D: ReadBlocks>(
     }
     if node.directory {
         return Err(Error::Unsupported);
+    }
+    if let Some(budget) = data_sectors {
+        io.current = None;
+        io.left = budget;
     }
     Ok(File {
         io,

@@ -1,14 +1,16 @@
 #![forbid(unsafe_code)]
 #![cfg(feature = "ext4")]
 
-use k0::fs::{Error, read_file};
+use k0::fs::{Error, open_with_budget, read_file};
 use k0::storage::{Block, ReadAt, ReadBlocks};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 struct Disk {
     bytes: Vec<u8>,
     reads: usize,
+    limit: usize,
     fail: Option<usize>,
 }
 
@@ -21,7 +23,7 @@ impl ReadBlocks for Disk {
 
     fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), ()> {
         self.reads += 1;
-        assert!(lba < self.sectors() && self.reads <= 256);
+        assert!(lba < self.sectors() && self.reads <= self.limit);
         if self.fail == Some(self.reads) {
             out[..32].fill(0xff);
             return Err(());
@@ -30,6 +32,78 @@ impl ReadBlocks for Disk {
         out.copy_from_slice(&self.bytes[offset..offset + 512]);
         Ok(())
     }
+}
+
+fn make_disk(dir: &Path, size: usize, features: &str) -> Disk {
+    let image = dir.join("image");
+    fs::File::create(&image).unwrap().set_len(16 << 20).unwrap();
+    assert!(
+        Command::new("mkfs.ext4")
+            .args(["-q", "-F", "-b", &size.to_string(), "-O", features, "-d"])
+            .arg(dir.join("files"))
+            .arg(&image)
+            .status()
+            .unwrap()
+            .success()
+    );
+    Disk {
+        bytes: fs::read(&image).unwrap(),
+        reads: 0,
+        limit: 256,
+        fail: None,
+    }
+}
+
+#[test]
+fn streaming_budget_is_shared_across_calls_and_counts_failed_reads() {
+    let dir = std::env::temp_dir().join(format!("k0-ext4-stream-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join("files")).unwrap();
+    let data: Vec<u8> = (0..257 * 512 + 17).map(|i| (i % 251) as u8).collect();
+    fs::write(dir.join("files/item"), &data).unwrap();
+    let mut disk = make_disk(&dir, 4096, "64bit");
+    fs::remove_dir_all(dir).unwrap();
+    let path = "/item";
+    let mut scratch = [0; 512];
+    let mut out = [0; 4096];
+
+    // The small-file API still counts metadata against the same budget.
+    let mut full = vec![0; data.len()];
+    assert_eq!(read(&mut disk, path, &mut full), Err(Error::TooLarge));
+    assert_eq!(disk.reads, 256);
+
+    disk.reads = 0;
+    {
+        let mut file = open_with_budget(&mut disk, path, &mut scratch, 0).unwrap();
+        assert_eq!(file.size() as usize, data.len());
+        assert_eq!(file.read_at(0, &mut out[..1]), Err(Error::TooLarge));
+    }
+    let lookup = disk.reads;
+    let sectors = data.len().div_ceil(512);
+    disk.limit = lookup + sectors;
+    disk.reads = 0;
+    {
+        let mut file = open_with_budget(&mut disk, path, &mut scratch, sectors as u32).unwrap();
+        // Adjacent chunks share sectors, including across filesystem blocks.
+        let mut offset = 0;
+        for expected in data.chunks(4093) {
+            let part = &mut out[..expected.len()];
+            file.read_at(offset, part).unwrap();
+            assert_eq!(part, expected);
+            offset += expected.len() as u32;
+        }
+        file.read_at(offset - 1, &mut out[..1]).unwrap();
+        assert_eq!(out[0], data[data.len() - 1]);
+        assert_eq!(file.read_at(0, &mut out[..1]), Err(Error::TooLarge));
+    }
+    assert_eq!(disk.reads, lookup + sectors);
+
+    // A failed final transfer consumes the last sector of the budget.
+    disk.reads = 0;
+    disk.fail = Some(lookup + 2);
+    let mut file = open_with_budget(&mut disk, path, &mut scratch, 2).unwrap();
+    assert_eq!(file.read_at(511, &mut out[..2]), Err(Error::Io(())));
+    assert_eq!(file.read_at(512, &mut out[..1]), Err(Error::TooLarge));
 }
 
 fn read(disk: &mut Disk, path: &str, output: &mut [u8]) -> Result<usize, Error<()>> {
@@ -46,24 +120,9 @@ fn read_images_and_reject_bad_metadata() {
     let data: Vec<u8> = (0..3107).map(|i| (i % 251) as u8).collect();
     fs::write(files.join("boot/sub/item"), &data).unwrap();
     std::os::unix::fs::symlink("item", files.join("boot/sub/link")).unwrap();
-    let image = dir.join("image");
     let path = "/boot/sub/item";
     for (size, features) in [(1024, "^64bit"), (2048, "64bit"), (4096, "64bit")] {
-        fs::File::create(&image).unwrap().set_len(16 << 20).unwrap();
-        assert!(
-            Command::new("mkfs.ext4")
-                .args(["-q", "-F", "-b", &size.to_string(), "-O", features, "-d"])
-                .arg(&files)
-                .arg(&image)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let mut disk = Disk {
-            bytes: fs::read(&image).unwrap(),
-            reads: 0,
-            fail: None,
-        };
+        let mut disk = make_disk(&dir, size, features);
         let mut out = [0xaa; 4096];
         assert_eq!(read(&mut disk, path, &mut out), Ok(data.len()));
         assert_eq!(&out[..data.len()], data);
