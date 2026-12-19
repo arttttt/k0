@@ -23,6 +23,7 @@ impl ReadBlocks for Disk {
         self.reads += 1;
         assert!(lba < self.sectors() && self.reads <= 256);
         if self.fail == Some(self.reads) {
+            out[..32].fill(0xff);
             return Err(());
         }
         let offset = lba as usize * 512;
@@ -72,6 +73,27 @@ fn read_images_and_reject_bad_metadata() {
             disk.fail = Some(i);
             assert_eq!(read(&mut disk, path, &mut out), Err(Error::Io(())));
         }
+        // A failed read of B can partially overwrite the cached sector A.
+        // Measure the reads through A and fail the next access to B.
+        disk.fail = None;
+        disk.reads = 0;
+        {
+            let mut scratch = [0; 512];
+            let mut file = k0::fs::open(&mut disk, path, &mut scratch).unwrap();
+            file.read_at(0, &mut out[..32]).unwrap();
+        }
+        let first = disk.reads;
+        disk.fail = Some(first + 1);
+        disk.reads = 0;
+        {
+            let mut scratch = [0; 512];
+            let mut file = k0::fs::open(&mut disk, path, &mut scratch).unwrap();
+            file.read_at(0, &mut out[..32]).unwrap();
+            assert_eq!(file.read_at(512, &mut out[..32]), Err(Error::Io(())));
+            file.read_at(0, &mut out[..32]).unwrap();
+            assert_eq!(&out[..32], &data[..32]);
+        }
+        assert_eq!(disk.reads, first + 2);
         disk.fail = None;
         disk.reads = 0;
         {
