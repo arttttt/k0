@@ -24,9 +24,45 @@ fn name_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || b",._+-".contains(&c)
 }
 
+pub enum Item<'a> {
+    Node,
+    Property(&'a [u8], &'a [u8]),
+}
+
+/// Visit a packed release tree before editing. The root path is empty.
+pub fn inspect(tree: &[u8], visit: impl FnMut(&[&[u8]], Item<'_>) -> bool) -> Result<(), Error> {
+    layout(tree, visit).map(|_| ())
+}
+
+fn layout(tree: &[u8], visit: impl FnMut(&[&[u8]], Item<'_>) -> bool) -> Result<(usize, usize, usize, usize), Error> {
+    let size = super::tree_size(tree, u32::MAX).map_err(|_| Error::Tree)?;
+    let blob = tree.get(..size).ok_or(Error::Tree)?;
+    let structure = word(blob, 8)?;
+    let strings = word(blob, 12)?;
+    let reserve = word(blob, 16)?;
+    if word(blob, 20)? != 17
+        || word(blob, 24)? != 16
+        || reserve < 40
+        || !reserve.is_multiple_of(8)
+        || !structure.is_multiple_of(4)
+        || structure.checked_add(word(blob, 36)?) != Some(strings)
+        || strings.checked_add(word(blob, 32)?) != Some(size)
+    {
+        return Err(Error::Tree);
+    }
+    reservations(blob.get(reserve..structure).ok_or(Error::Tree)?)?;
+    let offset = structure + insertion(&blob[structure..strings], &blob[strings..], visit)?;
+    Ok((size, structure, strings, offset))
+}
+
 // Walk the entire structure, including nodes after /chosen. Returning from
 // any child means that its parent's property list has already ended.
-fn insertion(data: &[u8], strings: &[u8]) -> Result<usize, Error> {
+fn insertion(
+    data: &[u8],
+    strings: &[u8],
+    mut visit: impl FnMut(&[&[u8]], Item<'_>) -> bool,
+) -> Result<usize, Error> {
+    let mut path: [&[u8]; 32] = [&[]; 32];
     // DTC can reuse suffixes of names. Validate the strings block once,
     // then allow offsets at any nonzero byte inside it.
     if !strings.is_empty()
@@ -70,7 +106,11 @@ fn insertion(data: &[u8], strings: &[u8]) -> Result<usize, Error> {
                     }
                     chosen = Some(pos);
                 }
+                *path.get_mut(depth).ok_or(Error::Tree)? = node;
                 depth += 1;
+                if !visit(&path[1..depth], Item::Node) {
+                    return Err(Error::Tree);
+                }
                 children = false;
             }
             2 => {
@@ -85,6 +125,11 @@ fn insertion(data: &[u8], strings: &[u8]) -> Result<usize, Error> {
                 }
                 pos += 8;
                 if len > data.len() - pos {
+                    return Err(Error::Tree);
+                }
+                let tail = &strings[key..];
+                let end = tail.iter().take(128).position(|&b| b == 0).ok_or(Error::Tree)?;
+                if !visit(&path[1..depth], Item::Property(&tail[..end], &data[pos..pos + len])) {
                     return Err(Error::Tree);
                 }
                 pos += len.next_multiple_of(4);
@@ -128,24 +173,7 @@ pub fn prepare(
     if bootargs.contains('\0') || marker.contains('\0') || marker.is_empty() {
         return Err(Error::String);
     }
-    let size = super::tree_size(tree, u32::MAX).map_err(|_| Error::Tree)?;
-    let blob = tree.get(..size).ok_or(Error::Tree)?;
-    let structure = word(blob, 8)?;
-    let strings = word(blob, 12)?;
-    let reserve = word(blob, 16)?;
-    if word(blob, 20)? != 17
-        || word(blob, 24)? != 16
-        || reserve < 40
-        || !reserve.is_multiple_of(8)
-        || !structure.is_multiple_of(4)
-        || structure.checked_add(word(blob, 36)?) != Some(strings)
-        || strings.checked_add(word(blob, 32)?) != Some(size)
-    {
-        return Err(Error::Tree);
-    }
-    reservations(blob.get(reserve..structure).ok_or(Error::Tree)?)?;
-    let offset = structure + insertion(&blob[structure..strings], &blob[strings..])?;
-
+    let (size, structure, strings, offset) = layout(tree, |_, _| true)?;
     let start = initrd.start.to_be_bytes();
     let end = initrd.end.to_be_bytes();
     let props: [(&[u8], &[u8], bool); 4] = [
