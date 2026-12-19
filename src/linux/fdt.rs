@@ -425,7 +425,9 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         })
     };
     let manifest = core::str::from_utf8(manifest).map_err(|_| Error::Tree)?;
-    let bootargs = core::str::from_utf8(args).ok().filter(|_| fields.args_info[0] == 1);
+    let bootargs = core::str::from_utf8(args)
+        .ok()
+        .filter(|_| fields.args_info[0] == 1);
     flag[0] = b'1';
     let verification = if verify.is_empty() {
         None
