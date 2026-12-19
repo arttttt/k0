@@ -5,6 +5,7 @@ use core::ops::Range;
 #[cfg(feature = "ext4")]
 pub struct FileProbe<'a> {
     pub path: &'a str,
+    pub member: Option<&'a str>,
     pub result: &'a mut [u8; 4100],
 }
 
@@ -51,6 +52,7 @@ struct Fields {
     app: Option<Range<usize>>,
     label: Option<Range<usize>>,
     path: Option<Range<usize>>,
+    member: Option<Range<usize>>,
     result: Option<Range<usize>>,
     display: bool,
 }
@@ -113,6 +115,14 @@ impl Fields {
                     return None;
                 }
                 self.path = Some(offset..offset + path.len());
+            }
+            #[cfg(feature = "ext4")]
+            b"k0,member" => {
+                let name = data.strip_suffix(&[0])?;
+                if self.member.is_some() || name.is_empty() || name.contains(&0) {
+                    return None;
+                }
+                self.member = Some(offset..offset + name.len());
             }
             #[cfg(feature = "ext4")]
             b"k0,file-data" => {
@@ -186,11 +196,12 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     if fields.path.is_some() != fields.result.is_some()
+        || (fields.member.is_some() && fields.path.is_none())
         || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none()))
     {
         return Err(Error::Tree);
     }
-    let [flag, trace, sector, app, label, _path, _result] = blob
+    let [flag, trace, sector, app, label, _path, _member, _result] = blob
         .get_disjoint_mut([
             marker..marker + 1,
             fields.trace.unwrap_or(0..0),
@@ -198,6 +209,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
             fields.app.unwrap_or(0..0),
             fields.label.unwrap_or(0..0),
             fields.path.unwrap_or(0..0),
+            fields.member.unwrap_or(0..0),
             fields.result.unwrap_or(0..0),
         ])
         .map_err(|_| Error::Tree)?;
@@ -214,6 +226,11 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
             } else {
                 Some(FileProbe {
                     path: core::str::from_utf8(_path).map_err(|_| Error::Tree)?,
+                    member: if _member.is_empty() {
+                        None
+                    } else {
+                        Some(core::str::from_utf8(_member).map_err(|_| Error::Tree)?)
+                    },
                     result: _result.try_into().map_err(|_| Error::Tree)?,
                 })
             },

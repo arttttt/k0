@@ -87,7 +87,13 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                             if [ -f "$file" ] && [ ! -L "$file" ]; then
                                 size=$("$bb" stat -c %s "$file")
                                 reply "data linux.file.size=$size"
-                                if [ "$size" -gt 0 ] && [ "$size" -le 4096 ]; then
+                                limit=4096
+                                if [ -r "$chosen/k0,member" ]; then
+                                    limit=33554432
+                                    member=$("$bb" cat "$chosen/k0,member")
+                                    reply "data k0.member=$member"
+                                fi
+                                if [ "$size" -gt 0 ] && [ "$size" -le "$limit" ]; then
                                     digest=$("$bb" timeout -t 3 "$bb" sha256sum "$file")
                                     reply "data linux.file.sha256=${digest%% *}"
                                 fi
@@ -147,6 +153,7 @@ def main():
                         help="shorthand for --partition APP")
     target.add_argument("--partition", metavar="NAME", help="compare GPT sector +2 with Linux")
     parser.add_argument("--file", help="compare a small file on the selected partition")
+    parser.add_argument("--member", help="read the first 4096 bytes of a stored ZIP member")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
     if args.partition is not None and not re.fullmatch(r"[a-zA-Z0-9._-]{1,36}", args.partition):
@@ -157,6 +164,9 @@ def main():
                 or any(c in (".", "..") or not re.fullmatch(r"[a-zA-Z0-9._-]+", c)
                        for c in parts[1:])):
             parser.error("--file needs a partition and a simple absolute path")
+    if args.member is not None and (not args.file or args.member in (".", "..")
+                                    or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", args.member)):
+        parser.error("--member requires --file and a flat archive name")
     build = args.build.resolve()
     recipe = build.parent.parent
     obj = recipe / ".smoke/obj"
@@ -203,6 +213,8 @@ def main():
         if args.file:
             extra += b'k0,file = "' + args.file.encode("ascii") + b'";'
             extra += b'k0,file-data = [' + b'00 ' * 4100 + b'];'
+        if args.member:
+            extra += b'k0,member = "' + args.member.encode("ascii") + b'";'
         overlay = b'''/dts-v1/; /plugin/;
         / { fragment@0 { target-path = "/chosen";
             __overlay__ { k0,probe = "0-%s"; %s }; }; };

@@ -9,6 +9,36 @@ use crate::drivers::{
 use crate::linux::PartitionProbe;
 use crate::storage::{Block, ReadBlocks, gpt};
 
+#[cfg(all(feature = "ext4", feature = "zip"))]
+#[inline(never)]
+fn read_member<D: ReadBlocks>(
+    part: &mut D,
+    path: &str,
+    name: &str,
+    out: &mut [u8],
+) -> Result<usize, crate::fs::Error<D::Error>> {
+    use crate::{fs, storage::ReadAt, zip};
+
+    fn translate<E>(error: zip::Error<fs::Error<E>>) -> fs::Error<E> {
+        match error {
+            zip::Error::Io(e) => e,
+            zip::Error::Range | zip::Error::Corrupt => fs::Error::Corrupt,
+            zip::Error::Missing => fs::Error::Missing,
+            zip::Error::Unsupported => fs::Error::Unsupported,
+            zip::Error::Format => fs::Error::Format,
+        }
+    }
+
+    let mut source = fs::open(part, path)?;
+    let mut member = zip::open(&mut source, name).map_err(translate)?;
+    let size = out.len().min(member.size() as usize);
+    if size == 0 {
+        return Err(fs::Error::TooLarge);
+    }
+    member.read_at(0, &mut out[..size]).map_err(translate)?;
+    Ok(size)
+}
+
 #[cfg(feature = "ext4")]
 fn read_file<D: ReadBlocks>(
     part: &mut gpt::Partition<'_, D>,
@@ -16,7 +46,13 @@ fn read_file<D: ReadBlocks>(
 ) -> Result<(), D::Error> {
     use crate::fs::{self, Error as FileError};
     let (word, data) = file.result.split_at_mut(4);
-    let result = fs::read_file(part, file.path, data);
+    let result = match file.member {
+        None => fs::read_file(part, file.path, data),
+        #[cfg(feature = "zip")]
+        Some(name) => read_member(part, file.path, name, data),
+        #[cfg(not(feature = "zip"))]
+        Some(_) => Err(FileError::Unsupported),
+    };
     if result.is_err() {
         data.fill(0);
     }
