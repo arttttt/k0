@@ -5,6 +5,8 @@
 pub mod boot;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod drivers;
+#[cfg(feature = "ext4")]
+pub mod fs;
 pub mod linux;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod probe;

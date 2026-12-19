@@ -16,6 +16,7 @@ default = ["storage", "display"]
 firmware = []
 mocha = ["firmware"]
 storage = []
+ext4 = ["storage"]
 display = []
 
 [profile.release]
