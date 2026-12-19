@@ -55,16 +55,7 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         ref=$("$bb" dd if="$disk" bs=512 skip=1 count=1 2>/dev/null | "$bb" sha256sum)
                         reply "data linux.lba1=${ref%% *}"
                         [ -r "$chosen/k0,app" ] || continue
-                        read -r sectors < "$dev/size" || continue
                         field mmc.block_size "$dev/queue/logical_block_size"
-                        for lba in 1 $((sectors - 1)); do
-                            header=$("$bb" dd if="$disk" bs=512 skip="$lba" count=1 2>/dev/null |
-                                "$bb" hexdump -v -n 92 -e '1/1 "%02x"')
-                            case "$header" in
-                                4546492050415254*) reply "data linux.gpt.$lba=$header" ;;
-                                *) reply "data linux.gpt.$lba=absent" ;;
-                            esac
-                        done
                         matches=0
                         for part in "$dev"/mmcblk*p*; do
                             "$bb" grep -qx 'PARTNAME=APP' "$part/uevent" || continue
@@ -75,9 +66,15 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         [ "$matches" = 1 ] || continue
                         field linux.app.start "$app/start"
                         field linux.app.sectors "$app/size"
-                        ref=$("$bb" dd if="/dev/${app##*/}" bs=512 skip=2 count=1 2>/dev/null |
+                        ref=$("$bb" timeout -t 2 "$bb" dd if="/dev/${app##*/}" bs=512 skip=2 count=1 2>/dev/null |
                             "$bb" sha256sum)
                         reply "data linux.app.block2=${ref%% *}"
+                        header=$("$bb" dd if="$disk" bs=512 skip=1 count=1 2>/dev/null |
+                            "$bb" timeout -t 2 "$bb" hexdump -v -n 92 -e '1/1 "%02x"')
+                        case "$header" in
+                            4546492050415254*) reply "data linux.gpt.1=$header" ;;
+                            *) reply "data linux.gpt.1=unavailable" ;;
+                        esac
                     done
                 fi
                 if [ -r "$chosen/k0,sector" ]; then
