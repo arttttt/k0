@@ -28,6 +28,9 @@ impl Job<'_, '_> {
         timer: &T,
         trace: &mut Trace<'_>,
     ) -> Option<()> {
+        trace.firmware_args(self.request.args_info);
+        trace.release_progress(1);
+        let firmware = self.request.bootargs?;
         let policy = Policy {
             key: include_bytes!(env!("K0_PUBLIC_KEY")),
             device: "mocha",
@@ -38,6 +41,7 @@ impl Job<'_, '_> {
                 self.ram.archive(size)
             })
         })??;
+        trace.release_progress(2);
         let start = timer.now();
         let expired = || timer.now().wrapping_sub(start) >= 120_000_000;
         let mut prepared = downloaded.prepare(
@@ -49,11 +53,12 @@ impl Job<'_, '_> {
             },
             expired,
         )?;
+        trace.release_progress(3);
         let buffers = &mut prepared.buffers;
         let [_, rd, dt] = buffers.starts;
         let initrd = rd..rd.checked_add(buffers.parts[1].len() as u32)?;
         let mut command = [0; 512];
-        let edited = args::compose(prepared.command, self.request.bootargs, &mut command)
+        let edited = args::compose(prepared.command, firmware, &mut command)
             .filter(|_| tree::compatible(buffers.parts[2]))
             .and_then(|line| {
                 chosen::prepare(buffers.parts[2], line, initrd, self.request.marker).ok()
@@ -63,6 +68,7 @@ impl Job<'_, '_> {
             buffers.clear();
             return None;
         };
+        trace.release_progress(4);
         let out = self.request.result;
         out[..32].copy_from_slice(&prepared.digest);
         out[32..36].copy_from_slice(&dt.to_be_bytes());

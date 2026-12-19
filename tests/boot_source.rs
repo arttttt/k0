@@ -132,3 +132,36 @@ fn initrd_requires_one_representable_ordered_pair() {
         assert!(mark_handoff(&mut blob).unwrap().initrd.is_none());
     }
 }
+
+#[cfg(feature = "verify")]
+#[test]
+fn unusable_bootargs_preserve_the_embedded_path_and_disable_release_import() {
+    let source = (SOURCE, b"APP\0/kernel.zip\0boot.img\0".as_slice());
+    let trace = [0; 361];
+    for (args, status) in [
+        (b"mem=1\0\0".as_slice(), 1),
+        (b"mem=1", 3),
+        (b"mem=1\0extra", 4),
+        (b"\xff\0", 5),
+    ] {
+        let properties = [
+            MARKER,
+            source,
+            ("k0,trace", &trace),
+            ("k0,manifest", b"/latest.json\0"),
+            ("k0,verify", &[0; 40]),
+            ("bootargs", args),
+        ];
+        let mut blob = tree(&properties);
+        let v = mark_handoff(&mut blob).unwrap().verification.unwrap();
+        assert_eq!(v.marker, "1-0123abcd");
+        assert_eq!(v.args_info[0], status);
+        assert_eq!(v.bootargs, (status == 1).then_some("mem=1"));
+        let mut duplicate = properties.to_vec();
+        duplicate.push(("bootargs", b"mem=2\0"));
+        let mut blob = tree(&duplicate);
+        let v = mark_handoff(&mut blob).unwrap().verification.unwrap();
+        assert_eq!(v.args_info[0], 2);
+        assert!(v.bootargs.is_none());
+    }
+}

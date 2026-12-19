@@ -30,6 +30,16 @@ impl<'a> Trace<'a> {
         self.record(34, now);
     }
 
+    #[cfg(feature = "verify")]
+    pub fn release_progress(&mut self, phase: u32) {
+        self.record(39, phase);
+    }
+
+    #[cfg(feature = "verify")]
+    pub fn firmware_args(&mut self, fields: [u32; 3]) {
+        self.record_many(35, fields);
+    }
+
     fn record_many<const N: usize>(&mut self, start: usize, values: [u32; N]) {
         for (i, value) in values.into_iter().enumerate() {
             self.record(start + i, value);

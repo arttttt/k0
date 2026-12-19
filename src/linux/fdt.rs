@@ -21,7 +21,8 @@ pub struct PartitionProbe<'a> {
 
 pub struct Verification<'a> {
     pub manifest: &'a str,
-    pub bootargs: &'a str,
+    pub bootargs: Option<&'a str>,
+    pub args_info: [u32; 3],
     pub marker: &'a str,
     pub result: &'a mut [u8; 40],
 }
@@ -70,6 +71,7 @@ struct Fields {
     verify: Option<Range<usize>>,
     manifest: Option<Range<usize>>,
     args: Option<Range<usize>>,
+    args_info: [u32; 3],
     initrd_start: Option<u32>,
     initrd_end: Option<u32>,
     invalid_initrd: bool,
@@ -129,10 +131,21 @@ impl Fields {
             }
             #[cfg(feature = "verify")]
             b"bootargs" => {
-                let text = cstr(data)?;
-                if self.args.is_some() || data[text.len()..].iter().any(|&b| b != 0) {
-                    return None;
-                }
+                // The embedded kernel owns the original firmware arguments.
+                // A field we cannot import disables only the external path.
+                let text = cstr(data).unwrap_or(data);
+                let status = if self.args.is_some() {
+                    2
+                } else if text.len() == data.len() {
+                    3
+                } else if data[text.len()..].iter().any(|&b| b != 0) {
+                    4
+                } else if text.is_empty() || core::str::from_utf8(text).is_err() {
+                    5
+                } else {
+                    1
+                };
+                self.args_info = [status, data.len() as u32, text.len() as u32];
                 self.args = Some(offset..offset + text.len());
             }
             b"k0,verify" => {
@@ -412,14 +425,15 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         })
     };
     let manifest = core::str::from_utf8(manifest).map_err(|_| Error::Tree)?;
-    let args = core::str::from_utf8(args).map_err(|_| Error::Tree)?;
+    let bootargs = core::str::from_utf8(args).ok().filter(|_| fields.args_info[0] == 1);
     flag[0] = b'1';
     let verification = if verify.is_empty() {
         None
     } else {
         Some(Verification {
             manifest,
-            bootargs: args,
+            bootargs,
+            args_info: fields.args_info,
             marker: core::str::from_utf8(flag).map_err(|_| Error::Tree)?,
             result: verify.try_into().map_err(|_| Error::Tree)?,
         })
