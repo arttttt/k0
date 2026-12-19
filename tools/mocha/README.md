@@ -523,6 +523,31 @@ may still set the marker and start the embedded kernel. This test covers
 kernel entry with the temporary USB initramfs. The public Debian
 initramfs is deliberately excluded from execution.
 
+### Comparing memory reservations
+
+Add `--entry-map` when packaging a direct entry pair with
+`--release-control`. Run the ACM and release model checks above. Save the
+USB `status` output for the release control and for k0, checking the same
+release version, the two distinct markers and fresh boot IDs.
+
+The shared test initramfs reports the memory data for both boots, even
+when the tree supplied to Linux contains no `k0,entry-map` property.
+Compare the following fields from each run.
+
+| Field | Contents |
+| --- | --- |
+| `early=… Memory: …` | Linux's early totals, including reserved and CMA memory |
+| `dt.header` | First 128 bytes of the Linux FDT when exported. Bytes 4–7 hold the big-endian total size. |
+| `dt.chosen/linux,initrd-*` | Actual start and exclusive end of the temporary initramfs |
+| `dt.memory…`, `dt.reserved-memory/…` | Memory banks and static reservation cells |
+| `linux.…`, `iomem.…` | Selected firmware arguments and ranges visible in `/proc/iomem` |
+
+Only the original probe tree has the optional input map of the k0 image
+and firmware DTB. The release tree may be at a different address and
+have a different size. A pre-boot file cannot account for changes made
+by firmware. These observations can narrow a discrepancy. They cannot
+reconstruct all early memblock allocations after Linux has booted.
+
 ### Manual kit selection
 
 Keep two temporary RAM images, one for each role. Choose a role at
