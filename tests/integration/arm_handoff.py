@@ -21,12 +21,13 @@ def sections(path):
     return img[page:page + size], img[offset:offset + dt]
 
 
-def exercise(payload, prefix, tree, expected, base, dtb):
+def exercise(payload, prefix, tree, expected, base, dtb, *, peripherals=True):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_alignment)
     # Clocks and power domains off. Accesses to SDMMC or DC would fault.
-    for addr in (0x60005000, 0x60006000, 0x7000e000):
-        cpu.mem_map(addr, 4096)
+    if peripherals:
+        for addr in (0x60005000, 0x60006000, 0x7000e000):
+            cpu.mem_map(addr, 4096)
     for addr, data in ((base, payload), (dtb, tree)):
         cpu.mem_map(addr, (len(data) + 4095) & ~4095)
         cpu.mem_write(addr, data)

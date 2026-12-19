@@ -25,7 +25,16 @@ fn tree(properties: &[(&str, &[u8])]) -> Vec<u8> {
     let size = names.len() as u32;
     blob.extend(names);
     for (i, n) in [
-        0xd00d_feed, start + size, 56, start, 40, 17, 16, 0, size, start - 56,
+        0xd00d_feed,
+        start + size,
+        56,
+        start,
+        40,
+        17,
+        16,
+        0,
+        size,
+        start - 56,
     ]
     .into_iter()
     .enumerate()
