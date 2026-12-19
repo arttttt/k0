@@ -4,7 +4,7 @@
 use core::panic::PanicInfo;
 
 mod board;
-#[expect(unsafe_code, reason = "firmware ABI, physical memory and MMIO boundary")]
+#[expect(unsafe_code, reason = "ARM entry and physical access")]
 mod hardware;
 
 #[panic_handler]
