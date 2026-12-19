@@ -52,6 +52,13 @@ Each build produces one image in `out/<board>/`. The directory contains
 the result stops before handoff. The raw binary needs packaging before
 a temporary RAM boot.
 
+## Boot source
+
+The optional [boot source](tools/mocha/README.md#boot-source) lives in
+the DTB. A single binary accepts a partition label, a path and an optional
+archive member. The current build validates these settings and starts
+the embedded kernel. It does not execute external input yet.
+
 ## Development status
 
 The current port expects trusted firmware inputs and a dedicated

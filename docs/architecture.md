@@ -22,7 +22,8 @@ library
   probe             → drivers, storage, fs, zip, android, linux
   drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
   drivers/display   → drivers::{Registers, Timer}
-  linux             → boot, fs::valid_path (when enabled)
+  linux             → boot, source, fs::valid_path (when enabled)
+  source            → fs::valid_path, zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   zip, android      → storage::ReadAt
   boot, storage     → core
@@ -54,6 +55,7 @@ library
 | Set physical addresses and check peripheral availability | [hardware/soc](../src/hardware/soc/) | Card commands, panel policy |
 | Choose available devices, RAM limits and connections | [board](../src/board/) | Register sequences, partition names |
 | Validate address ranges, lengths and overlap | [boot](../src/boot/) | Pointer dereferences, image formats |
+| Check a location independent of its transport | [source](../src/source.rs) | Device access, executing an image |
 | Validate Linux images and expose bounded DTB fields | [linux](../src/linux/) | Disk reads, controller state |
 | Implement a controller or card protocol | [drivers](../src/drivers/) | GPT, paths, trace encoding |
 | Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
@@ -158,6 +160,20 @@ and target for the selected features. Unsafe operations require explicit
 blocks and documented safety reasoning. Lints cannot prove exclusive
 firmware access, correct register addresses or device restoration.
 Use register models and hardware tests for those assumptions.
+
+## Boot source and diagnostics
+
+[BootSource](../src/source.rs) holds an immutable partition label,
+absolute path and optional archive member. The DTB adapter decodes
+one string list and passes the fields to the constructor. An adapter
+for another configuration format can call the same constructor.
+
+The handoff exposes the source and diagnostic buffers separately.
+The parser rejects a duplicate source, a disabled reader or a mixed
+storage probe before changing the marker or granting device access.
+A probe cannot become a boot request. The current port validates
+the location and continues to the embedded kernel. A later boot path
+will still have to open, verify and stage the selected bytes.
 
 ## Configuration and failure policy
 

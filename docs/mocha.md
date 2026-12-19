@@ -11,7 +11,7 @@ ARM _start
   ├─ board_main                         constructs Firmware once
   │   └─ board::start(entry)            selects the board's MemoryMap
   │       └─ entry.prepare(...)         validates RAM, zImage and DTB
-  │           └─ inspect(fields, access)
+  │           └─ inspect(inputs, access)
   │               ├─ acquire(access)    → Clocks, Counter
   │               ├─ with_display       → Display  → display probe
   │               └─ with_sdmmc4        → Controller → storage probe
@@ -30,6 +30,7 @@ This is the display branch of the [composition root](../src/board/mocha/mod.rs),
 with imports shortened. The storage branch uses the same timer.
 
 ```rust
+let fields = inputs.probe;
 let (mut clocks, timer) = tegra124::acquire(access);
 let mut trace = Trace::start(buffer, clocks.snapshot(), timer.now());
 

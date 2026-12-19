@@ -47,6 +47,45 @@ stops before Linux executes and checks register values, the marker and
 the intact kernel at two load addresses. It also checks rejection of
 incorrect markers, a missing property and a damaged kernel header.
 
+## Boot source
+
+Supply a single NUL-terminated string list in the firmware DTB. The
+first two strings are the GPT name and absolute path. An optional
+third string names a stored ZIP member. No filesystem field is needed.
+
+```dts
+chosen {
+    k0,boot-source = "APP", "/kernels/kernel-1/kernel.zip", "boot.img";
+};
+```
+
+The partition name allows 1–36 ASCII letters, digits, dots, underscores
+or hyphens. Path components use the same alphabet, with up to eight
+components and 255 bytes total. The member is a flat name of at most
+64 bytes. Empty components, `.` and `..` are invalid in paths and
+member names. The file reader must be present. The third string also
+requires the ZIP reader.
+
+Use the same binary for both examples. Replace the two shell variables
+in the test command with the nonce printed by each invocation.
+
+```sh
+make MODULES="ext4 zip android display" ZIMAGE="$BUILD/zImage"
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
+    --boot-source APP /kernels/kernel-1/kernel.zip boot.img
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
+    --boot-source SYSTEM /standalone/boot.img
+python3 -B tests/integration/boot_source.py "out/probe/$ARCHIVE_NONCE" \
+    "out/probe/$PLAIN_NONCE"
+```
+
+The example locations need not exist for this validation test. The
+model leaves all peripherals unmapped, checks that the two payloads
+are identical and rejects a malformed path before any marker change.
+A source cannot be combined with storage diagnostics such as
+`--read-app` or `--file`. The current port still requires the separate
+handoff marker and enters its embedded Linux image.
+
 ## Verify over USB
 
 Use only temporary `fastboot boot`. Do not flash either file. Be prepared
