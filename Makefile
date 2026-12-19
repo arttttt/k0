@@ -15,7 +15,7 @@ include src/arch/$(ARCH)/arch.mk
 
 OUT := out/$(BOARD)
 LD_SCRIPT := $(BOARD_DIR)/layout.ld
-SOURCES := $(CORE) $(LINUX) $(BOARD_DIR)/board.c $(BOARD_SOURCES)
+SOURCES := $(CORE) $(LINUX) $(BOARD_DIR)/board.c $(BOARD_SOURCES) $(ARCH_SOURCES)
 OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.c=.o)) $(OUT)/src/arch/$(ARCH)/entry.o $(OUT)/src/linux/payload.o
 
 ifeq ($(LLVM),1)
