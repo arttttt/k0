@@ -3,193 +3,57 @@
 
 use core::cell::{Cell, RefCell};
 use k0::drivers::{
-    Registers, Timer,
+    Timer,
     display::{
-        panel::sharp::lq079l1sx01,
+        panel::sharp::lq079l1sx01::{self, Fault, Line},
         tegra::{Mode, command::Commands, prepare, video},
     },
-    i2c::Bus,
-    pmic::palmas::{Grant, Grants, Palmas},
+    pmic::palmas::{Grant, Palmas, Rail},
 };
 
+#[path = "mocha_panel/dsi.rs"]
+mod dsi;
+#[path = "mocha_panel/gpio.rs"]
+mod gpio;
 #[path = "../src/board/mocha/panel.rs"]
 mod panel;
 #[path = "../src/board/mocha/pins.rs"]
 mod pins;
+#[path = "mocha_panel/prepare.rs"]
+mod preparation;
+#[path = "mocha_panel/supplies.rs"]
+mod supplies;
+
+use dsi::{DsiHost, MipiCalibration};
+use gpio::{Gpio, Level::*, Mux, Pad::*};
+use supplies::{Supplies, Write::*};
 
 #[derive(Default)]
-struct Clock(Cell<u32>);
+struct Clock {
+    elapsed_us: Cell<u32>,
+    delays_us: RefCell<Vec<u32>>,
+}
+
 impl Timer for Clock {
     fn now(&self) -> u32 {
-        self.0.get()
+        self.elapsed_us.get()
     }
 
     fn delay(&self, us: u32) -> bool {
-        self.0.set(self.now() + us);
+        self.elapsed_us.set(self.now() + us);
+        self.delays_us.borrow_mut().push(us);
         true
     }
 }
 
-// Check the physical write sequence independently of the board descriptor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pad {
-    Ph3,
-    Pi4,
-    Ps2,
-    Pbb4,
-}
-
-use Pad::*;
-
-#[derive(Default)]
-struct Gpio {
-    output: RefCell<[bool; 4]>,
-    writes: RefCell<Vec<(Pad, bool)>>,
-}
-
-impl Registers for Gpio {
-    fn read(&self, offset: usize) -> u32 {
-        let (pad, bit) = match offset & !0x30 {
-            0x10c => (Ph3, 3),
-            0x200 => (Pi4, 4),
-            0x408 => (Ps2, 2),
-            0x60c => (Pbb4, 4),
-            _ => panic!("unexpected pin"),
-        };
-        match offset & 0x30 {
-            0x00 | 0x10 => 1 << bit,
-            0x20 => u32::from(self.output.borrow()[pad as usize]) << bit,
-            _ => 0,
-        }
-    }
-
-    fn write(&self, offset: usize, value: u32) {
-        let (pad, bit) = match offset {
-            0x1ac => (Ph3, 3),
-            0x2a0 => (Pi4, 4),
-            0x4a8 => (Ps2, 2),
-            _ => panic!("only the three masked GPIO latches may change"),
-        };
-        assert!(value == 0x100 << bit || value == 0x101 << bit);
-        let high = value & (1 << bit) != 0;
-        self.output.borrow_mut()[pad as usize] = high;
-        self.writes.borrow_mut().push((pad, high));
+impl Clock {
+    fn expect_delays(&self, expected_us: &[u32]) {
+        assert_eq!(self.delays_us.take(), expected_us);
     }
 }
 
-struct Mux(bool);
-impl Registers for Mux {
-    fn read(&self, offset: usize) -> u32 {
-        // The ARM replay checks each exact pinmux address separately.
-        assert!(offset < 0x1000 && offset.is_multiple_of(4));
-        u32::from(self.0) << 4
-    }
-
-    fn write(&self, _: usize, _: u32) {
-        panic!("no pad changes")
-    }
-}
-
-#[derive(Default)]
-struct Supplies {
-    writes: Vec<(u8, u8, u8)>,
-    avdd: bool,
-    vio: bool,
-    lost_ack: Option<usize>,
-    stuck_vio: bool,
-}
-
-impl Bus for Supplies {
-    type Error = ();
-
-    fn read(&mut self, device: u8, register: u8) -> Result<u8, ()> {
-        Ok(match (device, register) {
-            (0x58, 0x52) => u8::from(self.avdd) * 0x11,
-            (0x58, 0x53) => 0x13,
-            (0x58, 0x58) => 0x11,
-            (0x58, 0x59) => 7,
-            (0x58, 0xdc | 0xe0 | 0xe4 | 0xfb) => 0,
-            (0x59, 0x81) => 16,
-            (0x59, 0x82) => u8::from(self.vio) << 4,
-            _ => panic!("unexpected PMIC read"),
-        })
-    }
-
-    fn write(&mut self, device: u8, register: u8, value: u8) -> Result<(), ()> {
-        self.writes.push((device, register, value));
-        match (device, register, value) {
-            (0x58, 0x52, _) => self.avdd = value & 1 != 0,
-            (0x59, 0x85, 16) => self.vio = true,
-            (0x59, 0x84, 16) => self.vio = self.stuck_vio,
-            _ => panic!("unexpected PMIC write"),
-        }
-        if self.lost_ack == Some(self.writes.len()) {
-            return Err(());
-        }
-        Ok(())
-    }
-}
-
-fn grants() -> Grants {
-    Grants {
-        ldo2: Grant::ExclusiveActiveHigh,
-        ldo5: Grant::SharedActiveHigh,
-        gpio4: Grant::ExclusiveActiveHigh,
-    }
-}
-
-// Each host shares its actual register image across calibration,
-// command transmission, video and the transition back to LP.
-struct Bank {
-    words: [Cell<u32>; 0x56],
-    packets: RefCell<Vec<u32>>,
-    calibration: bool,
-}
-
-impl Bank {
-    fn new(calibration: bool) -> Self {
-        let bank = Self {
-            words: [const { Cell::new(0) }; 0x56],
-            packets: RefCell::default(),
-            calibration,
-        };
-        if !calibration {
-            bank.words[0x0f].set(0x43);
-            bank.words[0x4b].set(0x010f_010f);
-            bank.words[0x51].set(0x1000_0000);
-        }
-        bank
-    }
-}
-
-impl Registers for Bank {
-    fn read(&self, offset: usize) -> u32 {
-        let reg = offset / 4;
-        if !self.calibration && reg == 0x13 {
-            return self.words[reg].replace(0);
-        }
-        self.words[reg].get()
-    }
-
-    fn write(&self, offset: usize, value: u32) {
-        let reg = offset / 4;
-        match (self.calibration, reg) {
-            (true, 0) if value & 1 != 0 => self.words[2].set(1 << 16),
-            (true, 2) => self.words[2].set(self.words[2].get() & !value),
-            (false, 0x10) => {
-                self.words[reg].set(value);
-                self.words[0x15].set(if value & 2 == 0 { 0x400 } else { 0 });
-            }
-            (false, 0x13) => {
-                assert_eq!(self.words[0x10].get(), 1);
-                self.packets.borrow_mut().push(self.words[0x0a].get());
-                self.words[reg].set(value);
-            }
-            _ => self.words[reg].set(value),
-        }
-    }
-}
-
+// LQ079L1SX01 mode from the SmokeMainline panel driver. The DSI byte
+// rate uses the published pixel clock, not the rounded refresh rate.
 const MODE: Mode = Mode {
     width: 1536,
     height: 2048,
@@ -201,72 +65,117 @@ const MODE: Mode = Mode {
     vback: 2,
 };
 
+const PIXEL_HZ: u32 = 214_824_000;
+const RGB888_BYTES: u32 = 3;
+const DATA_LANES: u32 = 2 * 4; // Two four-lane links.
+const LANE_BYTES_PER_SECOND: u32 = PIXEL_HZ * RGB888_BYTES / DATA_LANES;
+const MHZ: u32 = 1_000_000;
+// R24.1 PR_TO default for the model only. Hardware validation is pending.
+const MODEL_RESET_TIMEOUT_TICKS: u16 = 0x2000;
+const TIMING: prepare::TimingConfig = prepare::TimingConfig {
+    bytes_per_second: LANE_BYTES_PER_SECOND,
+    bits_per_second: (LANE_BYTES_PER_SECOND * 8).div_ceil(MHZ) * MHZ,
+    refresh_hz: 60,
+    reset_timeout_ticks: MODEL_RESET_TIMEOUT_TICKS,
+};
+
+const CALIBRATION_US: u32 = 75;
+const HOST_SETTLE_US: u32 = 5_000;
+const HOST_RESET_US: u32 = 300;
+
 #[test]
 fn command_cycle_releases_only_the_panel_supplies() {
-    let (mut bus, mut gpio, clock) = (Supplies::default(), Gpio::default(), Clock::default());
-    let mut pmic = Palmas::new(&mut bus, &clock, grants());
-    let mut lines = panel::Power::from_idle(&mut gpio, &Mux(false), &mut pmic).unwrap();
-    let (mut mipi, mut a, mut b) = (Bank::new(true), Bank::new(false), Bank::new(false));
-    let timing = prepare::Timing::new(80_559_000, 645_000_000, 60, 0x2000).unwrap();
-    let mut lp = prepare::commands(&mut mipi, &mut a, &mut b, &clock, timing).unwrap();
+    let mut bus = Supplies::default();
+    let access = bus.grants();
+    let mut gpio = Gpio::default();
+    let clock = Clock::default();
+    let mut pmic = Palmas::new(&mut bus, &clock, access);
+    let mut lines = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
+    let mut calibration = MipiCalibration::default();
+    let mut left = DsiHost::reset();
+    let mut right = DsiHost::reset();
+    let timing = prepare::Timing::new(TIMING).unwrap();
+    let mut lp = prepare::commands(&mut calibration, &mut left, &mut right, &clock, timing).unwrap();
+    clock.expect_delays(&[CALIBRATION_US, CALIBRATION_US, HOST_SETTLE_US, HOST_SETTLE_US]);
+
     let mut panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
+    // LDO2, IOVCC, VSP, VSN, then the three phases of the reset pulse.
+    clock.expect_delays(&[500, 12_000, 12_000, 20_000, 10_000, 10_000, 32_000]);
     panel.wake(&mut lp).unwrap();
-    assert_eq!(clock.now(), 376_650);
-    video::start(&mut a, &mut b, &clock, MODE).unwrap();
-    assert_eq!(a.words[0x54].get(), 0);
-    assert_eq!(b.words[0x54].get(), 768);
-    // DC is left stopped in this test. The DC model checks the interval
-    // between these calls, including the frame-end and shutdown failures.
-    video::stop(&mut a, &mut b, &clock, MODE).unwrap();
-    let mut lp = Commands::new(&mut a, &mut b, &clock).unwrap();
+    clock.expect_delays(&[120_000, 150_000]); // Sleep out, display on.
+
+    video::start(&mut left, &mut right, &clock, MODE).unwrap();
+    assert_eq!(left.first_column(), 0);
+    assert_eq!(right.first_column(), u32::from(MODE.width) / 2);
+    // DC stays stopped here. The DC model covers frame-end and shutdown.
+    video::stop(&mut left, &mut right, &clock, MODE).unwrap();
+    clock.expect_delays(&[HOST_RESET_US, HOST_SETTLE_US, HOST_RESET_US, HOST_SETTLE_US]);
+    let mut lp = Commands::new(&mut left, &mut right, &clock).unwrap();
     panel.sleep(&mut lp).unwrap();
+    clock.expect_delays(&[100_000, 150_000]); // Display off, sleep in.
     panel.power_off_after_video_stop().unwrap();
-    for host in [a, b] {
-        assert_eq!(
-            *host.packets.borrow(),
-            [0x1105, 0xff5115, 0x015515, 0x2c5315, 0x2905, 0x2805, 0x1005]
-        );
+    clock.expect_delays(&[10_000; 3]); // VSN, VSP, IOVCC.
+
+    for host in [left, right] {
+        assert_eq!(*host.packets.borrow(), dsi::PANEL_CYCLE);
     }
-    assert_eq!(clock.now(), 667_250);
     assert_eq!(
         *gpio.writes.borrow(),
         [
-            (Pi4, true),
-            (Ps2, true),
-            (Ph3, true),
-            (Ph3, false),
-            (Ph3, true),
-            (Ph3, false),
-            (Ps2, false),
-            (Pi4, false),
+            (Pi4, High),
+            (Ps2, High),
+            (Ph3, High),
+            (Ph3, Low),
+            (Ph3, High),
+            (Ph3, Low),
+            (Ps2, Low),
+            (Pi4, Low),
         ]
     );
-    assert_eq!(*gpio.output.borrow(), [false; 4]);
-    assert!(!bus.avdd && !bus.vio);
-    assert_eq!(bus.writes.len(), 4);
+    assert!(gpio.high.borrow().is_empty());
+    assert!(!bus.ldo2_on && !bus.gpio4_high);
+    assert_eq!(bus.writes, [EnableLdo2, SetGpio4, ClearGpio4, DisableLdo2]);
 }
 
 #[test]
 fn no_power_changes_on_live_or_indeterminate_entry() {
-    for case in 0..8 {
-        let (mut bus, mut gpio, clock) = (Supplies::default(), Gpio::default(), Clock::default());
-        let mut access = grants();
-        if case < 4 {
-            gpio.output.borrow_mut()[case] = true;
-        } else if case == 4 {
-            access.ldo5 = Grant::Unknown;
-        } else if case == 6 {
-            access.ldo2 = Grant::Unknown;
-        } else if case == 7 {
-            access.gpio4 = Grant::Unknown;
+    enum Entry {
+        HighPad(gpio::Pad),
+        Tristate,
+        UnknownGrant(Rail),
+    }
+    use Entry::*;
+    for entry in [
+        HighPad(Ph3),
+        HighPad(Pi4),
+        HighPad(Ps2),
+        HighPad(Pbb4),
+        Tristate,
+        UnknownGrant(Rail::Ldo5),
+        UnknownGrant(Rail::Ldo2),
+        UnknownGrant(Rail::Gpio4),
+    ] {
+        let mut bus = Supplies::default();
+        let mut gpio = Gpio::default();
+        let clock = Clock::default();
+        let mut access = bus.grants();
+        let mut mux = Mux::Driven;
+        match entry {
+            HighPad(pad) => {
+                gpio.high.borrow_mut().insert(pad);
+            }
+            Tristate => mux = Mux::Tristate,
+            UnknownGrant(Rail::Ldo5) => access.ldo5 = Grant::Unknown,
+            UnknownGrant(Rail::Ldo2) => access.ldo2 = Grant::Unknown,
+            UnknownGrant(Rail::Gpio4) => access.gpio4 = Grant::Unknown,
         }
         let mut pmic = Palmas::new(&mut bus, &clock, access);
-        let mux = Mux(case == 5);
         let power = panel::Power::from_idle(&mut gpio, &mux, &mut pmic);
-        if case < 6 {
-            assert!(power.is_none());
+        if matches!(entry, UnknownGrant(Rail::Ldo2 | Rail::Gpio4)) {
+            let error = lq079l1sx01::power_on(&mut power.unwrap(), &clock).err().unwrap();
+            assert_eq!(error.failed, Fault::Unavailable(Line::Iovcc));
         } else {
-            assert!(lq079l1sx01::power_on(&mut power.unwrap(), &clock).is_err());
+            assert!(power.is_none());
         }
         assert!(gpio.writes.borrow().is_empty());
         assert!(bus.writes.is_empty());
@@ -275,48 +184,68 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
 
 #[test]
 fn shared_io_sources_are_preserved_individually() {
-    for (avdd, vio) in [(true, false), (false, true), (true, true)] {
+    // Ownership cases for the two-control model. This does not establish
+    // which components are populated on a particular board revision.
+    for shared in [&[Rail::Ldo2][..], &[Rail::Gpio4], &[Rail::Ldo2, Rail::Gpio4]] {
         let mut bus = Supplies {
-            avdd,
-            vio,
+            ldo2_on: shared.contains(&Rail::Ldo2),
+            gpio4_high: shared.contains(&Rail::Gpio4),
             ..Supplies::default()
         };
-        let (mut gpio, clock, mut access) = (Gpio::default(), Clock::default(), grants());
-        if avdd {
-            access.ldo2 = Grant::SharedActiveHigh;
-        }
-        if vio {
-            access.gpio4 = Grant::SharedActiveHigh;
-        }
+        let access = bus.grants();
+        let mut gpio = Gpio::default();
+        let clock = Clock::default();
         let mut pmic = Palmas::new(&mut bus, &clock, access);
-        let mut power = panel::Power::from_idle(&mut gpio, &Mux(false), &mut pmic).unwrap();
+        let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
         let panel = lq079l1sx01::power_on(&mut power, &clock).unwrap();
         panel.power_off_after_video_stop().unwrap();
-        assert_eq!((bus.avdd, bus.vio), (avdd, vio));
-        assert_eq!(bus.writes.len(), if avdd && vio { 0 } else { 2 });
+        assert_eq!(bus.ldo2_on, shared.contains(&Rail::Ldo2));
+        assert_eq!(bus.gpio4_high, shared.contains(&Rail::Gpio4));
+        match shared {
+            [Rail::Ldo2] => assert_eq!(bus.writes, [SetGpio4, ClearGpio4]),
+            [Rail::Gpio4] => assert_eq!(bus.writes, [EnableLdo2, DisableLdo2]),
+            _ => assert!(bus.writes.is_empty()),
+        }
     }
+}
+
+fn failed_enable(bus: &mut Supplies) -> Option<Fault> {
+    let access = bus.grants();
+    let mut gpio = Gpio::default();
+    let clock = Clock::default();
+    let mut pmic = Palmas::new(bus, &clock, access);
+    let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
+    let error = lq079l1sx01::power_on(&mut power, &clock).err().unwrap();
+    assert_eq!(error.failed, Fault::Enable(Line::Iovcc));
+    assert!(gpio.writes.borrow().is_empty());
+    error.rollback
 }
 
 #[test]
 fn uncertain_io_write_unwinds_only_acquired_sources_in_reverse() {
-    for (write, stuck) in [(1, false), (2, false), (2, true)] {
+    for operation in [EnableLdo2, SetGpio4] {
         let mut bus = Supplies {
-            lost_ack: Some(write),
-            stuck_vio: stuck,
+            lose_ack_on: Some(operation),
             ..Supplies::default()
         };
-        let (mut gpio, clock) = (Gpio::default(), Clock::default());
-        let mut pmic = Palmas::new(&mut bus, &clock, grants());
-        let mut power = panel::Power::from_idle(&mut gpio, &Mux(false), &mut pmic).unwrap();
-        let err = lq079l1sx01::power_on(&mut power, &clock).err().unwrap();
-        assert_eq!(err.rollback.is_some(), stuck);
-        assert!(gpio.writes.borrow().is_empty());
-        assert_eq!((bus.avdd, bus.vio), (stuck, stuck));
-        let registers: Vec<_> = bus.writes.iter().map(|&(_, reg, _)| reg).collect();
-        match (write, stuck) {
-            (1, _) => assert_eq!(registers, [0x52, 0x52]),
-            (2, true) => assert_eq!(registers, [0x52, 0x85, 0x84]),
-            _ => assert_eq!(registers, [0x52, 0x85, 0x84, 0x52]),
+        assert_eq!(failed_enable(&mut bus), None);
+        assert!(!bus.ldo2_on && !bus.gpio4_high);
+        if operation == EnableLdo2 {
+            assert_eq!(bus.writes, [EnableLdo2, DisableLdo2]);
+        } else {
+            assert_eq!(bus.writes, [EnableLdo2, SetGpio4, ClearGpio4, DisableLdo2]);
         }
     }
+}
+
+#[test]
+fn retain_ldo2_when_gpio4_cannot_be_cleared() {
+    let mut bus = Supplies {
+        lose_ack_on: Some(SetGpio4),
+        gpio4_stuck_high: true,
+        ..Supplies::default()
+    };
+    assert_eq!(failed_enable(&mut bus), Some(Fault::Release(Line::Iovcc)));
+    assert!(bus.ldo2_on && bus.gpio4_high);
+    assert_eq!(bus.writes, [EnableLdo2, SetGpio4, ClearGpio4]);
 }

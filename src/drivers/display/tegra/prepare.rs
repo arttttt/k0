@@ -13,11 +13,23 @@ const HOST_RESET: u32 = 0x43;
 const CONTROL: usize = 0x10;
 const TRIGGER: usize = 0x13;
 const STATUS: usize = 0x15;
+const PHY_TIMING: usize = 0x3c;
+const TIMEOUT: usize = 0x44;
 const TALLY: usize = 0x46;
 const GANGED: usize = 0x53;
 const CRC_RESET: u32 = 1 << 20;
 const LP_WRITE: u32 = (2 << 12) | 3;
 const IDLE: u32 = 1 << 10;
+
+/// Clock rates for one data lane and the panel reset timeout.
+#[derive(Clone, Copy, Debug)]
+pub struct TimingConfig {
+    pub bytes_per_second: u32,
+    pub bits_per_second: u32,
+    pub refresh_hz: u32,
+    /// Raw TIMEOUT_1.PR field. The board must validate this timeout.
+    pub reset_timeout_ticks: u16,
+}
 
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -27,14 +39,15 @@ pub struct Timing {
 
 impl Timing {
     /// Match the integer timing model in Linux drm/tegra/{mipi-phy,dsi}.c.
-    /// `byte_hz` is the mode's nominal bytes/s on one lane. `lane_hz` is
-    /// the actual bits/s per lane after PLL rounding, at least 8 * byte_hz.
+    /// Use the nominal byte rate and the achieved line rate after PLL rounding.
     /// The rounded bit period must be 1 or 2 ns for CLKPRE to fit.
-    /// `refresh_hz` sets a frame timeout in 512-byte-clock units (1..65535).
-    /// `reset_ticks` is the board's nonzero raw 16-bit TIMEOUT_1.PR field.
-    /// Linux and the vendor tree disagree on its derivation. The caller
-    /// must validate it and the clock rates against the actual hardware.
-    pub fn new(byte_hz: u32, lane_hz: u32, refresh_hz: u32, reset_ticks: u16) -> Option<Self> {
+    pub fn new(config: TimingConfig) -> Option<Self> {
+        let TimingConfig {
+            bytes_per_second: byte_hz,
+            bits_per_second: lane_hz,
+            refresh_hz,
+            reset_timeout_ticks: reset_ticks,
+        } = config;
         if byte_hz == 0 || lane_hz < byte_hz.checked_mul(8)? || reset_ticks == 0 {
             return None;
         }
@@ -109,12 +122,12 @@ fn program(io: &impl Registers, link: Link, timing: Timing) -> Result<(), Error>
         }
         Ok(())
     };
-    write(0x44, &timing.timeouts)?;
+    write(TIMEOUT, &timing.timeouts)?;
     io.write(4 * TALLY, 0);
     if io.read(4 * TALLY) & 0x00ff_ffff != 0 {
         return Err(Error::Timing(link));
     }
-    write(0x3c, &timing.phy)
+    write(PHY_TIMING, &timing.phy)
 }
 
 fn enable(io: &impl Registers, link: Link, timer: &impl Timer) -> Result<(), Error> {
@@ -172,157 +185,4 @@ pub fn commands<'a, A: Registers, B: Registers, T: Timer>(
     enable(a, Link::A, timer)?;
     enable(b, Link::B, timer)?;
     Commands::new(a, b, timer).map_err(Error::Command)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::cell::Cell;
-
-    fn timing() -> Timing {
-        // SmokeMainline's nominal 60 Hz mode and the R24.1 PR_TO default.
-        Timing::new(80_559_000, 645_000_000, 60, 0x2000).unwrap()
-    }
-
-    #[derive(Default)]
-    struct Clock {
-        ticks: Cell<u32>,
-        settled: Cell<u32>,
-    }
-
-    impl Timer for Clock {
-        fn now(&self) -> u32 {
-            self.ticks.set(self.ticks.get() + 100);
-            self.ticks.get()
-        }
-
-        fn delay(&self, us: u32) -> bool {
-            match us {
-                75 => {}
-                5000 => self.settled.set(self.settled.get() + 1),
-                _ => panic!("unexpected delay"),
-            }
-            true
-        }
-    }
-
-    struct Bank<const CAL: bool> {
-        regs: [Cell<u32>; 0x54],
-        writes: Cell<u32>,
-        drop_write: Option<usize>,
-        busy: bool,
-    }
-
-    type Host = Bank<false>;
-    type Mipi = Bank<true>;
-
-    impl<const CAL: bool> Default for Bank<CAL> {
-        fn default() -> Self {
-            Self {
-                regs: [const { Cell::new(0) }; 0x54],
-                writes: Cell::new(0),
-                drop_write: None,
-                busy: false,
-            }
-        }
-    }
-
-    impl<const CAL: bool> Registers for Bank<CAL> {
-        fn read(&self, offset: usize) -> u32 {
-            let reg = offset / 4;
-            if !CAL && reg == 0x13 {
-                return self.regs[reg].replace(0);
-            }
-            self.regs[reg].get()
-        }
-
-        fn write(&self, offset: usize, value: u32) {
-            let reg = offset / 4;
-            self.writes.set(self.writes.get() + 1);
-            if Some(reg) == self.drop_write {
-                return;
-            }
-            match (CAL, reg) {
-                (true, 0) if value & 1 != 0 => self.regs[2].set(1 << 16),
-                (true, 2) => self.regs[2].set(self.regs[2].get() & !value),
-                (false, 0x10) => {
-                    assert_eq!(self.regs[0x0b].get(), 1);
-                    assert_eq!(self.regs[0x0f].get(), 0x10_2003);
-                    self.regs[reg].set(value);
-                    if !self.busy {
-                        self.regs[0x15].set(0x400);
-                    }
-                }
-                _ => self.regs[reg].set(value),
-            }
-        }
-    }
-
-    #[test]
-    fn both_calibrated_hosts_can_send_a_command() {
-        let (mut m, mut a, mut b) = (Mipi::default(), Host::default(), Host::default());
-        let clock = Clock::default();
-        a.regs[HOST].set(0x43);
-        b.regs[HOST].set(0x43);
-        let mut pair = commands(&mut m, &mut a, &mut b, &clock, timing()).unwrap();
-        pair.write(0x11, None).unwrap();
-        assert_eq!(clock.settled.get(), 2);
-        for io in [a, b] {
-            assert_eq!(io.read(0xf0), 0x0706_0704);
-            assert_eq!(io.read(0xf4), 0x040a_0f03);
-            assert_eq!(io.read(0xf8), 0x0003_00ff);
-            assert_eq!(io.read(0xfc), 0x0012_070e);
-            assert_eq!(io.read(0x110), 0x2000_0a3e);
-            assert_eq!(io.read(0x114), 0x2000_2000);
-            assert_eq!(io.read(0x28), 0x1105);
-        }
-    }
-
-    #[test]
-    fn invalid_timing_is_rejected_before_hardware_access() {
-        for (byte, lane, hz, reset) in [
-            (0, 0, 60, 1),
-            (u32::MAX, u32::MAX, 60, 1),
-            (80_559_000, 644_000_000, 60, 1),
-            (80_559_000, 645_000_000, 0, 1),
-            (80_559_000, 645_000_000, 1, 1),
-            (80_559_000, 645_000_000, 60, 0),
-            (30_000_000, 240_000_000, 60, 1),
-        ] {
-            assert!(Timing::new(byte, lane, hz, reset).is_none());
-        }
-    }
-
-    #[test]
-    fn active_second_host_prevents_even_calibration() {
-        let (mut m, mut a, mut b) = (Mipi::default(), Host::default(), Host::default());
-        b.regs[0x10].set(0x3032);
-        let err = commands(&mut m, &mut a, &mut b, &Clock::default(), timing()).err();
-        assert_eq!(err, Some(Error::Active(Link::B)));
-        assert_eq!(m.writes.get() + a.writes.get() + b.writes.get(), 0);
-    }
-
-    #[test]
-    fn partial_failures_never_publish_the_pair_or_send_packets() {
-        for (reg, expected) in [
-            (Some(0x3e), Error::Timing(Link::B)),
-            (Some(0x0b), Error::Power(Link::B)),
-            (Some(0x0f), Error::Control(Link::B)),
-            (Some(0x10), Error::Control(Link::B)),
-            (None, Error::Idle(Link::B)),
-        ] {
-            let (mut m, mut a) = (Mipi::default(), Host::default());
-            let mut b = Host {
-                drop_write: reg,
-                busy: reg.is_none(),
-                ..Host::default()
-            };
-            let err = commands(&mut m, &mut a, &mut b, &Clock::default(), timing()).err();
-            assert_eq!(err, Some(expected));
-            if reg == Some(0x3e) {
-                assert_eq!(a.read(0x2c), 0);
-            }
-            assert_eq!(a.read(0x28) | b.read(0x28), 0);
-        }
-    }
 }
