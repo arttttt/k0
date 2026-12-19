@@ -7,12 +7,7 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     /// Each run is a nonzero little-endian u16 count followed by RGBA.
-    pub fn decode(
-        width: u16,
-        height: u16,
-        encoded: &[u8],
-        output: &'a mut [u8],
-    ) -> Option<Self> {
+    pub fn decode(width: u16, height: u16, encoded: &[u8], output: &'a mut [u8]) -> Option<Self> {
         let bytes = usize::from(width)
             .checked_mul(usize::from(height))?
             .checked_mul(4)?;

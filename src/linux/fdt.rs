@@ -447,8 +447,10 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     let display = fields.display != DisplayRequest::Off;
-    if (matches!(fields.display, DisplayRequest::Inspect | DisplayRequest::Logo)
-        && (fields.trace.is_none() || fields.storage_probe || fields.source.is_some()))
+    if (matches!(
+        fields.display,
+        DisplayRequest::Inspect | DisplayRequest::Logo
+    ) && (fields.trace.is_none() || fields.storage_probe || fields.source.is_some()))
         || (fields.source.is_some() && fields.storage_probe)
         || (fields.stage.is_some()
             && (fields.source.is_none() || fields.trace.is_none() || display))

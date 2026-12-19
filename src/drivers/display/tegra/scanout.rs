@@ -81,7 +81,18 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         let prescaled = (self.mode & 0xffff_0000) | stride;
         // No rotation, swapping, tiling, high address bits or source offsets.
         // Ignore the unused UV stride and block height for pitched RGBA.
-        if state[..9] != [ENABLE, 0, 13, 0, self.mode, prescaled, 0x800, 0x800, 0x1000_1000]
+        if state[..9]
+            != [
+                ENABLE,
+                0,
+                13,
+                0,
+                self.mode,
+                prescaled,
+                0x800,
+                0x800,
+                0x1000_1000,
+            ]
             || state[9] & 0xffff != stride
             || state[10..14] != [1 << 24, expected, 0, 0]
             || state[14] & 3 != 0

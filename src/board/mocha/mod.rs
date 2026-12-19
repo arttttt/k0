@@ -2,10 +2,10 @@
 use crate::hardware::Firmware;
 use k0::boot::{Error, MemoryMap};
 
-#[cfg(any(feature = "logo", all(feature = "ext4", feature = "android")))]
-pub(crate) mod memory;
 #[cfg(feature = "logo")]
 mod logo;
+#[cfg(any(feature = "logo", all(feature = "ext4", feature = "android")))]
+pub(crate) mod memory;
 
 #[cfg(feature = "verify")]
 mod args;
@@ -71,8 +71,11 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             });
 
             trace.after_display(timer.now());
-            #[cfg(feature = "display")]
-            if matches!(_fields.display, DisplayRequest::Inspect | DisplayRequest::Logo) {
+            #[cfg(all(feature = "display", feature = "storage"))]
+            if matches!(
+                _fields.display,
+                DisplayRequest::Inspect | DisplayRequest::Logo
+            ) {
                 return;
             }
             #[cfg(feature = "ext4")]

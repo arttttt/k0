@@ -52,6 +52,10 @@ class Head:
             0x4e4: 0, (B, 0x700): 1 << 30 if case == "second" else 0, (C, 0x700): 0,
         }
         self.initial.update({(A, reg): value for reg, value in zip(REGS, EBT)})
+        if case == "address":
+            self.initial[A, 0x800] += 4096
+        if case == "format":
+            self.initial[A, 0x703] = 12
         self.active = self.initial.copy()
         self.shadow = self.initial.copy()
         if case == "pending-window":
@@ -130,6 +134,9 @@ class Head:
         assert (self.access, self.header) == (0, C) and self.shadow == self.original_shadow
         assert self.active == (self.logo if self.case == "stuck-restore" else self.initial)
         if self.case in ("live", "host-on", *TIMEOUTS):
+            assert [int(x, 16) for x in trace[12:20]] == [
+                0x20, 0x50155, 0, 0, C, 0x20000000, 0x08000600, 0]
+            assert [int(x, 16) for x in trace[21:24]] == [0xffffffff, 0xffffffff, 0]
             assert len(self.commits) == (3 if self.case in ("retry-restore", "stuck-restore") else 2)
             for n in TIMEOUTS.get(self.case, ()):
                 assert (self.commits + [self.now])[n] - self.commits[n - 1] >= 100_000
@@ -139,9 +146,10 @@ class Head:
             report = [int(x, 16) for x in trace[30:35]]
             assert report[:3] == [ADDRESS, POSITION, SIZE]
             assert report[3] == int(self.case != "stuck-restore")
-            assert (report[4] == 3) == (self.shown is not None)
+            assert report[4] == (3 if self.shown is not None else 1)
         else:
             assert not self.commits and self.capture is None
+            assert all(slot in (b"--------", b"00000000") for slot in trace[30:35])
 
 
 def exercise(case, kernel, payload, tree, initrd, nonce, raw):
@@ -155,7 +163,8 @@ def exercise(case, kernel, payload, tree, initrd, nonce, raw):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     sctlr = (15, 0, 0, 1, 0, 0, 0)
-    cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
+    control = cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5
+    cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, control | (4 if case == "dcache" else 0)))
     head = Head(case, raw)
     for base in (DC, CAR, TIMER, PMC, MC):
         cpu.mmio_map(base, 0x4000 if base == DC else 4096, head.read, base, head.write, base)
@@ -163,7 +172,7 @@ def exercise(case, kernel, payload, tree, initrd, nonce, raw):
         cpu.mem_map(addr, (len(data) + 4095) & ~4095)
         cpu.mem_write(addr, data)
     cpu.mem_protect(USB_INITRD, (len(initrd) + 4095) & ~4095, UC_PROT_READ)
-    if case != "no-initrd":
+    if case not in ("no-initrd", "dcache", "translated"):
         cpu.mem_map(ADDRESS, LENGTH)
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)
     cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
@@ -206,7 +215,8 @@ def main(args):
     _, _, props = node(tree, b"chosen")
     assert struct.unpack_from(">I", tree, props[b"k0,display"] + 8)[0] == 3
     for case in ("live", "host-on", "inactive", "mode", "translated", "pending-window",
-                 "second", "no-initrd", "dsi-a-off", "dsi-b-off", "dsi-a-reset",
+                 "second", "address", "format", "no-initrd", "dcache",
+                 "dsi-a-off", "dsi-b-off", "dsi-a-reset",
                  "dsi-b-reset", "busy", *TIMEOUTS):
         capture = exercise(case, kernel, payload, tree, initrd, args.pair.name, raw)
         if case == "live" and args.capture:
