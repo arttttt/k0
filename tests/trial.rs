@@ -119,14 +119,24 @@ fn automatic(store: &mut Store, plan: Plan, watchdog: Watchdog, fault: Fault) ->
     }
 }
 
+// Time is relative to the single trial handoff. A live feeder must
+// honor the same deadline as the health service.
+const DEADLINE: u32 = 10;
+
+fn service_watchdog(elapsed: u32, feeder_alive: bool) -> bool {
+    feeder_alive && elapsed < DEADLINE
+}
+
 fn confirm(
     store: &mut Store,
     ticket: Record,
     running: Digest,
     healthy: bool,
+    elapsed: u32,
     fault: Fault,
 ) -> bool {
     if !healthy
+        || elapsed >= DEADLINE
         || ticket.confirmed
         || ticket.spent == 0
         || ticket.plan.trial != running
@@ -197,12 +207,31 @@ fn only_the_current_healthy_trial_can_be_promoted_once() {
         (current, PLAN.working, true),
         (current, PLAN.trial, false),
     ] {
-        assert!(!confirm(&mut store, ticket, running, healthy, Fault::None));
+        assert!(!confirm(&mut store, ticket, running, healthy, 1, Fault::None));
         assert_eq!(store.load(PLAN), Some(current));
     }
-    assert!(confirm(&mut store, current, PLAN.trial, true, Fault::None));
-    assert!(!confirm(&mut store, current, PLAN.trial, true, Fault::None));
+    assert!(confirm(&mut store, current, PLAN.trial, true, 1, Fault::None));
+    assert!(!confirm(&mut store, current, PLAN.trial, true, 1, Fault::None));
     assert_eq!(boot(&mut store), Boot::Confirmed);
+}
+
+#[test]
+fn a_live_feeder_cannot_mask_a_hung_health_service() {
+    let mut store = Store::installed();
+    let pending = trial(&mut store);
+    assert!(!service_watchdog(0, false));
+    assert!(service_watchdog(DEADLINE - 1, true));
+    assert!(!service_watchdog(DEADLINE, true));
+    assert!(!confirm(
+        &mut store,
+        pending,
+        PLAN.trial,
+        true,
+        DEADLINE,
+        Fault::None
+    ));
+    assert_eq!(trial(&mut store).spent, 2);
+    assert_eq!(boot(&mut store), Boot::Working);
 }
 
 #[test]
@@ -212,7 +241,7 @@ fn manual_working_bypasses_pending_and_confirmed_state() {
     assert_eq!(choose(&mut store, true), Boot::Working);
     assert_eq!(store.load(PLAN), Some(pending));
     let current = trial(&mut store);
-    assert!(confirm(&mut store, current, PLAN.trial, true, Fault::None));
+    assert!(confirm(&mut store, current, PLAN.trial, true, 1, Fault::None));
     assert_eq!(choose(&mut store, true), Boot::Working);
     assert_eq!(boot(&mut store), Boot::Confirmed);
 }
@@ -243,7 +272,7 @@ fn a_cut_during_confirmation_requires_both_durable_copies() {
         let mut store = Store::installed();
         trial(&mut store);
         let last = trial(&mut store);
-        confirm(&mut store, last, PLAN.trial, true, fault);
+        confirm(&mut store, last, PLAN.trial, true, 1, fault);
         let expected = match fault {
             Fault::AfterFlush | Fault::None => Boot::Confirmed,
             _ => Boot::Working,

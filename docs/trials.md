@@ -1,0 +1,90 @@
+# Automatic boot trials
+
+**Status** — host model only. The firmware still uses [manual selection](../tools/mocha/README.md#manual-kit-selection)
+and read-only storage. Run `cargo test --locked --no-default-features --test trial`
+to exercise the [state transitions](../tests/trial.rs).
+
+## Decisions and owners
+
+| Event | Writer | Durable effect |
+| --- | --- | --- |
+| Install a verified pair | Installer | Create a fresh plan with zero spent attempts. Retain the old working kit and its modules. |
+| Prepare a trial | k0 | Increase the spent count once before the watchdog is armed and before Linux entry. |
+| Reset before confirmation | None | A spent attempt stays spent, regardless of reset cause. |
+| Confirm the current trial | Linux health service | Mark that exact attempt confirmed. Future automatic boots select that release. |
+| Manually boot the old working kit | None | Bypass automatic selection for one boot. Leave both records unchanged. |
+
+A trusted plan identifies the installation epoch, the SHA-256 of each
+archive and the attempt limit. Reinstalling the same bytes must allocate
+a fresh epoch. The model uses two attempts as an example. The mutable
+record repeats the plan and adds a spent count and a confirmation bit.
+A count alone cannot identify a boot across installations.
+
+## Boot and confirmation
+
+1. An explicit working request takes precedence. Automatic selection
+   requires two matching valid records for the trusted plan. On missing,
+   inconsistent or stale state, choose the original working kit. Never
+   reset the count as a side effect of reading it.
+2. A confirmed trial is now the automatic choice. Otherwise an exhausted
+   budget or unavailable watchdog selects the working kit. Every selection
+   still goes through signature, digest, compatibility and RAM checks.
+   If verification fails, use the embedded recovery path.
+3. For an eligible trial, finish verification and staging, then commit
+   the incremented count. Wait for durability and read back both copies.
+   Arm the watchdog and verify that it is running. An uncertain commit
+   or failed arm prevents entry. The model represents the next fresh
+   boot as `Reset`. A failed arm can consume an attempt.
+4. Only the trial handoff carries a ticket for this boot. The ticket
+   identifies the plan and the new spent count. Linux must compare it
+   with the current pending record and the running kit. The health
+   service checks the expected kernel release, matching modules, root
+   filesystem and required services before confirming. Neither a k0
+   marker nor opening a watchdog proves that this succeeded.
+5. The health service commits confirmation once before handing normal
+   watchdog maintenance to the system. Expired, repeated, wrong-kit and
+   unhealthy reports cannot promote the trial. A normal reboot before
+   confirmation has the same cost as a watchdog reset.
+
+The model uses ten abstract ticks as its confirmation deadline. A board
+needs a measured deadline and a timer that spans the handoff. A hang
+that stops watchdog servicing should cause a reset. A stalled service
+can leave the scheduler and watchdog feeder running. The feeder must
+stop at the deadline unless the health check has completed. Suspend
+during a pending trial would also need explicit handling.
+
+## Interrupted writes
+
+The model requires two independently durable copies. Commit the first,
+flush, commit the second, flush, then verify both. A torn or unreadable
+copy decodes as invalid. No automatic repair runs during boot.
+
+| Power cut | State seen at restart |
+| --- | --- |
+| Before the first change | Old decision. No new trial was entered. |
+| During either write or between copies | Missing or disagreeing records select working. |
+| After both flushes, before readback | New decision. A debit can survive without a jump. |
+| After entry, before confirmation | Debit retained. The next boot uses the remaining budget. |
+| After confirmation is durable | Automatic choice is the confirmed kit. |
+
+This trades availability for a bounded number of starts. A damaged pair
+requires explicit repair from a known working environment. The installer
+must preserve the old kit until the next complete plan is durable. The
+model assumes one writer at a time, independent failures and trustworthy
+flushes. It cannot detect coordinated replay of both copies or establish
+physical eMMC write guarantees.
+
+## Before enabling on a board
+
+- Establish a trusted source for the plan, a per-boot ticket transport
+  and a way to verify the running release. The model passes these values
+  directly and assumes a trusted Linux confirmation service.
+- Choose storage with independent failure domains, versioned records,
+  integrity checks and enforceable write ordering. Exercise interrupted
+  writes and recovery on disposable copies before considering device I/O.
+- Measure watchdog expiry on the board through k0, early Linux and
+  userspace takeover. Test a stalled boot and a live feeder with a failed
+  health service. Verify that the next reset really returns to selection.
+  The Mocha RAM probe has only observed driver registration.
+- Keep a working recovery path independent of the trial state. Verify
+  the two module sets can coexist and that updates preserve k0.
