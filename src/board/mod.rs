@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 #[cfg(feature = "mocha")]
 mod mocha;
 #[cfg(feature = "mocha")]

@@ -15,7 +15,7 @@ export RUSTUP_HOME := $(CURDIR)/out/rustup
 export PATH := $(CARGO_HOME)/bin:$(PATH)
 endif
 
-.PHONY: all host-test
+.PHONY: all host-test lint
 ifneq ($(MAKECMDGOALS),host-test)
 ifneq ($(words $(BOARD)),1)
 $(error Select a board with BOARD=<name>)
@@ -43,3 +43,8 @@ endif
 
 host-test:
 	$(CARGO) test --locked --lib --no-default-features --features "$(FEATURES)"
+
+lint:
+	$(CARGO) fmt --all -- --check
+	$(CARGO) clippy --locked --lib --tests --no-default-features --features "$(FEATURES)" -- -D warnings
+	$(CARGO) clippy --locked --release --target $(TARGET) --no-default-features --features "$(BOARD) $(FEATURES)" --bin k0 -- -D warnings

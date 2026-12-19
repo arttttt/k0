@@ -23,3 +23,11 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "forbid"
+unfulfilled_lint_expectations = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

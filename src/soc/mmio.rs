@@ -8,6 +8,7 @@ pub struct Mmio<const BASE: usize, const SIZE: usize> {
 
 impl<const BASE: usize, const SIZE: usize> Mmio<BASE, SIZE> {
     /// Caller owns the peripheral and keeps it accessible throughout use.
+    #[expect(unsafe_code, reason = "only the SoC can guarantee live MMIO")]
     pub(super) unsafe fn take() -> Self {
         Self { _private: () }
     }
@@ -20,6 +21,7 @@ impl<const BASE: usize, const SIZE: usize> Mmio<BASE, SIZE> {
     #[inline]
     fn store<T: Copy>(&self, offset: usize, value: T) {
         // SAFETY: only integer stores of the peripheral's legal widths.
+        #[expect(unsafe_code, reason = "volatile MMIO write and ARM ordering barrier")]
         unsafe {
             self.address::<T>(offset).write_volatile(value);
             asm!("dsb sy", options(nostack, preserves_flags));
@@ -30,6 +32,7 @@ impl<const BASE: usize, const SIZE: usize> Mmio<BASE, SIZE> {
 impl<const BASE: usize, const SIZE: usize> Registers for Mmio<BASE, SIZE> {
     fn read(&self, offset: usize) -> u32 {
         // SAFETY: take establishes MMIO access. address checks the range.
+        #[expect(unsafe_code, reason = "volatile MMIO read")]
         unsafe { self.address::<u32>(offset).read_volatile() }
     }
 

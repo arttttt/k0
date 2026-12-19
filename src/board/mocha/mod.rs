@@ -8,15 +8,13 @@ const MEMORY: MemoryMap = MemoryMap {
     firmware_start: 0xfd00_0000,
 };
 
-/// Caller owns the on-chip peripherals until control passes to Linux.
-pub(crate) unsafe fn start(entry: Firmware<'_>) -> Result<(), Error> {
-    entry.prepare(MEMORY, |_fields| {
+pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
+    entry.prepare(MEMORY, |_fields, _access| {
         #[cfg(any(feature = "storage", feature = "display"))]
         if let Some(buffer) = _fields.trace {
             use k0::drivers::Timer;
             use k0::probe::Trace;
-            // SAFETY: single entry from firmware, after input validation.
-            let (mut clocks, timer) = unsafe { crate::soc::tegra124::acquire() };
+            let (mut clocks, timer) = crate::soc::tegra124::acquire(_access);
             let mut trace = Trace::start(buffer, clocks.snapshot(), timer.now());
 
             #[cfg(feature = "display")]
