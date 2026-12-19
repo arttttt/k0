@@ -9,7 +9,9 @@ const MEMORY: MemoryMap = MemoryMap {
 };
 
 pub(crate) fn start(entry: Firmware<'_>) -> Result<(), Error> {
-    entry.prepare(MEMORY, |_fields, _access| {
+    entry.prepare(MEMORY, |inputs, _access| {
+        // External sources are validated only. Keep booting the embedded image.
+        let _fields = inputs.probe;
         #[cfg(any(feature = "storage", feature = "display"))]
         if let Some(buffer) = _fields.trace {
             use k0::drivers::Timer;

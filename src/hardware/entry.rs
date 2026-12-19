@@ -1,7 +1,7 @@
 //! Trusted RAM entry. Keep physical pointers out of the boot library.
 use core::slice;
 use k0::boot::{Error, Image, MemoryMap};
-use k0::linux::{Probe, mark_handoff, tree_size, valid_zimage};
+use k0::linux::{Handoff, mark_handoff, tree_size, valid_zimage};
 
 #[cfg(embedded_kernel)]
 #[used]
@@ -29,7 +29,7 @@ impl<'a> Firmware<'a> {
     pub fn prepare(
         self,
         memory: MemoryMap,
-        inspect: impl FnOnce(Probe<'_>, PeripheralAccess),
+        inspect: impl FnOnce(Handoff<'_>, PeripheralAccess),
     ) -> Result<(), Error> {
         let (size, room) = memory.check(self.image, self.kernel, self.dtb)?;
         // SAFETY: the checked payload follows the live stack in the loaded image.

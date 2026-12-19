@@ -2,7 +2,7 @@ mod fdt;
 
 #[cfg(feature = "ext4")]
 pub use fdt::FileProbe;
-pub use fdt::{PartitionProbe, Probe, mark_handoff, tree_size};
+pub use fdt::{Handoff, PartitionProbe, Probe, mark_handoff, tree_size};
 
 pub fn valid_zimage(image: &[u8]) -> bool {
     zimage_header(image, image.len() as u32)

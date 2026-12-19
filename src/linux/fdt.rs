@@ -1,5 +1,6 @@
 //! Walk a trusted firmware tree, then change the marker only after validation.
 use crate::boot::Error;
+use crate::source::BootSource;
 use core::ops::Range;
 
 #[cfg(feature = "ext4")]
@@ -15,6 +16,11 @@ pub struct PartitionProbe<'a> {
     pub block: &'a mut [u8; 512],
     #[cfg(feature = "ext4")]
     pub file: Option<FileProbe<'a>>,
+}
+
+pub struct Handoff<'a> {
+    pub source: Option<BootSource<'a>>,
+    pub probe: Probe<'a>,
 }
 
 pub struct Probe<'a> {
@@ -48,6 +54,8 @@ fn cstr(data: &[u8]) -> Option<&[u8]> {
 #[derive(Default)]
 struct Fields {
     marker: Option<usize>,
+    source: Option<Range<usize>>,
+    storage_probe: bool,
     trace: Option<Range<usize>>,
     sector: Option<Range<usize>>,
     app: Option<Range<usize>>,
@@ -61,7 +69,16 @@ struct Fields {
 
 impl Fields {
     fn property(&mut self, name: &[u8], offset: usize, data: &[u8]) -> Option<()> {
+        // Detect conflicts even if the corresponding probe was compiled out.
+        self.storage_probe |= matches!(name, b"k0,partition" | b"k0,app" | b"k0,sector"
+            | b"k0,file" | b"k0,member" | b"k0,sections" | b"k0,file-data");
         match name {
+            b"k0,boot-source" => {
+                if self.source.is_some() || data.is_empty() || data.len() > 358 {
+                    return None;
+                }
+                self.source = Some(offset..offset + data.len());
+            }
             b"k0,probe" => {
                 let [b'0', b'-', nonce @ .., 0] = data else {
                     return None;
@@ -93,12 +110,7 @@ impl Fields {
             #[cfg(feature = "storage")]
             b"k0,partition" => {
                 let name = data.strip_suffix(&[0])?;
-                if self.label.is_some()
-                    || !(1..=36).contains(&name.len())
-                    || !name
-                        .iter()
-                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
-                {
+                if self.label.is_some() || !crate::source::valid_label(name) {
                     return None;
                 }
                 self.label = Some(offset..offset + name.len());
@@ -199,18 +211,34 @@ fn scan(blob: &[u8]) -> Option<Fields> {
     }
 }
 
-pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
+fn boot_source(data: &[u8]) -> Option<BootSource<'_>> {
+    #[cfg(feature = "ext4")]
+    {
+        let list = core::str::from_utf8(data.strip_suffix(&[0])?).ok()?;
+        let mut fields = list.split('\0');
+        let source = BootSource::new(fields.next()?, fields.next()?, fields.next())?;
+        fields.next().is_none().then_some(source)
+    }
+    #[cfg(not(feature = "ext4"))]
+    {
+        let _ = data;
+        None
+    }
+}
+
+pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let size = tree_size(blob, blob.len() as u32)?;
     let blob = &mut blob[..size];
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
-    if fields.path.is_some() != fields.result.is_some()
+    if (fields.source.is_some() && fields.storage_probe)
+        || fields.path.is_some() != fields.result.is_some()
         || ((fields.member.is_some() || fields.sections) && fields.path.is_none())
         || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none()))
     {
         return Err(Error::Tree);
     }
-    let [flag, trace, sector, app, label, _path, _member, _result] = blob
+    let [flag, trace, sector, app, label, _path, _member, _result, source] = blob
         .get_disjoint_mut([
             marker..marker + 1,
             fields.trace.unwrap_or(0..0),
@@ -220,8 +248,14 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
             fields.path.unwrap_or(0..0),
             fields.member.unwrap_or(0..0),
             fields.result.unwrap_or(0..0),
+            fields.source.unwrap_or(0..0),
         ])
         .map_err(|_| Error::Tree)?;
+    let source = if source.is_empty() {
+        None
+    } else {
+        Some(boot_source(source).ok_or(Error::Tree)?)
+    };
     // Older trees may carry only the output buffer. Leave it untouched.
     let partition = if label.is_empty() {
         None
@@ -247,12 +281,12 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
         })
     };
     flag[0] = b'1';
-    Ok(Probe {
+    Ok(Handoff {source, probe: Probe {
         trace: trace.try_into().ok(),
         sector: sector.try_into().ok(),
         partition,
         display: fields.display,
-    })
+    }})
 }
 
 #[cfg(test)]
@@ -316,7 +350,9 @@ mod tests {
         let mut blob = tree();
         let mut expected = blob;
         expected[88] = b'1';
-        let fields = mark_handoff(&mut blob).unwrap();
+        let handoff = mark_handoff(&mut blob).unwrap();
+        assert!(handoff.source.is_none());
+        let fields = handoff.probe;
         assert!(fields.trace.is_none() && fields.sector.is_none() && !fields.display);
         assert_eq!(blob, expected);
         assert!(mark_handoff(&mut blob).is_err());

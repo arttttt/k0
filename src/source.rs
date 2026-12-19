@@ -1,0 +1,33 @@
+//! Validated location of a boot input. Selecting bytes grants no right
+//! to execute them. The firmware transport and probe buffers live elsewhere.
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BootSource<'a> {
+    pub partition: &'a str,
+    pub path: &'a str,
+    pub member: Option<&'a str>,
+}
+
+#[cfg(feature = "storage")]
+pub(crate) fn valid_label(name: &[u8]) -> bool {
+    (1..=36).contains(&name.len())
+        && name.iter().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+}
+
+#[cfg(feature = "ext4")]
+impl<'a> BootSource<'a> {
+    pub fn new(partition: &'a str, path: &'a str, member: Option<&'a str>) -> Option<Self> {
+        if !valid_label(partition.as_bytes()) || !crate::fs::valid_path(path) {
+            return None;
+        }
+        #[cfg(feature = "zip")]
+        if member.is_some_and(|s| !crate::zip::valid_name(s.as_bytes())) {
+            return None;
+        }
+        #[cfg(not(feature = "zip"))]
+        if member.is_some() {
+            return None;
+        }
+        Some(Self { partition, path, member })
+    }
+}
