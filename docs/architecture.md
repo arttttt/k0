@@ -6,6 +6,22 @@ concrete objects. A port can supply storage without a display or start
 Linux with neither. There is no mandatory board interface, global device
 registry or runtime lookup of dependencies.
 
+Start with [the Mocha wiring](../src/board/mocha/mod.rs). For example,
+the display path combines a controller, a shared timer and a board
+mode. A callback limits the exclusive register borrow to the interval
+when the clock is available.
+
+```rust
+clocks.with_display(&timer, |io, dsi| {
+    let display = Display::new(io, &timer, 1536, 2048);
+    probe::display::inspect(display, dsi && requested, &mut trace);
+});
+```
+
+The board chooses the mode. The controller handles register ordering.
+The probe owns the result format. Adding a display to another port
+requires no changes to the storage stack or the Linux entry ABI.
+
 ## Entry and lifetime of a boot
 
 The current ARM32 port follows this path.
@@ -81,7 +97,7 @@ card commands through the partition. No layer has a media write API.
 
 The port supplies the expected active mode. The SoC code temporarily
 enables the host clock if needed and releases it after the display
-operation. The display component borrows a timer and borrows the head
+operation. The display component shares a timer and borrows the head
 register handle exclusively for that scope. It checks the inherited mode and
 restores window selection, options and background after the color test.
 Cold panel bring-up is outside the current port.
@@ -91,7 +107,8 @@ Cold panel bring-up is outside the current port.
 1. **Build** selects one board and the available modules. Make forwards
    the selection to Cargo. A module that is absent cannot be enabled
    by the device tree.
-2. **Packaging** supplies the actual zImage, initramfs and DTB. For the
+2. **Image inputs** come from two steps. The build embeds a zImage.
+   The packaging tool adds the initramfs and DTB. For the
    current probe, a partition label comes from `/chosen/k0,partition`.
    The host tool supplies the Mocha default. The label selects a read
    test only. It never redirects execution.
@@ -112,3 +129,19 @@ addresses in the SoC and board-specific constraints in the board.
 If the component is optional, test a build without it. Exercise the
 linked ARM binary with register models before a temporary hardware
 boot. See the [Mocha procedure](../tools/mocha/README.md).
+
+## Adding a port
+
+1. Define one board feature in `Cargo.toml` that enables `firmware`.
+   Select the board entry in `src/board/mod.rs` and the SoC modules in
+   `src/soc/mod.rs`. Keep optional drivers independent of board names.
+2. Supply `src/board/<name>/board.mk` with the architecture, and a
+   linker script for the port. Select that script in `build.rs`. Reuse
+   the architecture entry only if its ABI and stack assumptions apply.
+3. Give the entry adapter a checked RAM layout. Construct only devices
+   that are available at that point. Pass their resources to consumers
+   explicitly. Keep the port free of partition labels and filesystem
+   policy.
+4. Provide a host packaging procedure and a way to verify handoff.
+   Build a minimal image first. Enable optional modules individually
+   and repeat the same handoff test.
