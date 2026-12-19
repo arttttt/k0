@@ -94,7 +94,7 @@ const GANGED_START: usize = 4 * 0x54;
 const HOST_ENABLE: u32 = 1;
 const VIDEO_ENABLE: u32 = 1 << 1;
 const IDLE: u32 = 1 << 10;
-const HOST_TRIGGER: u32 = 1 << 1;
+const TRIGGER_HOST_TRANSFER: u32 = 1 << 1; // TRIGGER register, host FIFO.
 const LP_HOST_CONTROL: u32 = 0x10_2003; // CRC reset, host trigger, CS and ECC.
 pub const RGB888_VIDEO: u32 = 0x3032; // Four lanes, RGB888, video enabled.
 
@@ -219,7 +219,7 @@ impl Registers for DsiHost {
                 );
             }
             TRIGGER => {
-                assert_eq!(value, HOST_TRIGGER);
+                assert_eq!(value, TRIGGER_HOST_TRANSFER);
                 assert_eq!(self.read(CONTROL), HOST_ENABLE);
                 let payload = self.staged.take().expect("trigger without a payload");
                 self.packets.borrow_mut().push(payload);
@@ -244,8 +244,8 @@ fn trigger_is_observable_once_and_calibration_done_is_sticky() {
     host.write(HOST_CONTROL_BYTE, LP_HOST_CONTROL);
     host.write(CONTROL_BYTE, HOST_ENABLE);
     host.write(DATA_BYTE, EXIT_SLEEP);
-    host.write(TRIGGER_BYTE, HOST_TRIGGER);
-    assert_eq!(host.read(TRIGGER_BYTE), HOST_TRIGGER);
+    host.write(TRIGGER_BYTE, TRIGGER_HOST_TRANSFER);
+    assert_eq!(host.read(TRIGGER_BYTE), TRIGGER_HOST_TRANSFER);
     assert_eq!(host.read(TRIGGER_BYTE), 0);
     host.expect_packets(&[EXIT_SLEEP]);
 

@@ -81,9 +81,9 @@ const MODE: Mode = Mode {
     vback: 2,
 };
 
-// 214.824 MHz × 3 RGB bytes / 8 lanes, bit rate rounded up to whole MHz.
 // R24.1 PR_TO default for the model only. Hardware validation is pending.
 const MODEL_RESET_TIMEOUT_TICKS: u16 = 0x2000;
+// 214.824 MHz × 3 RGB bytes / 8 lanes, bit rate rounded up to whole MHz.
 const TIMING: prepare::TimingConfig = prepare::TimingConfig {
     bytes_per_second: 80_559_000,
     bits_per_second: 645_000_000,

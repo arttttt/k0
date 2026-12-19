@@ -46,6 +46,8 @@ pub struct Supplies {
 }
 
 impl Supplies {
+    // This fixture explicitly grants shared ownership for pre-powered rails.
+    // The real board cannot infer ownership from a high output latch.
     pub fn grants(&self) -> Grants {
         let ownership = |active| {
             if active {

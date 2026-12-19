@@ -6,6 +6,7 @@ use super::{
 };
 use crate::drivers::{Registers, Timer};
 
+const HOST_SETTLE_US: u32 = 5_000;
 const POWER: usize = 0x0b;
 const HOST: usize = 0x0f;
 // DSI_HOST_DSI_CONTROL on T124 resets to RAW, CS and ECC enabled.
@@ -133,7 +134,7 @@ fn program(io: &impl Registers, link: Link, timing: Timing) -> Result<(), Error>
 fn enable(io: &impl Registers, link: Link, timer: &impl Timer) -> Result<(), Error> {
     stopped(io, link)?;
     io.write(4 * POWER, 1);
-    if !timer.delay(5000) {
+    if !timer.delay(HOST_SETTLE_US) {
         return Err(Error::Settle(link));
     }
     if io.read(4 * POWER) != 1 {

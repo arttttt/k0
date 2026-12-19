@@ -12,6 +12,10 @@
 //! calibration would race the engine.
 use crate::drivers::{Registers, Timer};
 
+const CALIBRATION_SETTLE_US: u32 = 75;
+const POLL_INTERVAL_US: u32 = 50;
+const CALIBRATION_TIMEOUT_US: u32 = 250_000;
+
 // MIPI_CAL byte offsets. Each physical register occurs exactly once.
 // The second DSI group reuses CIL C/D, including both CSI clock aliases.
 const CTRL: usize = 0x00;
@@ -193,19 +197,19 @@ fn run(io: &impl Registers, timer: &impl Timer, group: Group) -> Result<(), Erro
         return Err(Error::StaleStatus(group));
     }
     io.write(CTRL, ctrl | START);
-    if !timer.delay(75) {
+    if !timer.delay(CALIBRATION_SETTLE_US) {
         return Err(Error::Timer(group));
     }
     // Allow up to 250 ms for the idle pads to latch the new settings.
     let start = timer.now();
-    for _ in 0..5000 {
+    for _ in 0..CALIBRATION_TIMEOUT_US / POLL_INTERVAL_US {
         if read(io, STATUS)? & (DONE | ACTIVE) == DONE {
             return Ok(());
         }
-        if timer.now().wrapping_sub(start) >= 250_000 {
+        if timer.now().wrapping_sub(start) >= CALIBRATION_TIMEOUT_US {
             break;
         }
-        if !timer.delay(50) {
+        if !timer.delay(POLL_INTERVAL_US) {
             return Err(Error::Timer(group));
         }
     }
@@ -244,16 +248,20 @@ mod tests {
     const BIAS0: usize = 0x58;
     const BIAS1: usize = 0x5c;
     const BIAS2: usize = 0x60;
+    const CSI_A: usize = 0x14;
+    const CSI_B: usize = 0x18;
     const CSI_C: usize = 0x1c;
     const CSI_D: usize = 0x20;
+    const CSI_E: usize = 0x24;
     const DSI_A: usize = 0x38;
     const DSI_B: usize = 0x3c;
     const CLK_A: usize = 0x64;
     const CLK_B: usize = 0x68;
     const CLK_C: usize = 0x6c;
     const CLK_D: usize = 0x70;
+    const CLK_E: usize = 0x74;
     const PADS: [usize; 12] = [
-        0x14, 0x18, CSI_C, CSI_D, 0x24, DSI_A, DSI_B, CLK_A, CLK_B, CLK_C, CLK_D, 0x74,
+        CSI_A, CSI_B, CSI_C, CSI_D, CSI_E, DSI_A, DSI_B, CLK_A, CLK_B, CLK_C, CLK_D, CLK_E,
     ];
     const START: u32 = 1;
     const AUTO: u32 = 1 << 1;
@@ -279,6 +287,10 @@ mod tests {
     const PAD3_RESET: u32 = 0x1000_0000;
     const HOST_RESET: u32 = 0x43;
 
+    // Start near wraparound so the first 75 µs interval crosses zero.
+    const START_US: u32 = u32::MAX - 60;
+    const GROUP_SETTLE_US: u32 = 75;
+
     struct Clock {
         us: Cell<u32>,
         stalled: bool,
@@ -287,7 +299,7 @@ mod tests {
     impl Default for Clock {
         fn default() -> Self {
             Self {
-                us: Cell::new(u32::MAX - 60),
+                us: Cell::new(START_US),
                 stalled: false,
             }
         }
@@ -357,16 +369,17 @@ mod tests {
 
         fn write(&self, reg: usize, value: u32) {
             self.writes.set(self.writes.get() + 1);
-            // T124 readback fields. START and DONE use the special
-            // trigger and write-one-to-clear behavior below.
+            // T124 armipi_cal.h and ardsi.h register masks, TRM §§27.1 and 22.12.
+            // START is a trigger. STATUS accepts only the write-one-to-clear
+            // DONE fields (§27.1.3), excluding ACTIVE and measured trim codes.
             let mask = match reg {
                 CTRL => 0x3f00_0013,   // Filter, prescaler, override, AUTO and START.
                 STATUS => 0x31f1_0000, // Completion flags, write one to clear.
-                0x14..=0x24 | DSI_A | DSI_B => 0x403f_1f1f,
+                CSI_A..=CSI_E | DSI_A | DSI_B => 0x403f_1f1f,
                 BIAS0 => 3,
                 BIAS1 => 0x0707_0707,
                 BIAS2 => 0x0007_ff77,
-                CLK_A..=0x74 => 0x4020_1f1f,
+                CLK_A..=CLK_E => 0x4020_1f1f,
                 PAD0 => 0x010f_010f,
                 PAD1 => 0x7777,
                 PAD2 => 0x0007_7777,
@@ -424,7 +437,7 @@ mod tests {
             let timer = Clock::default();
             calibrate(&mut m, &mut a, &mut b, &timer).unwrap();
             assert_eq!(m.starts.get(), 2);
-            assert_eq!(timer.now(), 89);
+            assert_eq!(timer.now(), START_US.wrapping_add(2 * GROUP_SETTLE_US));
             assert_eq!(m.read(CTRL), CTRL_RESET | CLOCK_OVERRIDE);
             assert_eq!(m.read(BIAS0), 1);
             assert_eq!(m.read(BIAS1), 0x300);
@@ -489,23 +502,59 @@ mod tests {
 
     #[test]
     fn stale_status_timeouts_and_lost_pad_writes_stop_the_pair() {
-        for (ignored, first, expected, starts) in [
-            (Some(STATUS), DONE, Error::StaleStatus(Group::B), 1),
-            (Some(CLK_D), DONE, Error::Selection(Group::B), 1),
-            (Some(DSI_A), DONE, Error::Selection(Group::A), 0),
-            (None, ACTIVE | DONE, Error::Timeout(Group::A), 1),
-            (None, 0, Error::Timeout(Group::A), 1),
-            (None, DONE, Error::Timeout(Group::B), 2),
+        struct Case {
+            ignore: Option<usize>,
+            first_status: u32,
+            expected: Error,
+            starts: usize,
+        }
+        for case in [
+            Case {
+                ignore: Some(STATUS),
+                first_status: DONE,
+                expected: Error::StaleStatus(Group::B),
+                starts: 1,
+            },
+            Case {
+                ignore: Some(CLK_D),
+                first_status: DONE,
+                expected: Error::Selection(Group::B),
+                starts: 1,
+            },
+            Case {
+                ignore: Some(DSI_A),
+                first_status: DONE,
+                expected: Error::Selection(Group::A),
+                starts: 0,
+            },
+            Case {
+                ignore: None,
+                first_status: ACTIVE | DONE,
+                expected: Error::Timeout(Group::A),
+                starts: 1,
+            },
+            Case {
+                ignore: None,
+                first_status: 0,
+                expected: Error::Timeout(Group::A),
+                starts: 1,
+            },
+            Case {
+                ignore: None,
+                first_status: DONE,
+                expected: Error::Timeout(Group::B),
+                starts: 2,
+            },
         ] {
             let mut m = Bank {
-                ignore: ignored,
-                completion: [first, ACTIVE],
+                ignore: case.ignore,
+                completion: [case.first_status, ACTIVE],
                 ..Bank::default()
             };
             let (mut a, mut b) = (Bank::default(), Bank::default());
             let result = calibrate(&mut m, &mut a, &mut b, &Clock::default());
-            assert_eq!(result, Err(expected));
-            assert_eq!(m.starts.get(), starts);
+            assert_eq!(result, Err(case.expected));
+            assert_eq!(m.starts.get(), case.starts);
         }
     }
 
