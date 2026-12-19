@@ -42,7 +42,7 @@ all:
 endif
 
 host-test:
-	$(CARGO) test --locked --lib --no-default-features --features "$(FEATURES)"
+	$(CARGO) test --locked --lib --tests --no-default-features --features "$(FEATURES)"
 
 lint:
 	$(CARGO) fmt --all -- --check

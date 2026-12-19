@@ -1,0 +1,82 @@
+#![forbid(unsafe_code)]
+#![cfg(feature = "ext4")]
+
+use k0::fs::{Error, read_file};
+use k0::storage::{Block, ReadBlocks};
+use std::fs;
+use std::process::Command;
+
+struct Disk {
+    bytes: Vec<u8>,
+    reads: usize,
+    fail: Option<usize>,
+}
+
+impl ReadBlocks for Disk {
+    type Error = ();
+
+    fn sectors(&self) -> u32 {
+        (self.bytes.len() / 512) as u32
+    }
+
+    fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), ()> {
+        self.reads += 1;
+        assert!(lba < self.sectors() && self.reads <= 256);
+        if self.fail == Some(self.reads) {
+            return Err(());
+        }
+        let offset = lba as usize * 512;
+        out.copy_from_slice(&self.bytes[offset..offset+512]);
+        Ok(())
+    }
+}
+
+fn read(disk: &mut Disk, path: &str, output: &mut [u8]) -> Result<usize, Error<()>> {
+    disk.reads = 0;
+    read_file(disk, path, output)
+}
+
+#[test]
+fn read_images_and_reject_bad_metadata() {
+    let dir = std::env::temp_dir().join(format!("k0-ext4-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let files = dir.join("files");
+    fs::create_dir_all(files.join("boot/sub")).unwrap();
+    let data: Vec<u8> = (0..3107).map(|i| (i % 251) as u8).collect();
+    fs::write(files.join("boot/sub/item"), &data).unwrap();
+    std::os::unix::fs::symlink("item", files.join("boot/sub/link")).unwrap();
+    let image = dir.join("image");
+    let path = "/boot/sub/item";
+    for (size, features) in [(1024, "^64bit"), (2048, "64bit"), (4096, "64bit")] {
+        fs::File::create(&image).unwrap().set_len(16 << 20).unwrap();
+        assert!(Command::new("mkfs.ext4").args(["-q", "-F", "-b", &size.to_string(), "-O", features, "-d"])
+            .arg(&files).arg(&image).status().unwrap().success());
+        let mut disk = Disk {bytes: fs::read(&image).unwrap(), reads: 0, fail: None};
+        let mut out = [0xaa;4096];
+        assert_eq!(read(&mut disk,path,&mut out), Ok(data.len()));
+        assert_eq!(&out[..data.len()], data);
+        assert!(out[data.len()..].iter().all(|&b| b == 0xaa));
+        let reads = disk.reads;
+        for i in 1..=reads {
+            disk.fail = Some(i);
+            assert_eq!(read(&mut disk,path,&mut out), Err(Error::Io(())));
+        }
+        disk.fail = None;
+        assert_eq!(read(&mut disk,path,&mut out[..512]), Err(Error::TooLarge));
+        assert_eq!(read(&mut disk,"/boot/missing",&mut out), Err(Error::Missing));
+        assert_eq!(read(&mut disk,"/boot/sub/link",&mut out), Err(Error::Unsupported));
+        assert_eq!(read(&mut disk,"/boot/sub",&mut out), Err(Error::Unsupported));
+        let table = if size == 1024 {2048} else {size};
+        let root = u32::from_le_bytes(disk.bytes[table+8..table+12].try_into().unwrap()) as usize * size
+            + u16::from_le_bytes(disk.bytes[1112..1114].try_into().unwrap()) as usize;
+        let dir_block = u32::from_le_bytes(disk.bytes[root+60..root+64].try_into().unwrap()) as usize * size;
+        for (off, value) in [(dir_block+4,0u32), (root+60,u32::MAX), (table+8,u32::MAX),
+            (1024+4,u32::MAX), (1024+40,0), (1024+56,0), (1024+96,0x46)] {
+            let saved = disk.bytes[off..off+4].to_vec();
+            disk.bytes[off..off+4].copy_from_slice(&value.to_le_bytes());
+            assert!(read(&mut disk,path,&mut out).is_err(), "offset {off}");
+            disk.bytes[off..off+4].copy_from_slice(&saved);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
