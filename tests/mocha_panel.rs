@@ -223,16 +223,26 @@ fn command_cycle_releases_only_the_panel_supplies() {
 
 #[test]
 fn no_power_changes_on_live_or_indeterminate_entry() {
-    for case in 0..6 {
+    for case in 0..8 {
         let (mut bus, mut gpio, clock) = (Supplies::default(), Gpio::default(), Clock::default());
         let mut access = grants();
         if case < 4 {
             gpio.output.borrow_mut()[case] = true;
         } else if case == 4 {
             access.ldo5 = Grant::Unknown;
+        } else if case == 6 {
+            access.ldo2 = Grant::Unknown;
+        } else if case == 7 {
+            access.gpio4 = Grant::Unknown;
         }
         let mut pmic = Palmas::new(&mut bus, &clock, access);
-        assert!(panel::Power::from_idle(&mut gpio, &Mux(case == 5), &mut pmic).is_none());
+        let mux = Mux(case == 5);
+        let power = panel::Power::from_idle(&mut gpio, &mux, &mut pmic);
+        if case < 6 {
+            assert!(power.is_none());
+        } else {
+            assert!(lq079l1sx01::power_on(&mut power.unwrap(), &clock).is_err());
+        }
         assert_eq!(gpio.writes.get(), 0);
         assert!(bus.writes.is_empty());
     }

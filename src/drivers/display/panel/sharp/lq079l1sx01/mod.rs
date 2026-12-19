@@ -449,10 +449,7 @@ mod tests {
         let mut pins = model.lines();
         let panel = power_on(&mut pins, &model).unwrap();
         panel.resources.levels[Vsn as usize] = State::Unknown;
-        assert_eq!(
-            panel.power_off_after_video_stop(),
-            Err(Fault::Release(Vsn))
-        );
+        assert_eq!(panel.power_off_after_video_stop(), Err(Fault::Release(Vsn)));
         assert_eq!(
             model.log.borrow()[ON.len()..],
             [Set(Reset, false), Wait(10_000)]
