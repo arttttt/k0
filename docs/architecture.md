@@ -23,6 +23,7 @@ library
   drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
   drivers/display   → drivers::{Registers, Timer}
   linux             → boot, source, fs::valid_path (when enabled)
+  stage             → storage, source, fs, zip, android, linux, sha2
   source            → fs::valid_path, zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   zip, android      → storage::ReadAt
@@ -171,9 +172,17 @@ for another configuration format can call the same constructor.
 The handoff exposes the source and diagnostic buffers separately.
 The parser rejects a duplicate source, a disabled reader or a mixed
 storage probe before changing the marker or granting device access.
-A probe cannot become a boot request. The current port validates
-the location and continues to the embedded kernel. A later boot path
-will still have to open, verify and stage the selected bytes.
+A location alone never triggers device access. An explicit staging
+request consumes that location, a sector reader and a function that
+can reserve three disjoint buffers once. The port picks the memory
+window and the hardware adapter enforces its bounds. The reader has
+no raw pointers or platform addresses.
+
+A failed transfer clears the three destinations. On success, the
+controller is released before hashing the bytes in RAM. The diagnostic
+publishes all three ranges and hashes together and returns to the
+embedded kernel. The hashes describe the observed data. Authorization
+to execute that data requires a separate trust decision.
 
 ## Configuration and failure policy
 

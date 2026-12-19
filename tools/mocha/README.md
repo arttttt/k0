@@ -364,6 +364,32 @@ The ARM test uses `dtc` and `fdtoverlay` on PATH to model the firmware's
 initramfs properties. Use `--fast` with the eMMC model whenever the
 `fast-emmc` module is enabled.
 
+### Stage sections in RAM
+
+The `stage` module enables the file, ZIP and Android readers and adds
+RustCrypto SHA-256 without an allocator. This diagnostic can overwrite
+the proposed destinations. Check the [port layout](../../docs/mocha.md)
+against firmware measurements before using it on a different device.
+
+```sh
+make MODULES="stage display fast-emmc" ZIMAGE="$BUILD/zImage"
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
+    --stage --boot-source APP /kernels/kernel-1/kernel.zip boot.img
+python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/emmc.py "out/probe/$NONCE" --fast
+```
+
+The ARM model also needs `dtc` and `fdtoverlay` on PATH. It checks guard
+regions, individual section failures and the original embedded entry.
+Use the paired procedure. The control image must report zeros. A successful
+candidate reports three big-endian start/end pairs in `k0.stage`, followed
+by `k0.kernel.sha256`, `k0.ramdisk.sha256` and `k0.tree.sha256`. Compare
+each hash with the corresponding release section. The reported DTB end
+excludes spare edit capacity. The 60-second transport deadline and
+120-second digest deadline are separate. Slot 33 records the stack
+watermark and slot 34 records the time after hashing. Neither image
+executes the staged bytes.
+
 ### Trace fields
 
 The `k0.trace` line contains zero-based hexadecimal fields. Dashes mean

@@ -1,14 +1,15 @@
 # k0
 
 A small, modular bootloader that starts Linux directly. k0 uses
-freestanding Rust with no allocator, external crates or intermediate
-Linux instance.
+freestanding Rust with no allocator or intermediate Linux instance.
+The default build has no external Rust dependencies.
 
 The first port is the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
 loads k0, a standalone zImage, an initramfs and a device tree into RAM.
 k0 validates the image and tree, updates a handoff marker and enters
 Linux in place. Optional checks read eMMC, locate a named GPT partition,
-read a small file or a stored ZIP member prefix and exercise the running display.
+read files and stored ZIP members, stage Linux images in RAM and
+exercise the running display.
 
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
@@ -60,8 +61,10 @@ a temporary RAM boot.
 
 The optional [boot source](tools/mocha/README.md#boot-source) lives in
 the DTB. A single binary accepts a partition label, a path and an optional
-archive member. The current build validates these settings and starts
-the embedded kernel. It does not execute external input yet.
+archive member. The default operation validates the location. The optional
+[staging diagnostic](tools/mocha/README.md#stage-sections-in-ram)
+copies sections into checked RAM and reports SHA-256 digests before
+starting the embedded kernel. It does not execute external input yet.
 
 ## Development status
 
