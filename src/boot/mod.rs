@@ -1,5 +1,7 @@
 //! Physical ranges use an exclusive upper bound.
 
+pub mod placement;
+
 #[derive(Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Error {
