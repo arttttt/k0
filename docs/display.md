@@ -2,8 +2,9 @@
 
 The [logo probe](../tools/mocha/README.md#boot-logo) borrows a running
 display. The panel stays powered and continues receiving pixels at the
-firmware timings. Starting a dark panel without a previous display owner
-is a separate capability, still to be implemented.
+firmware timings. The [entry probe](../tools/mocha/README.md#panel-state)
+records the inherited state. [Independent startup](#independent-panel-startup)
+currently runs only against register models.
 
 ## What ran on Mocha
 
@@ -84,7 +85,27 @@ places it on A. Compare physical link addresses and pixel ranges before
 translating labels such as master and slave. Test with an asymmetric
 image that exposes swapped or missing halves.
 
-## Proposed path when k0 owns the panel
+## Independent panel startup
+
+The Mocha entry point can inspect the display with `--panel-state`.
+The [classifier](../src/drivers/display/tegra/state.rs) reports either
+a running dual-link stream or unknown. Neither result grants permission
+to take over the panel. The probe temporarily enables HOST1X if necessary
+and restores the DC read selector. It sends no panel commands.
+
+Run `make MODULES=panel host-test` to exercise the optional drivers.
+[Mocha tests](../tests/mocha_panel.rs) connect the board pins and Palmas
+to the Sharp power sequence and exercise the two DSI register banks
+through command mode, video and shutdown. Separate models check frame
+progress, backlight control and release of frame memory. Completion of
+a host transfer alone cannot confirm that the panel accepted a command.
+
+The firmware does not construct [panel power](../src/board/mocha/panel.rs).
+A real entry must first establish bus and GPIO ownership, determine who
+controls shared LDO5 and supply measured clocks. The [clock checks](../src/drivers/display/tegra/clocks.rs)
+require a stable configuration. They cannot start PLLD or establish the
+actual rate. The model's reset timeout of `0x2000` ticks also needs
+validation on the board.
 
 A stopped display controller does not prove that the panel is powered
 off. The [Linux handoff fix](https://github.com/arttttt/SmokeMainline/blob/ff15ba62ea4fe5db61847ea009eeaf02bd1cb820/patches/dsi-handoff/0001-drm-tegra-dsi-firmware-stream.patch)
@@ -102,7 +123,7 @@ panel. Distinguish three entry conditions.
 
 Keep one Mocha target. Its composition root chooses the entry path.
 The logo renderer needs only a frame. It has no reason to know whether
-firmware or k0 prepared the panel. Proposed additions follow the existing
+firmware or k0 prepared the panel. The components follow the existing
 [ownership rules](architecture.md).
 
 | Location | Responsibility |
@@ -110,7 +131,7 @@ firmware or k0 prepared the panel. Proposed additions follow the existing
 | `hardware/soc/tegra124/` | Grant register access while domains, clocks and resets permit it. Manage pinmux and shared clock ownership. |
 | `drivers/display/tegra/` | Separate DC mode and window programming from a pair of DSI hosts, D-PHY timing and MIPI calibration. Report which host failed and at what step. |
 | `drivers/display/panel/` | Sharp LQ079L1SX01 power and reset sequencing, DCS commands and delays. Accept named rails, reset, a timer and a dual-link command transport. |
-| `drivers/backlight/` | LP8556 register configuration, enable and brightness readback over an injected I²C bus. |
+| `drivers/backlight/` | Check LP8556 configuration and control brightness over an injected I²C bus. |
 | `board/mocha/` | Resolve panel endpoints, supply and GPIO wiring from the board description. Connect the above objects to the clock, GPIO, I²C and Palmas providers. Decide when the frame may be released. |
 
 The early platform entry establishes access to shared services.
@@ -159,7 +180,11 @@ revision and actual fixed supplies before testing.
    The [LP8556 node](https://github.com/arttttt/SmokeMainline/blob/d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5/arch/arm/boot/dts/nvidia/tegra124-xiaomi-mocha.dts#L967-L1050)
    specifies I²C address `0x2c`, device control `0x83`, initial brightness
    `0x1f` and board configuration bytes. Check [register readback](https://github.com/arttttt/SmokeMainline/blob/ff15ba62ea4fe5db61847ea009eeaf02bd1cb820/patches/lp855x-backlight/0001-backlight-lp855x-register-readback.patch)
-   and confirm a visible pattern on both halves.
+   and confirm a visible pattern on both halves. With control `0x83`
+   and PWM_DIRECT clear, [brightness depends on both PWM and the register](https://www.ti.com/lit/ds/symlink/lp8556.pdf#page=15).
+   The [driver](../src/drivers/backlight/lp8556.rs) requires evidence
+   of a high PWM input and a completed frame before lighting the panel.
+   It writes only the brightness register and leaves EPROM untouched.
 
 ### Differences to resolve before testing
 
@@ -167,8 +192,9 @@ Steps 4 and 5 describe the [Tegra Linux implementation](https://github.com/arttt
 Sharp lists video transfer before sleep out and a wait of six frames.
 Linux prepares the panel before enabling video and waits 120 ms after
 sleep out. Six frames at 60 Hz take 100 ms. A timer alone cannot prove
-those frames were transmitted. Trace the host mode transitions and
-whether DCS can be sent while streaming before choosing the k0 order.
+those frames were transmitted. The model follows Linux and
+sends commands before video. Entering host mode replaces the DSI control
+word and clears video enable.
 Also compare CABC command `0x55` (Sharp uses `0x02`, Linux uses `0x01`)
 and fixed rail descriptions (Sharp lists nominal ±5.6 V, Mocha names
 5.5 V supplies). Do not retune a rail from a nominal value in the table.
@@ -179,9 +205,12 @@ For the first independent startup, shut the display down before Linux.
 The [Sharp power-off table](https://www.beyondinfinite.com/lcd/Library/Sharp/LQ079L1SX01.pdf#page=22)
 turns off backlight and display, waits at least 100 ms before sleep in,
 then waits at least 150 ms before stopping video. It distinguishes LP
-and HS command requirements. Verify the chosen transport can perform
-that sequence on both links. Confirm DC has stopped fetching before
-releasing RAM. Assert reset, then disable VSN, VSP and I/O in order with
+and HS command requirements. The model follows a different order.
+After confirming backlight off, it stops DC, checks the active window
+and route, waits for both hosts to become idle and returns them to LP.
+It sends display off (`0x28`), waits 100 ms, sends sleep in (`0x10`)
+and waits 150 ms. Verify this order on the panel. Confirm DC has stopped
+fetching before releasing RAM. Assert reset, then disable VSN, VSP and I/O in order with
 10 ms before each step. Preserve shared regulators. On partial failure
 unwind only completed steps. Never release frame RAM on a timeout with
 unknown fetch state.

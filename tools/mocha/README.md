@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 10029)
+Total output lines: 814
+
 Warning: truncated output (original token count: 10120)
 Total output lines: 821
 
@@ -422,9 +425,7 @@ data = Path("out/release/public.der").read_bytes()
 assert len(data) == 44 and data[:12] == bytes.fromhex("302a300506032b6570032100")
 Path("out/release/public.raw").write_bytes(data[12:])
 PY
-export K0_PUBLIC_KEY="$PWD/out/release/public.raw"
-export K0_TEST_KEY="$K0_PUBLIC_KEY"
-export K0_TEST_MANIFEST="$RELEASE/compone…120 tokens truncated…obe/$NONCE"
+export K0_PUBLIC_KEY="$PWD/out/release/public.r…29 tokens truncated…CE"
 python3 -B tests/integration/emmc_tree.py "out/probe/$NONCE"
 python3 -B tests/integration/release.py "out/probe/$NONCE"
 ```
@@ -753,6 +754,40 @@ the full sequence with APP in the final entry and a corrupt array case.
 A successful display check requires physical confirmation as well as
 register readback. The USB connection may take several extra seconds
 to appear because the color or logo hold happens before Linux starts.
+
+## Panel state
+
+`--panel-state` requests `k0,display = <4>` and its own trace. It needs
+`display`. Use the same `BUILD`, `MKBOOTIMG` and USB procedure as above.
+
+```sh
+make MODULES="storage display" ZIMAGE="$BUILD/zImage"
+python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --panel-state
+# Set NONCE to the directory printed above.
+python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/panel_state.py "out/probe/$NONCE"
+```
+
+This diagnostic does not commit a frame, drive GPIOs, access I²C or
+write DSI registers. It temporarily ungates HOST1X and switches the DC
+read selector when required. Their original state is restored. The
+display trace reuses the storage slots.
+
+| Slots | Contents |
+| --- | --- |
+| 0–6, 12–20 | Standard clock, DC and timer values. Unavailable DC slots remain blank. |
+| 7–11 | CAR reset H/U, W gates, PLLD base, APB MIPI pad selector |
+| 21–24 | PH3 reset, PI4 VSP, PS2 VSN, PBB4 backlight I/O. GPIO CNF, OE, OUT, IN in bits 0–3. Pad control begins at bit 8. |
+| 25–30, 31–36 | DSI A and B. Each reports POWER, CONTROL, STATUS, ganged enable, first column and packed half widths. Both groups stay blank if access cannot be established. |
+| 37 | 1 for a matching running configuration. 0 means unknown, including stopped and inaccessible hardware. |
+| 38 | PLLD miscellaneous control |
+| 39 | LP clock source and divisor for A in the low half and B in the high half. Each half packs the source into bits 10–8 and the divisor into bits 7–0. |
+
+A high output latch only shows a requested level. This probe cannot
+read the Palmas supplies or establish that a panel is electrically off.
+Check the Linux boot ID and DSI status independently after each boot.
+The [model](../../tests/integration/panel_state.py) rejects any extra
+MMIO writes and checks the disabled-domain paths.
 
 ## Boot logo
 

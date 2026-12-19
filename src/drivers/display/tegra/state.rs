@@ -17,11 +17,15 @@ pub struct Inputs {
 impl Inputs {
     pub fn links_accessible(&self) -> bool {
         const LP: u32 = (1 << 19) | (1 << 20);
-        self.gates_w & LP == LP
+        // Reject bypass, missing reference, alternate DSI source and
+        // a missing lock when lock detection is enabled.
+        self.gates_w != u32::MAX
+            && self.gates_w & LP == LP
             && self.lp_sources.iter().all(|v| matches!(v >> 29, 0 | 2 | 6))
             && self.plld & 0xe200_0000 == 1 << 30
             && self.plld_misc & (1 << 30) != 0
             && (self.plld_misc & (1 << 22) == 0 || self.plld & (1 << 27) != 0)
+            && self.pad != u32::MAX
             && self.pad & 2 != 0
     }
 

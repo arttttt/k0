@@ -15,9 +15,11 @@ impl Clocks {
         self.with_display(timer, |io, ready, soc| {
             let display = Display::new(io, timer, mode.0, mode.1);
             let links = soc.dsi_state(ready, &inputs);
+            let registers = display.snapshot();
+            let size = u32::from(mode.1) << 16 | u32::from(mode.0);
             head = Some(HeadState {
-                registers: display.snapshot(),
-                continuous: display.continuous(),
+                registers,
+                continuous: registers[6] == size && display.continuous(),
                 links,
             });
         });

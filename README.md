@@ -48,6 +48,12 @@ The optional [boot logo](tools/mocha/README.md#boot-logo) pulls in
 a local SVG or PNG to replace [the default](assets/k0.svg). Request
 `--logo` when packaging a test image. This requires an active panel.
 
+Use [`--panel-state`](tools/mocha/README.md#panel-state) with `display`
+to inspect firmware state without changing the displayed frame. The
+optional [`panel` module](docs/display.md#independent-panel-startup)
+builds the power, command and video protocols for model testing. The
+Mocha firmware entry does not power-cycle the panel.
+
 The optional `ext4` reader pulls in `storage`. Its tests require
 `mkfs.ext4` on a Linux host. Run `make MODULES=ext4 host-test`.
 See [file verification](tools/mocha/README.md#file-verification)

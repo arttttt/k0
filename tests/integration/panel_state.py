@@ -27,7 +27,7 @@ NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off",
           "lp-a-off", "lp-b-off", "lp-unknown", "plld-unlocked", "plld-bypass", "plld-off",
           "plld-output-off", "mux-off")
 RUNNING = ("live", "host-on", "backlight-low", "inputs-disabled")
-CASES = (*RUNNING, "busy", "inactive", "active-stopped", "mode", "reset-low",
+CASES = (*RUNNING, "busy", "inactive", "active-stopped", "mode", "shadow-mode", "reset-low",
          "tristate", "vsp-floating", "vsn-muxed", "stream-off", "same-half", "link-error", *NO_DC, *NO_DSI)
 
 
@@ -55,6 +55,8 @@ class Panel(Head):
             self.reg[CAR + 0x10] &= ~DISP1
         if case == "active-stopped":
             self.active[0x032] = 0  # Snapshot sees continuous mode in the shadow bank.
+        if case == "shadow-mode":
+            self.shadow[0x409] = self.original_shadow[0x409] = 0x07000600
         self.original_active = self.active.copy()
         self.pins = [0xf, 0xf, 0xf, 0xf]
         if case == "reset-low":
@@ -140,7 +142,7 @@ class Panel(Head):
         registers(7, [CAR + 8, CAR + 12, CAR + 0x364, CAR + 0xd0, APB + 0x820])
         if self.dc:
             words(12, [self.initial[0x032], self.initial[0x036], self.access, self.pending, self.header,
-                       self.initial[0x402], self.initial[0x409], self.initial[0x4e4]])
+                       self.initial[0x402], self.shadow[0x409], self.initial[0x4e4]])
         words(21, self.pins)
         if self.dsi:
             words(25, self.links[0] + self.links[1])

@@ -43,8 +43,11 @@ It constructs `Display` with the panel size of 1536 × 2048.
 | Can RAM be reused? | [Board](../src/board/mocha/mod.rs) | Stop before Linux if the display might still be reading the buffer. |
 
 The register borrow ends before HOST1X returns to its original state.
-The color check can run alongside SDMMC4. Inspection of window A and
-the logo each use a standalone trace and skip storage. See
+The color check can run alongside SDMMC4. Window inspection, panel
+diagnostics and the logo each use a standalone trace and skip storage.
+[Panel diagnostics](../src/hardware/soc/tegra124/panel.rs) read the
+[Mocha pins](../src/board/mocha/pins.rs) and both DSI banks when the
+power and clock checks permit it. See
 [display ownership](display.md) for the measured register values and
 the separate work required to start a powered-off panel.
 
