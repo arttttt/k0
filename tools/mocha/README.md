@@ -481,6 +481,15 @@ USB initramfs. It uses the existing serial gadget if present. Otherwise
 it configures a single ACM function following the
 [Linux gadget procedure](https://docs.kernel.org/usb/gadget_configfs.html).
 This is needed for the release kernel without `CONFIG_USB_G_SERIAL`.
+Check the newly enumerated port after each boot. Its name can change
+when switching between the serial gadget and configfs ACM.
+
+On both ACM paths, `status` includes [selected early kernel events](release-status.sh).
+Compare PSCI, online CPUs, memory, eMMC geometry, the watchdog driver
+and display and USB state alongside the release and boot ID. The status
+probe checks for a watchdog device without opening it. Registration alone
+does not establish that the watchdog is armed. The sleep files report
+available modes only.
 
 For the direct-entry **ARM model**, repeat the build with
 `MODULES="handoff display fast-emmc"`, add `--handoff` to the packaging
