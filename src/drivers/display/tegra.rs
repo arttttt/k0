@@ -1,6 +1,16 @@
 //! Exercise the active DSI head without using the firmware framebuffer address.
 use crate::drivers::{Registers, Timer};
 
+#[cfg(feature = "logo")]
+mod scanout;
+#[cfg(feature = "logo")]
+pub use scanout::Presentation;
+
+const WINDOW_A: [usize; 16] = [
+    0x700, 0x701, 0x703, 0x704, 0x705, 0x706, 0x707, 0x708, 0x709, 0x70a, 0x716, 0x800, 0x806,
+    0x808, 0x80b, 0x80d,
+];
+
 // Display register indices are in words.
 const ACCESS: usize = 4 * 0x040;
 const ACTIVATE: usize = 4 * 0x041;
@@ -69,25 +79,25 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         }
         let header = dc.read(HEADER);
         dc.write(HEADER, 1 << 4);
-        let state = [
-            0x700, 0x701, 0x703, 0x704, 0x705, 0x706, 0x707, 0x708, 0x709, 0x70a, 0x716, 0x800,
-            0x806, 0x808, 0x80b, 0x80d,
-        ]
-        .map(|reg| active(dc, 4 * reg));
+        let state = WINDOW_A.map(|reg| active(dc, 4 * reg));
         dc.write(HEADER, header);
         Some(state)
+    }
+
+    fn continuous(&self) -> bool {
+        let dc = &*self.io;
+        dc.read(ACCESS) == 0
+            && dc.read(ACTIVATE) == 0
+            && active(dc, 4 * 0x032) & 0x60 == 0x20
+            && active(dc, 4 * 0x402) & (1 << 29) != 0
+            && active(dc, 4 * 0x409) == self.mode
     }
 
     pub fn show_colors(&mut self) -> Report {
         let dc = &*self.io;
         let timer = self.timer;
         let mut report = Report::default();
-        if dc.read(ACCESS) != 0
-            || dc.read(ACTIVATE) != 0
-            || active(dc, 4 * 0x032) & 0x60 != 0x20
-            || active(dc, 4 * 0x402) & (1 << 29) == 0
-            || active(dc, 4 * 0x409) != self.mode
-        {
+        if !self.continuous() {
             return report;
         }
         let header = dc.read(HEADER);

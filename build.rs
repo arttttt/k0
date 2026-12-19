@@ -15,6 +15,21 @@ fn main() {
         println!("cargo::rustc-env=K0_ZIMAGE={}", path.display());
         println!("cargo::rustc-cfg=embedded_kernel");
     }
+    if env::var_os("CARGO_FEATURE_LOGO").is_some() {
+        println!("cargo::rerun-if-env-changed=K0_LOGO");
+        let source = env::var_os("K0_LOGO").unwrap_or_else(|| "assets/k0.svg".into());
+        let source = PathBuf::from(source).canonicalize().expect("invalid logo");
+        println!("cargo::rerun-if-changed={}", source.display());
+        println!("cargo::rerun-if-changed=tools/logo.py");
+        let logo = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("logo.rle");
+        let status = std::process::Command::new("python3")
+            .args(["-B", "tools/logo.py", "--rle"])
+            .arg(source)
+            .arg(logo)
+            .status()
+            .expect("cannot start the logo converter");
+        assert!(status.success(), "logo conversion failed");
+    }
     let verify = env::var_os("CARGO_FEATURE_VERIFY").is_some();
     if verify {
         println!("cargo::rerun-if-env-changed=K0_PUBLIC_KEY");

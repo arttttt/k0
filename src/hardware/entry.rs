@@ -17,7 +17,7 @@ pub struct PeripheralAccess(());
 pub struct EntryMemory<'a> {
     image: &'a Image,
     tree: Range<u32>,
-    #[cfg(feature = "stage")]
+    #[cfg(any(feature = "stage", feature = "logo"))]
     free: Option<Range<u32>>,
 }
 
@@ -29,6 +29,20 @@ impl EntryMemory<'_> {
 
     pub fn tree(&self) -> Range<u32> {
         self.tree.clone()
+    }
+}
+
+#[cfg(feature = "logo")]
+impl EntryMemory<'_> {
+    /// Borrow the front of the free window until the head stops reading it.
+    pub fn scratch(&mut self, len: u32) -> Option<&mut [u8]> {
+        let window = self.free.as_ref()?;
+        if len == 0 || len > window.end - window.start {
+            return None;
+        }
+        // SAFETY: prepare excluded every live input. The mutable borrow
+        // prevents staging or lending the window again while in use.
+        Some(unsafe { initialized(window.start, len) })
     }
 }
 
@@ -79,7 +93,7 @@ impl<'a> EntryMemory<'a> {
 
 /// # Safety
 /// Caller owns the complete writable RAM range for the returned lifetime.
-#[cfg(feature = "stage")]
+#[cfg(any(feature = "stage", feature = "logo"))]
 unsafe fn initialized<'a>(start: u32, size: u32) -> &'a mut [u8] {
     let ptr = start as *mut u8;
     let len = size as usize;
@@ -95,7 +109,7 @@ pub struct Firmware<'a> {
     image: &'a Image,
     kernel: u32,
     dtb: u32,
-    #[cfg(feature = "stage")]
+    #[cfg(any(feature = "stage", feature = "logo"))]
     window: Range<u32>,
 }
 
@@ -109,13 +123,13 @@ impl<'a> Firmware<'a> {
         image: &'a Image,
         kernel: u32,
         dtb: u32,
-        #[cfg(feature = "stage")] window: Range<u32>,
+        #[cfg(any(feature = "stage", feature = "logo"))] window: Range<u32>,
     ) -> Self {
         Self {
             image,
             kernel,
             dtb,
-            #[cfg(feature = "stage")]
+            #[cfg(any(feature = "stage", feature = "logo"))]
             window,
         }
     }
@@ -139,7 +153,7 @@ impl<'a> Firmware<'a> {
         let tree = unsafe { slice::from_raw_parts_mut(self.dtb as *mut u8, len) };
         // This entry contract currently supports an empty FDT reservation
         // map only. A new firmware reservation must be reviewed by the port.
-        #[cfg(feature = "stage")]
+        #[cfg(any(feature = "stage", feature = "logo"))]
         let no_reservations =
             tree[16..20] == 40u32.to_be_bytes() && tree.get(40..56) == Some(&[0; 16]);
         // Finish all immutable device discovery before borrowing /chosen mutably.
@@ -158,7 +172,7 @@ impl<'a> Firmware<'a> {
             }
         }
         let tree = self.dtb..self.dtb + len as u32;
-        #[cfg(feature = "stage")]
+        #[cfg(any(feature = "stage", feature = "logo"))]
         let free = inputs.initrd.clone().and_then(|rd| {
             let live = [self.image.start..self.image.end, tree.clone(), rd];
             (no_reservations
@@ -170,7 +184,7 @@ impl<'a> Firmware<'a> {
         let ram = EntryMemory {
             image: self.image,
             tree,
-            #[cfg(feature = "stage")]
+            #[cfg(any(feature = "stage", feature = "logo"))]
             free,
         };
         inspect(inputs, PeripheralAccess(()), ram, devices);

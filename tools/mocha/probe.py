@@ -202,6 +202,8 @@ def load_payload(directory, args):
     required = {"mocha"}
     if args.display_info:
         required.add("display")
+    if args.logo:
+        required.add("logo")
     if args.boot_source:
         required.add("ext4")
         if len(args.boot_source) == 3:
@@ -314,12 +316,14 @@ def main():
     parser.add_argument("--stream", action="store_true", help="read and checksum a complete ZIP member")
     parser.add_argument("--plan", action="store_true", help="report proposed RAM ranges for --sections")
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
+    parser.add_argument("--logo", action="store_true", help="show the compiled boot logo on active DSI")
     parser.add_argument("--display-info", action="store_true", help="inspect active window A and address translation")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
-    if args.display_info:
-        if args.display or args.read_emmc or args.partition or args.boot_source or args.kits:
-            parser.error("--display-info requires a standalone display probe")
+    if args.display_info or args.logo:
+        if (args.display or args.read_emmc or args.partition or args.boot_source or args.kits
+                or (args.logo and args.display_info)):
+            parser.error("--logo and --display-info each require a standalone display probe")
         args.trace = True
     pin = kit_pin = None
     if args.kits is not None or args.select is not None or args.split:
@@ -426,7 +430,9 @@ def main():
             extra += b'k0,stage = [' + b'00 ' * 120 + b'];'
         if args.trace or args.stage or args.read_emmc or args.display or args.partition:
             extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
-        if args.display_info:
+        if args.logo:
+            extra += b'k0,display = <3>;'
+        elif args.display_info:
             extra += b'k0,display = <2>;'
         elif args.display:
             extra += b'k0,display = <1>;'

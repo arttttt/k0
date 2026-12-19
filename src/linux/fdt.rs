@@ -43,6 +43,7 @@ pub enum DisplayRequest {
     Off,
     Colors,
     Inspect,
+    Logo,
 }
 
 pub struct Probe<'a> {
@@ -303,6 +304,7 @@ impl Fields {
                 self.display = match data {
                     [0, 0, 0, 1] => DisplayRequest::Colors,
                     [0, 0, 0, 2] => DisplayRequest::Inspect,
+                    [0, 0, 0, 3] if cfg!(feature = "logo") => DisplayRequest::Logo,
                     _ => return None,
                 };
             }
@@ -445,7 +447,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
     let display = fields.display != DisplayRequest::Off;
-    if (fields.display == DisplayRequest::Inspect
+    if (matches!(fields.display, DisplayRequest::Inspect | DisplayRequest::Logo)
         && (fields.trace.is_none() || fields.storage_probe || fields.source.is_some()))
         || (fields.source.is_some() && fields.storage_probe)
         || (fields.stage.is_some()
@@ -650,7 +652,11 @@ mod tests {
         let handoff = mark_handoff(&mut blob).unwrap();
         assert!(handoff.source.is_none());
         let fields = handoff.probe;
-        assert!(fields.trace.is_none() && fields.sector.is_none() && fields.display == DisplayRequest::Off);
+        assert!(
+            fields.trace.is_none()
+                && fields.sector.is_none()
+                && fields.display == DisplayRequest::Off
+        );
         assert_eq!(blob, expected);
         assert!(mark_handoff(&mut blob).is_err());
     }

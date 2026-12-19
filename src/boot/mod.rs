@@ -10,6 +10,7 @@ pub enum Error {
     Overlap,
     Kernel,
     Tree,
+    Scanout,
 }
 
 /// Passed by the architecture entry code.

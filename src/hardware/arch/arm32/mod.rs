@@ -13,7 +13,7 @@ unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) ->
             image,
             kernel,
             dtb,
-            #[cfg(feature = "stage")]
+            #[cfg(any(feature = "stage", feature = "logo"))]
             board::STAGING,
         )
     };
@@ -37,4 +37,15 @@ pub(crate) fn stack_used() -> u32 {
     // SAFETY: this entry owns the private stack. The leaf routine reads
     // only the aligned words between its link-time bottom and SP.
     unsafe { k0_stack_used() }
+}
+
+#[cfg(feature = "logo")]
+pub(crate) fn physical_access() -> bool {
+    let control: u32;
+    // SAFETY: the firmware entry runs privileged. Reading SCTLR only
+    // observes the current MMU and D-cache state.
+    unsafe {
+        core::arch::asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) control, options(nostack));
+    }
+    control & 5 == 0
 }

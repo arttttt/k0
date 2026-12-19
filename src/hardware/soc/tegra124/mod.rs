@@ -78,7 +78,11 @@ impl Clocks {
     }
 
     #[cfg(feature = "display")]
-    pub fn with_display(&mut self, timer: &impl Timer, run: impl FnOnce(&mut DisplayA, bool, &Self)) {
+    pub fn with_display(
+        &mut self,
+        timer: &impl Timer,
+        run: impl FnOnce(&mut DisplayA, bool, &Self),
+    ) {
         const HOST1X: u32 = 1 << 28;
         if !self.live(1 << 27)
             || self.car.read(0x04) & HOST1X != 0
@@ -91,7 +95,8 @@ impl Clocks {
             self.car.write(0x320, HOST1X);
         }
         if !gated || (self.live(HOST1X) && timer.delay(10)) {
-            let dsi = self.car.read(0x14) & (1 << 16) != 0 && self.car.read(0x18) & (1 << 18) != 0;
+            let dsi = self.car.read(0x14) & !self.car.read(0x08) & (1 << 16) != 0
+                && self.car.read(0x18) & !self.car.read(0x0c) & (1 << 18) != 0;
             // SAFETY: the display domain and its clocks are accessible until return.
             let mut io = unsafe { DisplayA::take() };
             run(&mut io, dsi, self);

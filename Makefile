@@ -1,6 +1,6 @@
 BOARD ?= $(notdir $(patsubst %/board.mk,%,$(wildcard src/board/*/board.mk)))
 MODULES ?= storage display
-ifneq ($(filter-out storage display ext4 zip android fast-emmc stage verify handoff split,$(MODULES)),)
+ifneq ($(filter-out storage display logo ext4 zip android fast-emmc stage verify handoff split,$(MODULES)),)
 $(error Unknown module in MODULES=$(MODULES))
 endif
 FEATURES := $(sort $(MODULES))

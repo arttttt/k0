@@ -1,6 +1,8 @@
 """Convert a trusted local SVG or PNG to the fixed RGBA8 boot logo."""
 
 import argparse
+from itertools import groupby
+import struct
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
@@ -35,10 +37,23 @@ def render(path: Path) -> bytes:
     return pixels
 
 
+def encode(pixels):
+    # One little-endian count and one RGBA pixel per run.
+    output = bytearray()
+    for color, group in groupby(struct.iter_unpack("<I", pixels), key=lambda word: word[0]):
+        count = sum(1 for _ in group)
+        while count:
+            length = min(count, 65535)
+            output.extend(struct.pack("<HI", length, color))
+            count -= length
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, metavar="INPUT")
     parser.add_argument("output", type=Path, metavar="OUTPUT")
+    parser.add_argument("--rle", action="store_true", help="encode runs for the embedded logo")
     parser.add_argument("--preview", type=Path, metavar="FILE.png",
                         help="also save the converted pixels as PNG")
     args = parser.parse_args()
@@ -55,7 +70,7 @@ def main():
             preview = subprocess.check_output(
                 ["magick", "-size", SIZE, "-depth", "8", "rgba:-", "png32:-"], input=pixels)
             args.preview.write_bytes(preview)
-        args.output.write_bytes(pixels)
+        args.output.write_bytes(encode(pixels) if args.rle else pixels)
     except (OSError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

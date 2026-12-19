@@ -2,8 +2,10 @@
 use crate::hardware::Firmware;
 use k0::boot::{Error, MemoryMap};
 
-#[cfg(all(feature = "ext4", feature = "android"))]
+#[cfg(any(feature = "logo", all(feature = "ext4", feature = "android")))]
 pub(crate) mod memory;
+#[cfg(feature = "logo")]
+mod logo;
 
 #[cfg(feature = "verify")]
 mod args;
@@ -33,31 +35,44 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
     let describe = crate::hardware::soc::tegra124::Sdmmc::emmc;
     #[cfg(not(feature = "storage"))]
     let describe = |_: &[u8]| ();
+    #[cfg(feature = "logo")]
+    let mut scanout_released = true;
     entry.prepare(MEMORY, describe, |inputs, _access, _ram, _emmc| {
         // All diagnostic paths return to the embedded kernel.
         let _fields = inputs.probe;
         #[cfg(any(feature = "storage", feature = "display"))]
         if let Some(buffer) = _fields.trace {
             use k0::drivers::Timer;
-            use k0::probe::Trace;
             #[cfg(feature = "display")]
             use k0::linux::DisplayRequest;
+            use k0::probe::Trace;
             let (mut clocks, timer) = crate::hardware::soc::tegra124::acquire(_access);
             let mut trace = Trace::start(buffer, clocks.snapshot(), timer.now());
 
+            #[cfg(feature = "logo")]
+            let mut _ram = _ram;
             #[cfg(feature = "display")]
             clocks.with_display(&timer, |io, dsi, soc| {
                 let display = k0::drivers::display::tegra::Display::new(io, &timer, 1536, 2048);
-                if _fields.display == DisplayRequest::Inspect {
-                    k0::probe::display::window(display, soc.display_translation(), &mut trace);
-                } else {
-                    let colors = dsi && _fields.display == DisplayRequest::Colors;
-                    k0::probe::display::inspect(display, colors, &mut trace);
+                match _fields.display {
+                    DisplayRequest::Inspect => {
+                        k0::probe::display::window(display, soc.display_translation(), &mut trace);
+                    }
+                    #[cfg(feature = "logo")]
+                    DisplayRequest::Logo if dsi => {
+                        let state = soc.display_translation();
+                        scanout_released = logo::show(display, state, &mut _ram, &mut trace);
+                    }
+                    request => {
+                        let colors = dsi && request == DisplayRequest::Colors;
+                        k0::probe::display::inspect(display, colors, &mut trace);
+                    }
                 }
             });
 
             trace.after_display(timer.now());
-            if _fields.display == k0::linux::DisplayRequest::Inspect {
+            #[cfg(feature = "display")]
+            if matches!(_fields.display, DisplayRequest::Inspect | DisplayRequest::Logo) {
                 return;
             }
             #[cfg(feature = "ext4")]
@@ -133,5 +148,10 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             }
         }
     })?;
+    #[cfg(feature = "logo")]
+    if !scanout_released {
+        // Linux could reuse the buffer while DC still fetches from it.
+        return Err(Error::Scanout);
+    }
     Ok(target)
 }
