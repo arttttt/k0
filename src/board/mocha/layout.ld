@@ -19,9 +19,11 @@ SECTIONS
         . += 4092;
         LONG(0)
     }
+    __kernel_offset = .;
+    .kernel : { KEEP(*(.kernel)) }
     __image_size = .;
     ASSERT(_start == 0, "Entry must be the first byte")
-    ASSERT((__image_size & 7) == 0, "Stack must be 8-byte aligned")
+    ASSERT((__kernel_offset & 7) == 0, "Stack must be 8-byte aligned")
 
     /DISCARD/ : { *(.ARM.exidx* .ARM.extab* .comment .note*) }
 }

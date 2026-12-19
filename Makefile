@@ -1,6 +1,7 @@
 HOSTCC ?= cc
 BOARD ?= $(notdir $(patsubst %/board.mk,%,$(wildcard src/board/*/board.mk)))
 CORE := src/boot/main.c src/boot/memory.c
+LINUX := src/linux/fdt.c src/linux/zimage.c
 WARN := -Wall -Wextra -Werror
 
 .PHONY: all host-test
@@ -14,8 +15,8 @@ include src/arch/$(ARCH)/arch.mk
 
 OUT := out/$(BOARD)
 LD_SCRIPT := $(BOARD_DIR)/layout.ld
-SOURCES := $(CORE) $(BOARD_DIR)/board.c
-OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.c=.o)) $(OUT)/src/arch/$(ARCH)/entry.o
+SOURCES := $(CORE) $(LINUX) $(BOARD_DIR)/board.c
+OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.c=.o)) $(OUT)/src/arch/$(ARCH)/entry.o $(OUT)/src/linux/payload.o
 
 ifeq ($(LLVM),1)
 CC := clang --target=$(TARGET)
@@ -43,6 +44,12 @@ $(OUT)/%.o: %.c
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -Isrc -MMD -MP -c $< -o $@
 
+# The payload path can change between invocations, even to an older file.
+.PHONY: FORCE
+$(OUT)/src/linux/payload.o: src/linux/payload.S FORCE
+	@mkdir -p $(@D)
+	$(CC) $(ARCH_FLAGS) $(if $(ZIMAGE),-DK0_ZIMAGE='"$(abspath $(ZIMAGE))"') -c $< -o $@
+
 $(OUT)/%.o: %.S
 	@mkdir -p $(@D)
 	$(CC) $(ARCH_FLAGS) -c $< -o $@
@@ -56,3 +63,5 @@ host-test:
 	$(HOSTCC) $(WARN) -std=c11 -Isrc tests/integration/boot_test.c $(CORE) -o out/host/boot_test
 	out/host/memory_test
 	out/host/boot_test
+	$(HOSTCC) $(WARN) -std=c11 -Isrc tests/unit/image_test.c $(LINUX) -o out/host/image_test
+	out/host/image_test

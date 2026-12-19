@@ -13,6 +13,8 @@ enum boot_status {
     BOOT_INVALID_LOADER,
     BOOT_INVALID_DTB_ADDRESS,
     BOOT_DTB_OVERLAP,
+    BOOT_INVALID_KERNEL,
+    BOOT_INVALID_DTB,
 };
 
 enum boot_status boot_check_input(const struct boot_input *input);

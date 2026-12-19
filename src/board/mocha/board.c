@@ -1,16 +1,27 @@
 #include "boot/boot.h"
+#include "linux/image.h"
 
-/* Firmware is expected to pass the device tree address in r2. */
-enum boot_status board_main(uint32_t r0, uint32_t machine_id, uint32_t r2,
-                            const struct memory_range *loader)
+/* This port only accepts a RAM payload in the first 128 MiB of DRAM. */
+enum boot_status board_main(uint32_t kernel, uint32_t machine_id, uint32_t dtb,
+                            const struct memory_range *image)
 {
-    (void)r0;
     (void)machine_id;
+    const struct boot_input input = { .loader = *image, .dtb = dtb };
+    enum boot_status status = boot_check_input(&input);
+    if (status != BOOT_INPUT_OK)
+        return status;
 
-    const struct boot_input input = {
-        .loader = *loader,
-        .dtb = r2,
-    };
+    if (image->start < 0x80000000u || image->end > 0x88000000u ||
+        kernel <= image->start || kernel >= image->end ||
+        !zimage_valid((const void *)(uintptr_t)kernel, image->end - kernel))
+        return BOOT_INVALID_KERNEL;
 
-    return boot_check_input(&input);
+    /* Exclude the high firmware carveouts and the entire payload. */
+    if (dtb < 0x80000000u || dtb >= 0xfd000000u)
+        return BOOT_INVALID_DTB_ADDRESS;
+    uint32_t limit = dtb < image->start ? image->start : 0xfd000000u;
+    if (!fdt_mark_handoff((void *)(uintptr_t)dtb, limit - dtb))
+        return BOOT_INVALID_DTB;
+
+    return BOOT_INPUT_OK;
 }
