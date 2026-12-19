@@ -1,6 +1,7 @@
 //! SDMMC4 PIO transport for the firmware's powered, idle controller.
 use crate::soc::{Sdmmc4, Timer};
-use k0::mmc::{Block, Command, Error, Host, UserArea};
+use k0::mmc::{Command, Error, Host, UserArea};
+use k0::storage::{Block, ReadBlocks};
 
 const BLOCK: usize = 0x04;
 const ARG: usize = 0x08;
@@ -24,7 +25,7 @@ pub struct Status {
     pub sectors: u32,
 }
 
-struct Session<'a> {
+pub(crate) struct Session<'a> {
     io: &'a Sdmmc4,
     timer: &'a Timer,
     status: &'a mut Status,
@@ -118,11 +119,11 @@ impl Drop for Session<'_> {
     }
 }
 
-pub fn read_header(
+pub fn with_card(
     io: &Sdmmc4,
     timer: &Timer,
-    block: &mut Block,
     status: &mut Status,
+    read: impl FnOnce(&mut UserArea<'_, Session<'_>>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let control = io.read(CONTROL);
     let clock = io.read(CLOCK);
@@ -157,7 +158,7 @@ pub fn read_header(
     session.delay(1000)?;
     let mut card = UserArea::identify(&mut session)?;
     let sectors = card.sectors();
-    let result = card.read(1, block);
+    let result = read(&mut card);
     session.status.sectors = sectors;
     session.complete = result.is_ok();
     result

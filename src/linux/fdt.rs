@@ -5,6 +5,7 @@ use core::ops::Range;
 pub struct Probe<'a> {
     pub trace: Option<&'a mut [u8; 360]>,
     pub sector: Option<&'a mut [u8; 512]>,
+    pub app: Option<&'a mut [u8; 512]>,
     pub display: bool,
 }
 
@@ -34,6 +35,7 @@ struct Fields {
     marker: Option<usize>,
     trace: Option<Range<usize>>,
     sector: Option<Range<usize>>,
+    app: Option<Range<usize>>,
     display: bool,
 }
 
@@ -65,6 +67,12 @@ impl Fields {
                     return None;
                 }
                 self.sector = Some(offset..offset + 512);
+            }
+            b"k0,app" => {
+                if self.app.is_some() || data.len() != 512 {
+                    return None;
+                }
+                self.app = Some(offset..offset + 512);
             }
             b"k0,display" => {
                 if self.display || data != [0, 0, 0, 1] {
@@ -129,17 +137,19 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Probe<'_>, Error> {
     let blob = &mut blob[..size];
     let fields = scan(blob).ok_or(Error::Tree)?;
     let marker = fields.marker.ok_or(Error::Tree)?;
-    let [flag, trace, sector] = blob
+    let [flag, trace, sector, app] = blob
         .get_disjoint_mut([
             marker..marker + 1,
             fields.trace.unwrap_or(0..0),
             fields.sector.unwrap_or(0..0),
+            fields.app.unwrap_or(0..0),
         ])
         .map_err(|_| Error::Tree)?;
     flag[0] = b'1';
     Ok(Probe {
         trace: trace.try_into().ok(),
         sector: sector.try_into().ok(),
+        app: app.try_into().ok(),
         display: fields.display,
     })
 }

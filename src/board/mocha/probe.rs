@@ -1,6 +1,7 @@
 use crate::soc::{Car, DisplayA, Pmc, Sdmmc4, Timer};
 use crate::{display, sdmmc};
 use k0::linux::Probe;
+use k0::storage::{gpt, ReadBlocks};
 
 const HOST1X: u32 = 1 << 28;
 const DISP1: u32 = 1 << 27;
@@ -83,13 +84,48 @@ pub(super) unsafe fn run(fields: Probe<'_>) {
         }
     }
     t.record(20, timer.now());
-    if let (Some(block), Some(io)) = (fields.sector, mmc) {
+    if let Some(io) = mmc.filter(|_| fields.sector.is_some() || fields.app.is_some()) {
         if car.read(0x164) != 14 {
             return;
         }
         t.record(29, io.read(0x3c));
         let mut status = sdmmc::Status::default();
-        let ok = sdmmc::read_header(&io, &timer, block, &mut status).is_ok();
+        let ok = sdmmc::with_card(&io, &timer, &mut status, |disk| {
+            if let Some(header) = fields.sector {
+                disk.read(1, header)?;
+            }
+            if let Some(block) = fields.app {
+                use gpt::Error::*;
+                t.record(35, 0);
+                match gpt::open(disk, "APP") {
+                    Ok(mut app) => {
+                        t.record(36, app.start());
+                        t.record(37, app.sectors());
+                        match app.read(2, block) {
+                            Ok(()) => {
+                                t.record(35, 1);
+                                t.record(38, 0);
+                                t.record(39, u16::from_le_bytes([block[56], block[57]]) as u32);
+                            }
+                            Err(Io(e)) => return Err(e),
+                            Err(_) => t.record(38, 5),
+                        }
+                    }
+                    Err(error) => t.record(38, match error {
+                        Io(e) => return Err(e),
+                        Header => 1,
+                        HeaderCrc => 2,
+                        Geometry => 3,
+                        TableCrc => 4,
+                        Range => 5,
+                        Overlap => 6,
+                        Duplicate => 7,
+                        Missing => 8,
+                    }),
+                }
+            }
+            Ok(())
+        }).is_ok();
         t.record(21, u32::from(ok));
         t.record(22, status.command);
         t.record(23, status.irq);

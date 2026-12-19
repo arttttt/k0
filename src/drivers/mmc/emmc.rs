@@ -1,6 +1,6 @@
 //! Single-block reads from the user area of a sector-addressed eMMC.
 
-pub type Block = [u8; 512];
+use crate::storage::{Block, ReadBlocks};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -76,11 +76,16 @@ impl<'a, H: Host> UserArea<'a, H> {
         Ok(Self { host, sectors })
     }
 
-    pub fn sectors(&self) -> u32 {
+}
+
+impl<H: Host> ReadBlocks for UserArea<'_, H> {
+    type Error = Error;
+
+    fn sectors(&self) -> u32 {
         self.sectors
     }
 
-    pub fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), Error> {
+    fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), Error> {
         if lba >= self.sectors {
             return Err(Error::OutOfRange);
         }
