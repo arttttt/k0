@@ -24,6 +24,7 @@ pub struct Handoff<'a> {
 }
 
 pub struct Probe<'a> {
+    pub entry_map: Option<&'a mut [u8; 20]>,
     pub trace: Option<&'a mut [u8; 360]>,
     pub sector: Option<&'a mut [u8; 512]>,
     pub partition: Option<PartitionProbe<'a>>,
@@ -54,6 +55,7 @@ fn cstr(data: &[u8]) -> Option<&[u8]> {
 #[derive(Default)]
 struct Fields {
     marker: Option<usize>,
+    entry_map: Option<Range<usize>>,
     source: Option<Range<usize>>,
     storage_probe: bool,
     trace: Option<Range<usize>>,
@@ -81,6 +83,12 @@ impl Fields {
                 | b"k0,file-data"
         );
         match name {
+            b"k0,entry-map" => {
+                if self.entry_map.is_some() || data != [0; 20] {
+                    return None;
+                }
+                self.entry_map = Some(offset..offset + data.len());
+            }
             b"k0,boot-source" => {
                 if self.source.is_some() || data.is_empty() || data.len() > 358 {
                     return None;
@@ -248,6 +256,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     }
     let [
         flag,
+        entry_map,
         trace,
         sector,
         app,
@@ -259,6 +268,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     ] = blob
         .get_disjoint_mut([
             marker..marker + 1,
+            fields.entry_map.unwrap_or(0..0),
             fields.trace.unwrap_or(0..0),
             fields.sector.unwrap_or(0..0),
             fields.app.unwrap_or(0..0),
@@ -302,6 +312,7 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     Ok(Handoff {
         source,
         probe: Probe {
+            entry_map: entry_map.try_into().ok(),
             trace: trace.try_into().ok(),
             sector: sector.try_into().ok(),
             partition,
@@ -336,6 +347,17 @@ mod tests {
         assert!(f.property(b"k0,partition", 4, b"boot-A.1\0").is_some());
         assert_eq!(f.label, Some(4..12));
         assert!(f.property(b"k0,partition", 14, b"other\0").is_none());
+    }
+
+    #[test]
+    fn one_zeroed_entry_map_only() {
+        let mut f = Fields::default();
+        for bad in [&[0; 19][..], &[0; 21], &[1; 20]] {
+            assert!(f.property(b"k0,entry-map", 4, bad).is_none());
+        }
+        assert!(f.property(b"k0,entry-map", 4, &[0; 20]).is_some());
+        assert_eq!(f.entry_map, Some(4..24));
+        assert!(f.property(b"k0,entry-map", 40, &[0; 20]).is_none());
     }
 
     fn tree() -> [u8; 121] {

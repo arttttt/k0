@@ -59,8 +59,18 @@ def main(directory):
     snapshot = b"00000000 " * 7 + b"-------- " * 13 + b"00000000 " + b"-------- " * 19
     updated = updated.replace(empty, snapshot)
     for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
-        exercise(payload, prefix, tree, updated, base, dtb)
-        exercise(payload, prefix, updated, updated, base, dtb)
+        expected = updated
+        if b"k0,entry-map\0" in tree:
+            strings = struct.unpack_from(">I", tree, 12)[0]
+            key = tree.index(b"k0,entry-map\0", strings) - strings
+            prop = struct.pack(">III", 3, 20, key) + bytes(20)
+            assert tree.count(prop) == 1
+            words = (base, base + prefix, base + len(payload), dtb, struct.unpack_from(">I", tree, 4)[0])
+            expected = updated.replace(prop, prop[:12] + struct.pack(">5I", *words))
+            dirty = tree.replace(prop, prop[:-1] + b"\x01")
+            exercise(payload, prefix, dirty, dirty, base, dtb)
+        exercise(payload, prefix, tree, expected, base, dtb)
+        exercise(payload, prefix, expected, expected, base, dtb)
         missing = tree.replace(b"k0,probe", b"no,probe")
         exercise(payload, prefix, missing, missing, base, dtb)
         if b"k0,file-data\0" in tree:

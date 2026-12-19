@@ -45,6 +45,34 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                 probe=$("$bb" cat /proc/device-tree/chosen/k0,probe 2>/dev/null)
                 reply "data k0=$probe"
                 chosen=/proc/device-tree/chosen
+                if [ -r "$chosen/k0,entry-map" ]; then
+                    for prop in "$chosen"/k0,entry-map "$chosen"/linux,initrd-* \
+                            /proc/device-tree/memory*/reg /proc/device-tree/reserved-memory/*/reg; do
+                        [ -f "$prop" ] || continue
+                        value=$("$bb" hexdump -v -n 128 -e '1/1 "%02x"' "$prop")
+                        reply "data dt.${prop#/proc/device-tree/}=$value"
+                    done
+                    if [ -r /sys/firmware/fdt ]; then
+                        header=$("$bb" hexdump -v -n 128 -e '1/1 "%02x"' /sys/firmware/fdt)
+                        reply "data dt.header=$header"
+                    fi
+                    for arg in $("$bb" cat /proc/cmdline); do
+                        case "$arg" in
+                            mem=*|lp0_vec=*|tegra_fbmem=*|nvdumper*=*|tsec*=*|tzram*=*|ramoops*=*)
+                                reply "data linux.$arg" ;;
+                        esac
+                    done
+                    while read -r region colon label; do
+                        case "$label" in
+                            "System RAM"|"Kernel "*|reserved|ramoops*|framebuffer*)
+                                reply "data iomem.$region=$label" ;;
+                        esac
+                    done </proc/iomem
+                    for dev in /sys/block/mmcblk[0-9]; do
+                        read -r type < "$dev/device/type" || continue
+                        [ "$type" = MMC ] && field linux.csd "$dev/device/csd"
+                    done
+                fi
                 if [ -r "$chosen/k0,trace" ]; then
                     trace=$("$bb" cat "$chosen/k0,trace")
                     reply "data k0.trace=$trace"
@@ -153,6 +181,7 @@ def main():
     parser.add_argument("build", type=Path, help="SmokeMainline output directory")
     parser.add_argument("mkbootimg", type=Path, help="legacy Python tool with --dt")
     parser.add_argument("--out", type=Path, default=Path("out/probe"))
+    parser.add_argument("--entry-map", action="store_true", help="report inherited RAM ranges")
     parser.add_argument("--trace", action="store_true", help="capture firmware hardware state")
     parser.add_argument("--read-emmc", action="store_true", help="PIO read user LBA 1")
     target = parser.add_mutually_exclusive_group()
@@ -222,6 +251,8 @@ def main():
         initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
         (work / "init.gz").write_bytes(initrd)
         extra = b''
+        if args.entry_map:
+            extra += b'k0,entry-map = <0 0 0 0 0>;'
         if args.boot_source:
             values = b'", "'.join(field.encode("ascii") for field in args.boot_source)
             extra += b'k0,boot-source = "' + values + b'";'
