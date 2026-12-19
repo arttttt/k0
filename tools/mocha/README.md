@@ -464,8 +464,10 @@ The `verify` build returns to the embedded Linux image. Compare the first
 two big-endian cells hold the edited tree address and length. All zeros
 mean no completed result. Slots 35–37 contain the firmware argument
 status, property length and first string length. Status 1 means usable,
-0 absent, 2 duplicate, 3 unterminated, 4 trailing data and 5 empty or
-invalid UTF-8. Slot 39 records the last completed step.
+0 absent, 2 duplicate, 4 nonzero trailing data and 5 empty or invalid
+UTF-8. EBT can omit the NUL terminator on `bootargs`. In that case the
+two lengths match and k0 reads exactly the property bytes. Older builds
+reported status 3 for this case. Slot 39 records the last completed step.
 
 | Value | Step |
 | --- | --- |

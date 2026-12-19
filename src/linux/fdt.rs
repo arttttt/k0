@@ -135,11 +135,11 @@ impl Fields {
             b"bootargs" => {
                 // The embedded kernel owns the original firmware arguments.
                 // A field we cannot import disables only the external path.
+                // Mocha EBT can omit the NUL. The property length bounds
+                // the text in either case, excluding FDT alignment bytes.
                 let text = cstr(data).unwrap_or(data);
                 let status = if self.args.is_some() {
                     2
-                } else if text.len() == data.len() {
-                    3
                 } else if data[text.len()..].iter().any(|&b| b != 0) {
                     4
                 } else if text.is_empty() || core::str::from_utf8(text).is_err() {

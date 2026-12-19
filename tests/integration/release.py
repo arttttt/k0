@@ -296,7 +296,7 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
     cpu.emu_start(BASE, 0, timeout=180_000_000)
     incoming = cpu.mem_read(IN_TREE, len(tree))
     trace, report = check_firmware(tree, incoming, args.directory.name, embedded, len(payload))
-    success = case in ("valid", "zero-padding")
+    success = case in ("valid", "zero-padding", "ebt-length")
     direct = success and args.handoff
     pc = cpu.reg_read(UC_ARM_REG_PC)
     assert pc == (KERNEL if direct else embedded), (case, hex(pc), trace, report.hex())
@@ -353,7 +353,8 @@ def main(args):
         for case, raw, status in (
             ("no-bootargs", b"", 0),
             ("duplicate", BOOTARGS, 2),
-            ("unterminated", BOOTARGS[:-1], 3),
+            # Match EBT's observed length with no NUL or trailing space.
+            ("ebt-length", BOOTARGS[:-1].rjust(937, b" "), 1),
             ("nonzero-tail", BOOTARGS + b"extra\0", 4),
             ("empty", b"\0", 5),
             ("bad-utf8", b"\xff\0", 5),

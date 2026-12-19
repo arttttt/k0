@@ -135,12 +135,14 @@ fn initrd_requires_one_representable_ordered_pair() {
 
 #[cfg(feature = "verify")]
 #[test]
-fn unusable_bootargs_preserve_the_embedded_path_and_disable_release_import() {
+fn bootargs_are_bounded_by_the_property_and_invalid_input_preserves_fallback() {
     let source = (SOURCE, b"APP\0/kernel.zip\0boot.img\0".as_slice());
     let trace = [0; 361];
     for (args, status) in [
         (b"mem=1\0\0".as_slice(), 1),
-        (b"mem=1", 3),
+        (b"mem=1", 1),
+        (b"", 5),
+        (b"\xff", 5),
         (b"mem=1\0extra", 4),
         (b"\xff\0", 5),
     ] {
