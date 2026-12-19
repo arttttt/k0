@@ -44,8 +44,14 @@ fn invalid_timing_is_rejected_before_hardware_access() {
     assert!(Timing::new(TIMING).is_some());
     for invalid in [
         // Fewer than 512 byte clocks per frame, and a period rounded to zero.
-        TimingConfig { bytes_per_second: 1, ..TIMING },
-        TimingConfig { bits_per_second: 3_000_000_000, ..TIMING },
+        TimingConfig {
+            bytes_per_second: 1,
+            ..TIMING
+        },
+        TimingConfig {
+            bits_per_second: 3_000_000_000,
+            ..TIMING
+        },
         TimingConfig {
             bytes_per_second: 0,
             ..TIMING

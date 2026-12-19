@@ -185,11 +185,38 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Bus, Error, Grant, Grants, Level, Palmas, Rail, Timer};
     use Grant::*;
     use Rail::*;
     use core::cell::Cell;
     use std::vec::Vec;
+
+    // Independent wire values from Linux mfd/palmas.h and the TPS65913
+    // register map. Exercise preservation of unrelated LDO and GPIO bits.
+    const PMIC_PAGE: u8 = 0x58;
+    const GPIO_PAGE: u8 = 0x59;
+    const LDO2_CTRL: u8 = 0x52;
+    const LDO2_VOLTAGE: u8 = 0x53;
+    const LDO5_CTRL: u8 = 0x58;
+    const LDO5_VOLTAGE: u8 = 0x59;
+    const VSEL_1V8: u8 = 0x13;
+    const VSEL_1V2: u8 = 0x07;
+    const ACTIVE: u8 = 1;
+    const STATUS: u8 = 1 << 4;
+    const LDO2_KEEP: u8 = (1 << 7) | (1 << 2); // Non-active bits set before the test.
+    const NSLEEP_ASSIGN: u8 = 0xdc;
+    const ENABLE1_ASSIGN: u8 = 0xe0;
+    const ENABLE2_ASSIGN: u8 = 0xe4;
+    const ASSIGN_LDO2: u8 = 1 << 1;
+    const ASSIGN_LDO5: u8 = 1 << 4;
+    const PAD2: u8 = 0xfb;
+    const GPIO4_SYSEN1: u8 = 1;
+    const DATA_DIR: u8 = 0x81;
+    const DATA_OUT: u8 = 0x82;
+    const SET_OUT: u8 = 0x85;
+    const CLEAR_OUT: u8 = 0x84;
+    const GPIO4: u8 = 1 << 4;
+    const GPIO7: u8 = 1 << 7; // Another consumer already drives GPIO7 high.
 
     fn grants(grant: Grant) -> Grants {
         Grants {
@@ -229,12 +256,12 @@ mod tests {
     impl Model {
         fn idle() -> Self {
             let mut pmic = [0; 256];
-            pmic[0x52] = 0x84;
-            pmic[0x53] = 0x13;
-            pmic[0x59] = 0x07;
+            pmic[LDO2_CTRL as usize] = LDO2_KEEP;
+            pmic[LDO2_VOLTAGE as usize] = VSEL_1V8;
+            pmic[LDO5_VOLTAGE as usize] = VSEL_1V2;
             let mut gpio = [0; 256];
-            gpio[0x81] = 0x90;
-            gpio[0x82] = 0x80;
+            gpio[DATA_DIR as usize] = GPIO7 | GPIO4;
+            gpio[DATA_OUT as usize] = GPIO7;
             Self {
                 pmic,
                 gpio,
@@ -254,8 +281,8 @@ mod tests {
                 return Err(());
             }
             Ok(match device {
-                0x58 => self.pmic[reg as usize],
-                0x59 => self.gpio[reg as usize],
+                PMIC_PAGE => self.pmic[reg as usize],
+                GPIO_PAGE => self.gpio[reg as usize],
                 _ => panic!("wrong I2C address"),
             })
         }
@@ -266,11 +293,11 @@ mod tests {
                 return Ok(());
             }
             match (device, reg) {
-                (0x58, 0x52 | 0x58) => {
-                    self.pmic[reg as usize] = (value & !0x10) | ((value & 1) << 4);
+                (PMIC_PAGE, LDO2_CTRL | LDO5_CTRL) => {
+                    self.pmic[reg as usize] = (value & !STATUS) | if value & ACTIVE != 0 { STATUS } else { 0 };
                 }
-                (0x59, 0x85) => self.gpio[0x82] |= value,
-                (0x59, 0x84) => self.gpio[0x82] &= !value,
+                (GPIO_PAGE, SET_OUT) => self.gpio[DATA_OUT as usize] |= value,
+                (GPIO_PAGE, CLEAR_OUT) => self.gpio[DATA_OUT as usize] &= !value,
                 _ => panic!("unexpected register write"),
             }
             if self.lost_ack { Err(()) } else { Ok(()) }
@@ -295,12 +322,12 @@ mod tests {
         assert_eq!(
             bus.writes,
             [
-                (0x58, 0x52, 0x85),
-                (0x58, 0x52, 0x94),
-                (0x58, 0x58, 0x01),
-                (0x58, 0x58, 0x10),
-                (0x59, 0x85, 0x10),
-                (0x59, 0x84, 0x10),
+                (PMIC_PAGE, LDO2_CTRL, LDO2_KEEP | ACTIVE),
+                (PMIC_PAGE, LDO2_CTRL, LDO2_KEEP | STATUS),
+                (PMIC_PAGE, LDO5_CTRL, ACTIVE),
+                (PMIC_PAGE, LDO5_CTRL, STATUS),
+                (GPIO_PAGE, SET_OUT, GPIO4),
+                (GPIO_PAGE, CLEAR_OUT, GPIO4),
             ]
         );
     }
@@ -311,9 +338,9 @@ mod tests {
         let clock = Clock::default();
         for active in [false, true] {
             if active {
-                bus.pmic[0x52] |= 0x11;
-                bus.pmic[0x58] |= 0x11;
-                bus.gpio[0x82] |= 0x10;
+                bus.pmic[LDO2_CTRL as usize] |= ACTIVE | STATUS;
+                bus.pmic[LDO5_CTRL as usize] |= ACTIVE | STATUS;
+                bus.gpio[DATA_OUT as usize] |= GPIO4;
             }
             for grant in [Unknown, SharedActiveHigh, ExclusiveActiveHigh] {
                 let mut pmic = Palmas::new(&mut bus, &clock, grants(grant));
@@ -339,23 +366,25 @@ mod tests {
     #[test]
     fn refuse_wrong_voltage_external_control_status_and_mux() {
         let clock = Clock::default();
-        for (rail, reg, bit) in [
-            (Ldo2, 0x53, 1),
-            (Ldo5, 0x59, 1),
-            (Ldo2, 0xdc, 2),
-            (Ldo5, 0xe0, 0x10),
-            (Ldo2, 0xe4, 2),
-            (Ldo5, 0x58, 1),
-            (Ldo2, 0x52, 0x10),
-            (Gpio4, 0xfb, 1),
-            (Gpio4, 0x81, 0x10),
+        const WRONG_SELECTOR_BIT: u8 = 1;
+        for (rail, page, register, fault) in [
+            (Ldo2, PMIC_PAGE, LDO2_VOLTAGE, WRONG_SELECTOR_BIT),
+            (Ldo5, PMIC_PAGE, LDO5_VOLTAGE, WRONG_SELECTOR_BIT),
+            (Ldo2, PMIC_PAGE, NSLEEP_ASSIGN, ASSIGN_LDO2),
+            (Ldo5, PMIC_PAGE, ENABLE1_ASSIGN, ASSIGN_LDO5),
+            (Ldo2, PMIC_PAGE, ENABLE2_ASSIGN, ASSIGN_LDO2),
+            (Ldo5, PMIC_PAGE, LDO5_CTRL, ACTIVE),
+            (Ldo2, PMIC_PAGE, LDO2_CTRL, STATUS),
+            (Gpio4, PMIC_PAGE, PAD2, GPIO4_SYSEN1),
+            (Gpio4, GPIO_PAGE, DATA_DIR, GPIO4),
         ] {
             let mut bus = Model::idle();
-            if reg == 0x81 {
-                bus.gpio[reg] ^= bit;
-            } else {
-                bus.pmic[reg] ^= bit;
-            }
+            let bank = match page {
+                PMIC_PAGE => &mut bus.pmic,
+                GPIO_PAGE => &mut bus.gpio,
+                _ => unreachable!(),
+            };
+            bank[register as usize] ^= fault;
             let mut pmic = Palmas::new(&mut bus, &clock, grants(ExclusiveActiveHigh));
             assert!(pmic.drive(rail, true).is_err());
             assert!(bus.writes.is_empty());
@@ -396,7 +425,7 @@ mod tests {
         clock.stopped.set(false);
         assert_eq!(pmic.state(Ldo2), Ok(Level::High));
         assert_eq!(clock.waits.get(), 3);
-        pmic.bus.pmic[0x53] = 0x07;
+        pmic.bus.pmic[LDO2_VOLTAGE as usize] = VSEL_1V2;
         assert_eq!(pmic.drive(Ldo2, false), Err(Error::Configuration));
         assert_eq!(bus.writes.len(), 1);
     }

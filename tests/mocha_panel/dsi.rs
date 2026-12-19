@@ -32,9 +32,13 @@ fn check_calibration_offset(offset: usize) {
     const DATA_PADS: [usize; 7] = [0x14, 0x18, 0x1c, 0x20, 0x24, 0x38, 0x3c];
     const BIAS: [usize; 3] = [0x58, 0x5c, 0x60];
     const CLOCK_PADS: [usize; 5] = [0x64, 0x68, 0x6c, 0x70, 0x74];
-    assert!(matches!(offset, CAL_CONTROL | CAL_STATUS)
-        || DATA_PADS.contains(&offset) || BIAS.contains(&offset)
-        || CLOCK_PADS.contains(&offset), "unexpected MIPI_CAL register {offset:#x}");
+    assert!(
+        matches!(offset, CAL_CONTROL | CAL_STATUS)
+            || DATA_PADS.contains(&offset)
+            || BIAS.contains(&offset)
+            || CLOCK_PADS.contains(&offset),
+        "unexpected MIPI_CAL register {offset:#x}"
+    );
 }
 
 const CAL_CONTROL: usize = 0;
@@ -160,8 +164,12 @@ impl DsiHost {
             | STATUS | PHY_TIMING_0..=BTA_TIMING | TIMEOUT_0..=TIMEOUT_TALLY | PAD_CONTROL_0
             | PAD_CONTROL_1..=PAD_CONTROL_4 | GANGED_CONTROL);
         let video = matches!(offset, SOL_DELAY | THRESHOLD | GANGED_START | GANGED_SIZE)
-            || PACKET_SEQUENCE.contains(&offset) || PACKET_LENGTH.contains(&offset);
-        assert!(common || (video && self.video_access.get()), "unexpected DSI register {offset:#x}");
+            || PACKET_SEQUENCE.contains(&offset)
+            || PACKET_LENGTH.contains(&offset);
+        assert!(
+            common || (video && self.video_access.get()),
+            "unexpected DSI register {offset:#x}"
+        );
     }
 
     pub fn allow_video(&self) {
@@ -204,7 +212,11 @@ impl Registers for DsiHost {
                 self.regs.set(STATUS, if idle { IDLE } else { 0 });
             }
             WR_DATA => {
-                assert_eq!(self.staged.replace(Some(value)), None, "overwritten payload");
+                assert_eq!(
+                    self.staged.replace(Some(value)),
+                    None,
+                    "overwritten payload"
+                );
             }
             TRIGGER => {
                 assert_eq!(value, HOST_TRIGGER);

@@ -234,8 +234,50 @@ pub fn calibrate(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Error, Group, Registers, Timer, calibrate, power_bias};
     use core::cell::Cell;
+
+    // Independent T124 MIPI_CAL and DSI test map. Every offset is in bytes.
+    const CTRL: usize = 0x00;
+    const AUTO_PERIOD: usize = 0x04;
+    const STATUS: usize = 0x08;
+    const BIAS0: usize = 0x58;
+    const BIAS1: usize = 0x5c;
+    const BIAS2: usize = 0x60;
+    const CSI_C: usize = 0x1c;
+    const CSI_D: usize = 0x20;
+    const DSI_A: usize = 0x38;
+    const DSI_B: usize = 0x3c;
+    const CLK_A: usize = 0x64;
+    const CLK_B: usize = 0x68;
+    const CLK_C: usize = 0x6c;
+    const CLK_D: usize = 0x70;
+    const PADS: [usize; 12] = [
+        0x14, 0x18, CSI_C, CSI_D, 0x24, DSI_A, DSI_B, CLK_A, CLK_B, CLK_C, CLK_D, 0x74,
+    ];
+    const START: u32 = 1;
+    const AUTO: u32 = 1 << 1;
+    const ACTIVE: u32 = 1;
+    const DONE: u32 = 1 << 16;
+    const GROUP_A_DONE: u32 = DONE | (1 << 28) | (1 << 29); // DSI A/B
+    const GROUP_B_DONE: u32 = DONE | (1 << 22) | (1 << 23); // CSI C/D
+    const SELECT: u32 = 1 << 21;
+    const CLOCK_TRIM: u32 = (1 << 8) | 2;
+    const CTRL_RESET: u32 = 0x2a00_0000;
+    const CLOCK_OVERRIDE: u32 = 1 << 4;
+    const DSI_POWER: usize = 0x2c;
+    const DSI_HOST: usize = 0x3c;
+    const DSI_CONTROL: usize = 0x40;
+    const DSI_TRIGGER: usize = 0x4c;
+    const PAD0: usize = 0x12c;
+    const PAD1: usize = 0x13c;
+    const PAD2: usize = 0x140;
+    const PAD3: usize = 0x144;
+    const PAD4: usize = 0x148;
+    const DSI_GANGED: usize = 0x14c;
+    const PAD0_RESET: u32 = 0x010f_010f;
+    const PAD3_RESET: u32 = 0x1000_0000;
+    const HOST_RESET: u32 = 0x43;
 
     struct Clock {
         us: Cell<u32>,
@@ -263,7 +305,7 @@ mod tests {
     }
 
     struct Bank {
-        regs: [Cell<u32>; 0x54],
+        regs: [Cell<u32>; DSI_GANGED / 4 + 1],
         writes: Cell<u32>,
         starts: Cell<usize>,
         ignore: Option<usize>,
@@ -273,32 +315,37 @@ mod tests {
     impl Default for Bank {
         fn default() -> Self {
             Self {
-                regs: [const { Cell::new(0) }; 0x54],
+                regs: [const { Cell::new(0) }; DSI_GANGED / 4 + 1],
                 writes: Cell::new(0),
                 starts: Cell::new(0),
                 ignore: None,
-                completion: [0x3001_0000, 0x00c1_0000],
+                completion: [GROUP_A_DONE, GROUP_B_DONE],
             }
         }
     }
 
     impl Bank {
+        fn seed(&self, offset: usize, value: u32) {
+            assert!(offset.is_multiple_of(4));
+            self.regs[offset / 4].set(value);
+        }
+
         fn mipi_reset() -> Self {
             let m = Self::default();
-            m.regs[0].set(0x2a00_0000);
-            m.regs[1].set(u32::MAX); // Disabled auto-calibration period.
-            m.regs[0x18].set(2);
-            for idx in [5, 6, 7, 8, 9, 14, 15, 25, 26, 27, 28, 29] {
-                m.regs[idx].set(0x0020_0000);
+            m.seed(CTRL, CTRL_RESET);
+            m.seed(AUTO_PERIOD, u32::MAX);
+            m.seed(BIAS2, 2);
+            for offset in PADS {
+                m.seed(offset, SELECT);
             }
             m
         }
 
         fn dsi_reset() -> Self {
             let dsi = Self::default();
-            dsi.regs[0x0f].set(0x43);
-            dsi.regs[0x4b].set(0x010f_010f);
-            dsi.regs[0x51].set(0x1000_0000);
+            dsi.seed(DSI_HOST, HOST_RESET);
+            dsi.seed(PAD0, PAD0_RESET);
+            dsi.seed(PAD3, PAD3_RESET);
             dsi
         }
     }
@@ -313,35 +360,35 @@ mod tests {
             // T124 readback fields. START and DONE use the special
             // trigger and write-one-to-clear behavior below.
             let mask = match reg {
-                0x00 => 0x3f00_0013,
-                0x08 => 0x31f1_0000,
-                0x14..=0x24 | 0x38 | 0x3c => 0x403f_1f1f,
-                0x58 => 3,
-                0x5c => 0x0707_0707,
-                0x60 => 0x0007_ff77,
-                0x64..=0x74 => 0x4020_1f1f,
-                0x12c => 0x010f_010f,
-                0x13c => 0x7777,
-                0x140 => 0x0007_7777,
-                0x144 => 0x1001_3333,
-                0x148 => 0x10f1_0f11,
+                CTRL => 0x3f00_0013, // Filter, prescaler, override, AUTO and START.
+                STATUS => 0x31f1_0000, // Completion flags, write one to clear.
+                0x14..=0x24 | DSI_A | DSI_B => 0x403f_1f1f,
+                BIAS0 => 3,
+                BIAS1 => 0x0707_0707,
+                BIAS2 => 0x0007_ff77,
+                CLK_A..=0x74 => 0x4020_1f1f,
+                PAD0 => 0x010f_010f,
+                PAD1 => 0x7777,
+                PAD2 => 0x0007_7777,
+                PAD3 => 0x1001_3333,
+                PAD4 => 0x10f1_0f11,
                 _ => panic!("unexpected register write"),
             };
             assert_eq!(value & !mask, 0);
             if self.ignore == Some(reg) {
                 return;
             }
-            if reg == 0x08 {
-                self.regs[2].set(self.read(reg) & !value);
-            } else if reg == 0 && value & 1 != 0 {
+            if reg == STATUS {
+                self.seed(STATUS, self.read(reg) & !value);
+            } else if reg == CTRL && value & START != 0 {
                 let pass = self.starts.get();
-                assert_eq!(value, 0x2a00_0011);
-                assert_eq!(self.read(0x08), 0);
+                assert_eq!(value, CTRL_RESET | CLOCK_OVERRIDE | START);
+                assert_eq!(self.read(STATUS), 0);
                 let mut selected = 0;
                 for reg in PADS {
                     let expected = match (pass, reg) {
-                        (0, 0x38 | 0x3c) | (1, 0x1c | 0x20) => 0x20_0000,
-                        (0, 0x64 | 0x68) | (1, 0x6c | 0x70) => 0x20_0102,
+                        (0, DSI_A | DSI_B) | (1, CSI_C | CSI_D) => SELECT,
+                        (0, CLK_A | CLK_B) | (1, CLK_C | CLK_D) => SELECT | CLOCK_TRIM,
                         _ => 0,
                     };
                     assert_eq!(self.read(reg), expected);
@@ -349,9 +396,9 @@ mod tests {
                 }
                 assert_eq!(selected, 4);
                 self.starts.set(pass + 1);
-                self.regs[2].set(self.completion[pass]);
+                self.seed(STATUS, self.completion[pass]);
             } else {
-                self.regs[reg / 4].set(value);
+                self.seed(reg, value);
             }
         }
     }
@@ -359,13 +406,13 @@ mod tests {
     #[test]
     fn bias_update_preserves_pull_down_and_spare_fields() {
         let m = Bank::default();
-        m.regs[0x16].set(2);
-        m.regs[0x17].set(0x0005_0607);
-        m.regs[0x18].set(0x0007_0172);
+        m.seed(BIAS0, 2);
+        m.seed(BIAS1, 0x0005_0607);
+        m.seed(BIAS2, 0x0007_0172);
         power_bias(&m).unwrap();
-        assert_eq!(m.read(0x58), 1);
-        assert_eq!(m.read(0x5c), 0x0005_0307);
-        assert_eq!(m.read(0x60), 0x100);
+        assert_eq!(m.read(BIAS0), 1);
+        assert_eq!(m.read(BIAS1), 0x0005_0307);
+        assert_eq!(m.read(BIAS2), 0x100);
     }
 
     #[test]
@@ -378,15 +425,15 @@ mod tests {
             calibrate(&mut m, &mut a, &mut b, &timer).unwrap();
             assert_eq!(m.starts.get(), 2);
             assert_eq!(timer.now(), 89);
-            assert_eq!(m.read(0x00), 0x2a00_0010);
-            assert_eq!(m.read(0x58), 1);
-            assert_eq!(m.read(0x5c), 0x300);
-            assert_eq!(m.read(0x60), 0);
+            assert_eq!(m.read(CTRL), CTRL_RESET | CLOCK_OVERRIDE);
+            assert_eq!(m.read(BIAS0), 1);
+            assert_eq!(m.read(BIAS1), 0x300);
+            assert_eq!(m.read(BIAS2), 0);
             for host in [a, b] {
                 assert_eq!(host.writes.get(), 5);
-                assert_eq!(host.read(0x12c), 0);
-                assert_eq!(host.read(0x140), 0x77110);
-                assert_eq!(host.read(0x144), 0x3333);
+                assert_eq!(host.read(PAD0), 0);
+                assert_eq!(host.read(PAD2), 0x77110);
+                assert_eq!(host.read(PAD3), 0x3333);
             }
         }
     }
@@ -397,7 +444,7 @@ mod tests {
             let mut m = Bank::mipi_reset();
             let (mut a, mut b) = (Bank::dsi_reset(), Bank::dsi_reset());
             let bit = if PADS.contains(&reg) { SELECT } else { 1 };
-            m.regs[reg / 4].set(m.read(reg) ^ bit);
+            m.seed(reg, m.read(reg) ^ bit);
             let result = calibrate(&mut m, &mut a, &mut b, &Clock::default());
             assert_eq!(result, Err(Error::Busy));
             assert_eq!(m.writes.get() + a.writes.get() + b.writes.get(), 0);
@@ -406,23 +453,34 @@ mod tests {
 
     #[test]
     fn preflight_fails_before_writes_to_either_host_or_shared_pads() {
-        for (host, reg, value, error) in [
-            (true, 0x0b, 1, Error::HostActive(Group::B)),
-            (true, 0x10, 0x3032, Error::HostActive(Group::B)),
-            (true, 0x13, 2, Error::HostActive(Group::B)),
-            (true, 0x53, 1, Error::HostActive(Group::B)),
-            (true, 0x51, 0x1000_0000, Error::HostActive(Group::B)),
-            (true, 0x4b, u32::MAX, Error::Unavailable),
-            (false, 0, AUTO, Error::Busy),
-            (false, 2, ACTIVE, Error::Busy),
-            (false, 7, SELECT, Error::Busy),
-            (false, 0x1c, 1 << 30, Error::Busy),
-            (false, 0x1b, 0x102, Error::Busy),
-            (false, 0x18, u32::MAX, Error::Unavailable),
+        enum Fault {
+            Host(usize, u32),
+            Calibration(usize, u32),
+        }
+        use Fault::*;
+        const VIDEO_RGB888: u32 = 0x3032;
+        const HOST_TRIGGER: u32 = 1 << 1;
+        const PAD_OVERRIDE: u32 = 1 << 30;
+        let active = Error::HostActive(Group::B);
+        for (fault, error) in [
+            (Host(DSI_POWER, 1), active),
+            (Host(DSI_CONTROL, VIDEO_RGB888), active),
+            (Host(DSI_TRIGGER, HOST_TRIGGER), active),
+            (Host(DSI_GANGED, 1), active),
+            (Host(PAD3, PAD3_RESET), active),
+            (Host(PAD0, u32::MAX), Error::Unavailable),
+            (Calibration(CTRL, AUTO), Error::Busy),
+            (Calibration(STATUS, ACTIVE), Error::Busy),
+            (Calibration(CSI_C, SELECT), Error::Busy),
+            (Calibration(CLK_D, PAD_OVERRIDE), Error::Busy),
+            (Calibration(CLK_C, CLOCK_TRIM), Error::Busy),
+            (Calibration(BIAS2, u32::MAX), Error::Unavailable),
         ] {
             let (mut m, mut a, mut b) = (Bank::default(), Bank::default(), Bank::default());
-            let bank = if host { &b } else { &m };
-            bank.regs[reg].set(value);
+            match fault {
+                Host(offset, value) => b.seed(offset, value),
+                Calibration(offset, value) => m.seed(offset, value),
+            }
             let result = calibrate(&mut m, &mut a, &mut b, &Clock::default());
             assert_eq!(result, Err(error));
             assert_eq!(m.writes.get() + a.writes.get() + b.writes.get(), 0);
@@ -432,9 +490,9 @@ mod tests {
     #[test]
     fn stale_status_timeouts_and_lost_pad_writes_stop_the_pair() {
         for (ignored, first, expected, starts) in [
-            (Some(0x08), DONE, Error::StaleStatus(Group::B), 1),
-            (Some(0x70), DONE, Error::Selection(Group::B), 1),
-            (Some(0x38), DONE, Error::Selection(Group::A), 0),
+            (Some(STATUS), DONE, Error::StaleStatus(Group::B), 1),
+            (Some(CLK_D), DONE, Error::Selection(Group::B), 1),
+            (Some(DSI_A), DONE, Error::Selection(Group::A), 0),
             (None, ACTIVE | DONE, Error::Timeout(Group::A), 1),
             (None, 0, Error::Timeout(Group::A), 1),
             (None, DONE, Error::Timeout(Group::B), 2),
@@ -455,7 +513,7 @@ mod tests {
     fn a_dropped_second_host_write_fails_after_one_calibration() {
         let (mut m, mut a) = (Bank::default(), Bank::default());
         let mut b = Bank {
-            ignore: Some(0x140),
+            ignore: Some(PAD2),
             ..Bank::default()
         };
         let result = calibrate(&mut m, &mut a, &mut b, &Clock::default());

@@ -99,10 +99,19 @@ const HOST_RESET_US: u32 = 300;
 fn command_cycle_releases_only_the_panel_supplies() {
     use Event::*;
     let events = Timeline::default();
-    let mut bus = Supplies { events: events.clone(), ..Supplies::default() };
+    let mut bus = Supplies {
+        events: events.clone(),
+        ..Supplies::default()
+    };
     let access = bus.grants();
-    let mut gpio = Gpio { events: events.clone(), ..Gpio::default() };
-    let clock = Clock { events: events.clone(), ..Clock::default() };
+    let mut gpio = Gpio {
+        events: events.clone(),
+        ..Gpio::default()
+    };
+    let clock = Clock {
+        events: events.clone(),
+        ..Clock::default()
+    };
     let mut pmic = Palmas::new(&mut bus, &clock, access);
     let mut lines = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
     let mut calibration = MipiCalibration::default();
@@ -123,22 +132,36 @@ fn command_cycle_releases_only_the_panel_supplies() {
     let mut panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
     // Palmas settling time and the Mocha margins over Sharp's power table.
     events.expect(&[
-        Supply(EnableLdo2), DelayUs(500),
-        Supply(SetGpio4), DelayUs(12_000),
-        Pin(Pi4, High), DelayUs(12_000),
-        Pin(Ps2, High), DelayUs(20_000),
-        Pin(Ph3, High), DelayUs(10_000),
-        Pin(Ph3, Low), DelayUs(10_000),
-        Pin(Ph3, High), DelayUs(32_000),
+        Supply(EnableLdo2),
+        DelayUs(500),
+        Supply(SetGpio4),
+        DelayUs(12_000),
+        Pin(Pi4, High),
+        DelayUs(12_000),
+        Pin(Ps2, High),
+        DelayUs(20_000),
+        Pin(Ph3, High),
+        DelayUs(10_000),
+        Pin(Ph3, Low),
+        DelayUs(10_000),
+        Pin(Ph3, High),
+        DelayUs(32_000),
     ]);
     panel.wake(&mut lp).unwrap();
     // Each opcode goes to both links before its settling interval.
     events.expect(&[
-        Packet(dsi::EXIT_SLEEP), Packet(dsi::EXIT_SLEEP), DelayUs(120_000),
-        Packet(dsi::FULL_BRIGHTNESS), Packet(dsi::FULL_BRIGHTNESS),
-        Packet(dsi::CABC_UI), Packet(dsi::CABC_UI),
-        Packet(dsi::DISPLAY_CONTROL), Packet(dsi::DISPLAY_CONTROL),
-        Packet(dsi::DISPLAY_ON), Packet(dsi::DISPLAY_ON), DelayUs(150_000),
+        Packet(dsi::EXIT_SLEEP),
+        Packet(dsi::EXIT_SLEEP),
+        DelayUs(120_000),
+        Packet(dsi::FULL_BRIGHTNESS),
+        Packet(dsi::FULL_BRIGHTNESS),
+        Packet(dsi::CABC_UI),
+        Packet(dsi::CABC_UI),
+        Packet(dsi::DISPLAY_CONTROL),
+        Packet(dsi::DISPLAY_CONTROL),
+        Packet(dsi::DISPLAY_ON),
+        Packet(dsi::DISPLAY_ON),
+        DelayUs(150_000),
     ]);
 
     left.allow_video();
@@ -148,19 +171,32 @@ fn command_cycle_releases_only_the_panel_supplies() {
     assert_eq!(right.first_column(), u32::from(MODE.width) / 2);
     // DC stays stopped here. The DC model covers frame-end and shutdown.
     video::stop(&mut left, &mut right, &clock, MODE).unwrap();
-    events.expect(&[DelayUs(HOST_RESET_US), DelayUs(HOST_SETTLE_US), DelayUs(HOST_RESET_US), DelayUs(HOST_SETTLE_US)]);
+    events.expect(&[
+        DelayUs(HOST_RESET_US),
+        DelayUs(HOST_SETTLE_US),
+        DelayUs(HOST_RESET_US),
+        DelayUs(HOST_SETTLE_US),
+    ]);
     let mut lp = Commands::new(&mut left, &mut right, &clock).unwrap();
     panel.sleep(&mut lp).unwrap();
     events.expect(&[
-        Packet(dsi::DISPLAY_OFF), Packet(dsi::DISPLAY_OFF), DelayUs(100_000),
-        Packet(dsi::ENTER_SLEEP), Packet(dsi::ENTER_SLEEP), DelayUs(150_000),
+        Packet(dsi::DISPLAY_OFF),
+        Packet(dsi::DISPLAY_OFF),
+        DelayUs(100_000),
+        Packet(dsi::ENTER_SLEEP),
+        Packet(dsi::ENTER_SLEEP),
+        DelayUs(150_000),
     ]);
     panel.power_off_after_video_stop().unwrap();
     events.expect(&[
         Pin(Ph3, Low),
-        DelayUs(10_000), Pin(Ps2, Low),
-        DelayUs(10_000), Pin(Pi4, Low),
-        DelayUs(10_000), Supply(ClearGpio4), Supply(DisableLdo2),
+        DelayUs(10_000),
+        Pin(Ps2, Low),
+        DelayUs(10_000),
+        Pin(Pi4, Low),
+        DelayUs(10_000),
+        Supply(ClearGpio4),
+        Supply(DisableLdo2),
     ]);
     assert_eq!(calibration.starts.get(), 2);
     for host in [left, right] {
