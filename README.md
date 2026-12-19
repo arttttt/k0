@@ -79,6 +79,9 @@ has verified kernel-1 on APP and started its kernel with its own DTB.
 The USB test initramfs reported the release version, a fresh boot ID
 and the k0 marker, then returned the tablet to fastboot.
 
-The release path accepts the original kernel-1 format and retains the
-trusted USB initramfs. There is no persistent installation or rollback
-state. Invalid mandatory firmware inputs leave the CPU waiting.
+The release path retains the trusted USB initramfs. The host can package
+a [working or trial kit](tools/mocha/README.md#manual-kit-selection)
+using the numbered release format. k0 checks the selected archive against
+both its signed manifest and the digest supplied in the RAM image.
+There is no persistent installation or rollback state. Invalid mandatory
+firmware inputs leave the CPU waiting.

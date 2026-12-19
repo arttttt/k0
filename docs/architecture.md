@@ -202,9 +202,17 @@ image including its test initramfs, and the public key selected at build
 time. The disk cannot supply a new key. The diagnostic hashes alone
 grant no execution rights.
 
+For [manual kit selection](../tools/mocha/README.md#manual-kit-selection),
+the host resolves a role to one directory and an expected archive digest.
+Only the resulting request reaches k0. The file reader sees paths and
+the release policy sees the pin. Neither needs to know role names.
+A failure never triggers a search for a different kit.
+
 1. [The manifest reader](../src/manifest.rs) checks the selected
    profile and verifies the signature over the exact payload bytes.
-   It returns a length and a SHA-256 digest.
+   It returns a sequence, length and SHA-256 digest. The release policy
+   compares the signed digest with the requested pin before opening the
+   ZIP. Without a pin, only the original sequence is eligible.
 2. [The release reader](../src/release.rs) reads the named archive once
    into a separate RAM grant. After the controller closes, it compares
    the digest of **all** the bytes with the signed digest. An immutable

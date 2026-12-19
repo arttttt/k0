@@ -397,8 +397,9 @@ executes the staged bytes.
 
 ### Signed release
 
-This experimental profile targets the original SmokeMainline kernel-1
-manifest and its `boot.img` member. The calendar-tag format is rejected.
+The single-source request below targets the original SmokeMainline
+kernel-1 manifest and its `boot.img` member. The calendar-tag format
+with release notes is outside this profile.
 The firmware checks the Ed25519 signature, archive length and SHA-256,
 then extracts from the same bytes. It never follows the release URL.
 
@@ -521,6 +522,73 @@ Use both the marker and version to identify the path. On failure, k0
 may still set the marker and start the embedded kernel. This test covers
 kernel entry with the temporary USB initramfs. The public Debian
 initramfs is deliberately excluded from execution.
+
+### Manual kit selection
+
+Keep two temporary RAM images, one for each role. Choose a role at
+packaging time with Python 3.11 or newer. Both images contain the same
+k0 binary. Each requests exactly one kit. A failed trial starts the
+embedded USB kernel. To return to the working kit, go back to fastboot
+and boot the previously prepared working `k0.img`. A hung kernel may
+require a manual reset.
+
+Create a trusted `kits.toml` on the build host. Replace the trial
+placeholder with the 64 lowercase hex digits of the complete trial
+ZIP's SHA-256 from the trusted release. The working example uses the
+original kernel-1 archive. The directory names have no special meaning.
+
+```toml
+partition = "APP"
+
+[working]
+directory = "/kernels/kernel-1"
+sha256 = "c48fd1adc97a6ad92af7e352379b171f0d79a7cbb89aeab96a01a6eb78c24023"
+
+[trial]
+directory = "/kernels/kernel-2"
+sha256 = "<trial archive SHA-256>"
+```
+
+Each directory contains `latest.json` and `kernel.zip` with a stored
+`boot.img`. The two directories and digests must be distinct. Supply
+both roles and select one explicitly. Use the same trusted key and
+build inputs as in [Signed release](#signed-release).
+
+```sh
+make MODULES="handoff display fast-emmc" ZIMAGE="$BUILD/zImage"
+for role in working trial; do
+    python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
+        --kits kits.toml --select "$role" --handoff --out "out/$role"
+done
+```
+
+Keep each printed nonce with its role. Omitting `--handoff` runs the
+verification diagnostic only. The packaging tool derives both paths
+from one directory and writes the expected ZIP digest to the firmware
+tree as 32 bytes in `/chosen/k0,archive-sha256`. The pin is an input.
+The existing `k0,verify` field remains an output. The release tree
+passed to Linux carries neither field.
+
+Pinned requests accept the original numbered format with a positive
+sequence below 2³¹ and a matching `kernel-<sequence>` URL tag. The
+signature, device, system, peer, size and digest checks still apply.
+An unpinned request retains the kernel-1 restriction. This test profile
+does not install modules, accept the current Manager catalog or save
+the choice after reset.
+
+To exercise both roles without a second published release, set the
+original fixture variables above and run the test with Unicorn, OpenSSL,
+`mkfs.ext4`, `debugfs`, `dtc` and `fdtoverlay` available.
+
+```sh
+python3 -B tests/integration/kit_choice.py "$BUILD" "$MKBOOTIMG"
+```
+
+The test builds in a temporary directory with an ephemeral signing key.
+It changes the gzip timestamp in the trial zImage so the staged bytes
+differ while the decompressed kernel stays identical. It checks both
+entry addresses, read isolation and explicit recovery on the same APP
+image. No test key or test kit is needed on the tablet.
 
 ### Trace fields
 
