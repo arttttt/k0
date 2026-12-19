@@ -20,8 +20,12 @@ def cells(*values):
 def node(tree, name):
     """Locate a fixture node and its properties without rebuilding /chosen."""
     header = cells(1) + name + b"\0"
-    assert tree.count(header) == 1
-    start = tree.index(header)
+    if name:
+        assert tree.count(header) == 1
+        start = tree.index(header)
+    else:
+        start = struct.unpack_from(">I", tree, 8)[0]
+        assert tree.startswith(header, start)
     pos = (start + len(header) + 3) & ~3
     strings = struct.unpack_from(">I", tree, 12)[0]
     props = {}
@@ -56,6 +60,7 @@ def splice(tree, start, end, data):
 
 
 def variants(tree):
+    _, _, root = node(tree, b"")
     start, end, mmc = node(tree, b"mmc@700b0600")
     _, _, other = node(tree, b"mmc@700b0000")
     _, _, aliases = node(tree, b"aliases")
@@ -78,6 +83,13 @@ def variants(tree):
     for offset in (car[b"phandle"], mmc[b"clocks"], mmc[b"resets"]):
         struct.pack_into(">I", moved, offset + 8, 0x1234)
     yield "renumbered", bytes(moved)
+    yield "address-cells", replace(root[b"#address-cells"], cells(1))
+    yield "size-cells", replace(root[b"#size-cells"], cells(1))
+    yield "bad-reset-cells", replace(car[b"#reset-cells"], cells(2))
+    yield "bad-car-compatible", replace(car[b"compatible"], b"test,unsupported\0")
+    for group, key in ((root, b"#address-cells"), (car, b"#clock-cells"), (car, b"phandle")):
+        pos = group[key] - 4
+        yield "duplicate-" + key.decode(), splice(tree, pos, pos, tree[pos:pos + 16])
     yield "wrong-car", replace(car[b"phandle"], cells(0x1234))
     yield "bad-clock-cells", replace(car[b"#clock-cells"], cells(2))
     yield "bad-car-reg", replace(car[b"reg"], cells(0, 0x60006000, 0, 0x200))
