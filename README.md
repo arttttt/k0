@@ -1,48 +1,49 @@
 # k0
 
-k0 is a small ARM32 bootloader project for starting Linux directly.
-The first target is the Xiaomi Mi Pad (`mocha`, Tegra124).
+A lightweight bootloader for starting Linux directly.
 
-## Current scope
+The first milestone is a RAM-only handoff. Firmware loads k0, a Linux
+kernel, an initramfs and a device tree. k0 checks the kernel header and
+updates a test marker in the firmware-provided tree. It then jumps to
+the embedded kernel in place. There is no intermediate Linux instance.
 
-The entry stub sets up a stack inside the loaded image and passes the
-firmware registers and image bounds to the board code. The common code
-checks whether the first eight bytes at the proposed device tree address
-are aligned, fit in the address space and lie outside k0. It never reads
-through that pointer.
+## Build
 
-Execution stops in a wait loop with the check result in `r0`, even on
-success. There is no Linux handoff, device initialization or storage I/O.
-The binary is an unverified development payload. Do not flash it.
-
-## Source layout
-
-- `src/arch/arm32/entry.S` sets up the C calling environment.
-- `src/board/mocha/` owns the image layout and firmware argument mapping.
-- `src/boot/` checks boot inputs independently of the hardware.
-- `tests/` contains host tests for address ranges and boot inputs.
-
-The entry code assumes privileged ARM state, an 8-byte aligned image in
-writable RAM and a DTB address in `r2`. These assumptions need verification
-on hardware. The linker uses image-relative offsets. The final 4 KiB of
-the binary provide stack space. There is no runtime relocation or BSS
-initialization.
-
-## Build interface
-
-The Makefile uses GNU Make and an ARM bare-metal GCC toolchain. The
-default tool prefix is `arm-none-eabi-` and can be set with `CROSS_COMPILE`.
-
-```sh
-make
-```
-
-The board output directory is `out/mocha/`. It contains `k0.elf`, the
-linker map `k0.map` and the raw payload `k0.bin`. Packaging a firmware
-boot image is outside the current scope.
-
-Host tests use a native C11 compiler selected with `HOSTCC`.
+Use GNU Make and LLVM (Clang, LLD and llvm-objcopy). Supply a standalone
+ARM zImage without an appended device tree.
 
 ```sh
 make host-test
+make LLVM=1 ZIMAGE=/path/to/zImage
 ```
+
+The only available board is selected automatically. Set `BOARD=<name>`
+to choose a port explicitly. The output under `out/<board>/` contains
+`k0.bin`, `k0.elf` and `k0.map`. The binary already includes the zImage.
+Without `ZIMAGE` the build produces a stub that stops before handoff.
+
+The Makefile also accepts a GNU bare-metal toolchain via `CROSS_COMPILE`
+without `LLVM=1`. The hardware test used LLVM 23. Host tests use a native
+C11 compiler selected with `HOSTCC`.
+
+## Ports
+
+| Board | Architecture | Test |
+| --- | --- | --- |
+| Xiaomi Mi Pad (`mocha`) | ARMv7-A | [Temporary RAM boot and USB verification](tools/mocha/README.md) |
+
+## Layout
+
+- `src/boot/` checks input addresses and memory ranges.
+- `src/linux/` embeds the kernel and handles the zImage and FDT formats.
+- `src/arch/` supplies entry code and the calling convention for Linux.
+- `src/board/` describes each board's RAM limits, layout and firmware inputs.
+- `tests/` covers the common code and the assembled ARM handoff.
+
+## Limits
+
+This is a development probe for trusted inputs. The DTB must contain
+the dedicated test property described in the port instructions. The
+probe changes one byte in RAM. It does not authenticate images, read
+storage or implement recovery. A rejected input leaves the CPU waiting.
+The raw binary is not a flashable boot image.
