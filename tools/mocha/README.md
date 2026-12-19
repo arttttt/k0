@@ -538,6 +538,7 @@ Compare the following fields from each run.
 | --- | --- |
 | `early=… Memory: …` | Linux's early totals, including reserved and CMA memory |
 | `dt.header` | First 128 bytes of the Linux FDT when exported. Bytes 4–7 hold the big-endian total size. |
+| `dt.bootargs.bytes` | Raw property length including any terminator. The full command line stays on the tablet. |
 | `dt.chosen/linux,initrd-*` | Actual start and exclusive end of the temporary initramfs |
 | `dt.memory…`, `dt.reserved-memory/…` | Memory banks and static reservation cells |
 | `linux.…`, `iomem.…` | Selected firmware arguments and ranges visible in `/proc/iomem` |
@@ -606,7 +607,7 @@ also leaves the page totals unchanged with either short or long arguments.
 
 The control uses a reconstructed tree and synthetic arguments. The
 original paired run did not capture the final FDT headers or the control's
-exact command line. Confirm those on hardware using the procedure above.
+exact argument length. Confirm those on hardware using the procedure above.
 The replay does not exercise the physical firmware or later Linux startup.
 
 ### Manual kit selection

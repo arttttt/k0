@@ -127,15 +127,21 @@ def check_memory(memory):
         (root / "sys/firmware/fdt").write_bytes(bytes.fromhex("d00dfeed00014b18"))
         script = memory.decode().replace("/proc/", "./proc/").replace("/sys/", "./sys/")
         mock = 'bb=mock\nmock() { "$@"; }\nreply() { echo "$*"; }\n'
-        result = subprocess.run(["sh", "-c", mock + script], cwd=root,
-                                capture_output=True, text=True, check=True)
-        assert sorted(result.stdout.splitlines()) == sorted([
+        expected = [
             "data dt.chosen/linux,initrd-start=82000000",
             "data dt.chosen/linux,initrd-end=820bb87f",
             "data dt.header=d00dfeed00014b18",
             "data linux.mem=2006M@2048M",
             "data iomem.80000000-fd5fffff=System RAM",
-        ]), result
+        ]
+        for raw in (None, b"x" * 145 + b"\0", b"y" * 943):
+            extra = []
+            if raw is not None:
+                (chosen / "bootargs").write_bytes(raw)
+                extra = [f"data dt.bootargs.bytes={len(raw)}"]
+            result = subprocess.run(["sh", "-c", mock + script], cwd=root,
+                                    capture_output=True, text=True, check=True)
+            assert sorted(result.stdout.splitlines()) == sorted(expected + extra), result
     print("Release memory report verified without a probe map in the Linux tree")
 
 

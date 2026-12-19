@@ -1,6 +1,10 @@
 # Read the tree Linux actually received, including release trees where
 # k0,entry-map is absent. Only the original probe tree has that property.
 chosen=/proc/device-tree/chosen
+# Count the raw property, including any NUL. Keep the arguments private.
+if [ -r "$chosen/bootargs" ]; then
+    count=$("$bb" wc -c < "$chosen/bootargs") && reply "data dt.bootargs.bytes=$count"
+fi
 for prop in "$chosen"/k0,entry-map "$chosen"/linux,initrd-* \
         /proc/device-tree/memory*/reg /proc/device-tree/reserved-memory/*/reg; do
     [ -f "$prop" ] || continue
