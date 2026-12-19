@@ -58,8 +58,13 @@ impl Job<'_, '_> {
         let expired = || timer.now().wrapping_sub(start) >= 120_000_000;
         let mut prepared = downloaded.prepare(
             |mut sizes| {
-                let plan =
-                    memory::plan(self.ram.image(), self.ram.tree(), self.initrd.clone(), sizes).ok()?;
+                let plan = memory::plan(
+                    self.ram.image(),
+                    self.ram.tree(),
+                    self.initrd.clone(),
+                    sizes,
+                )
+                .ok()?;
                 sizes[2] = plan.tree.end - plan.tree.start;
                 self.ram.reserve(plan, sizes)
             },
