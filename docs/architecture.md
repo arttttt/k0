@@ -1,159 +1,157 @@
-# How k0 is assembled
+# k0 architecture
 
-The board is the **composition root**. Its job is to choose a memory
-layout, acquire the peripheral resources available at entry and connect
-concrete objects. A port can supply storage without a display or start
-Linux with neither. There is no mandatory board interface, global device
-registry or runtime lookup of dependencies.
+k0 is a freestanding Rust program with two compilation boundaries.
+The [library](../src/lib.rs) contains boot decisions, parsers and
+device protocols. It can run against memory buffers and simulated
+devices on a development host. The [binary](../src/main.rs) supplies
+physical access and connects those components for one target.
 
-Start with [the Mocha wiring](../src/board/mocha/mod.rs). For example,
-the display path combines a controller, a shared timer and a board
-mode. A callback limits the exclusive register borrow to the interval
-when the clock is available.
+## Dependency rules
+
+Arrows mean “imports”. This is a dependency map, independent of the
+order in which the boot code runs.
+
+```text
+binary
+  board             → hardware public API, library
+  hardware/arch     → board::start, hardware/entry, boot
+  hardware/entry    → boot, linux
+  hardware/soc      → hardware/entry, driver interfaces
+
+library
+  probe             → drivers, storage, fs, linux
+  drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
+  drivers/display   → drivers::{Registers, Timer}
+  linux             → boot, fs::valid_path (when enabled)
+  fs                → storage::ReadBlocks
+  boot, storage     → core
+```
+
+- **Composition.** The port chooses concrete objects and passes dependencies
+  through constructors or arguments. Only the architecture entry calls
+  `board::start`. Library components cannot import the binary. An optional
+  capability can be omitted without implementing a stub on a shared
+  `Board` type.
+- **Small interfaces.** Define the operations a consumer needs. Implement
+  them on the provider. Use generics for static dispatch across providers
+  and concrete values for data such as `MemoryMap`. Adding a trait for
+  each struct would obscure which dependencies can actually be replaced.
+- **No global device lookup.** A driver receives its register access and
+  timer explicitly. A filesystem receives sector access. Neither can
+  acquire another peripheral through a global platform object.
+- **Separate policy from mechanism.** The caller decides which partition
+  and path to request. GPT validates partition boundaries. A filesystem
+  recognizes its format from the medium. The result is bytes. Deciding
+  whether those bytes may be executed is a separate boot decision.
+
+## Who owns each decision
+
+| Change | Implement it in | Keep out of this component |
+| --- | --- | --- |
+| Calling convention, stack setup, final transfer | [hardware/arch](../src/hardware/arch/) | Device selection, image policy |
+| Convert trusted physical inputs to Rust borrows | [hardware/entry](../src/hardware/entry.rs) | Board constants, device protocols |
+| Set physical addresses and check peripheral availability | [hardware/soc](../src/hardware/soc/) | Card commands, panel policy |
+| Choose available devices, RAM limits and connections | [board](../src/board/) | Register sequences, partition names |
+| Validate address ranges, lengths and overlap | [boot](../src/boot/) | Pointer dereferences, image formats |
+| Validate Linux images and expose bounded DTB fields | [linux](../src/linux/) | Disk reads, controller state |
+| Implement a controller or card protocol | [drivers](../src/drivers/) | GPT, paths, trace encoding |
+| Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
+| Resolve a path and fill a caller's buffer | [fs](../src/fs/) | Partition selection, executable selection |
+| Request optional measurements and encode results | [probe](../src/probe/) | Required boot validation, hardware cleanup |
+
+The compiler enforces the library/binary split. Dependencies between
+modules in the same crate are review rules. For instance, a GPT change
+that imports an eMMC driver breaks the intended dependency direction
+even if it compiles.
+
+## Ownership and lifetime
+
+| Resource | Contract | What ends the access |
+| --- | --- | --- |
+| Firmware inputs | The private entry creates one `Firmware`. Its `prepare(self, …)` consumes it, checks the RAM layout and validates the image and tree. | The callback returns. It cannot retain a mutable DTB field. |
+| Peripheral access | A single `PeripheralAccess` value grants the right to acquire devices. It implements neither `Copy` nor `Clone`. | Acquisition consumes the value. |
+| Registers and time | Borrow registers exclusively for the interval in which the device can be accessed. Share the timer by immutable reference. | The enclosing callback ends before the clock owner withdraws access. |
+| Controller state | The session owns cleanup of the state it changed. | `Drop` runs on normal return and on a propagated error. Abort or a hardware hang cannot guarantee cleanup. |
+| Storage | A partition borrows its parent and exposes offsets relative to its own start. The caller owns the output buffer. | The partition borrow ends before its parent is reused. Only a successful read defines a valid byte count. |
+
+### Why the sector interface is separate
 
 ```rust
-clocks.with_display(&timer, |io, dsi| {
-    let display = Display::new(io, &timer, 1536, 2048);
-    probe::display::inspect(display, dsi && requested, &mut trace);
-});
+pub type Block = [u8; 512];
+
+pub trait ReadBlocks {
+    type Error;
+    fn sectors(&self) -> u32;
+    fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), Self::Error>;
+}
 ```
 
-The board chooses the mode. The controller handles register ordering.
-The probe owns the result format. Adding a display to another port
-requires no changes to the storage stack or the Linux entry ABI.
+Both a whole device and a checked partition implement
+[`ReadBlocks`](../src/storage/mod.rs). If a partition begins at sector
+100 and contains 20 sectors, reading offset 2 requests sector 102.
+Offset 20 fails before any device I/O. A filesystem uses the same
+interface on either side of that translation.
 
-## Entry and lifetime of a boot
+A new eMMC transport implements [`Host`](../src/drivers/mmc/emmc.rs)
+to reuse card identification. A new sector device can implement
+`ReadBlocks` directly. In both cases GPT and filesystem code stay
+unchanged. A test can substitute an in-memory disk and verify that an
+invalid offset never reaches the parent.
 
-The current ARM32 port follows this path.
+## Early initialization
 
-```text
-firmware
-  → ARM entry (private stack, image bounds, saved machine ID and DTB)
-  → board composition
-      → firmware memory adapter + MemoryMap
-      → zImage and FDT validation
-      → optional diagnostics with borrowed output buffers
-  → ARM handoff (original machine ID and DTB, in-place zImage)
-```
+The common RAM path requires a usable stack, known memory bounds and
+a loaded image with non-overlapping inputs. A range check proves only
+the arithmetic. It cannot establish that DRAM works.
 
-The assembly entry sets up a 4 KiB stack before calling Rust. Firmware
-must have made that RAM usable already. The board supplies physical
-limits. The entry adapter checks addresses before creating slices. Only
-the validated DTB fields are borrowed mutably by diagnostics. The
-kernel remains in place. All peripheral borrows end before the final
-branch. Invalid inputs stop the handoff. A failed optional measurement
-is reported in the tree and Linux can still start.
+- **Firmware entry, implemented.** Prior firmware has initialized DRAM.
+  The port supplies bounds. The entry adapter checks the inputs before
+  exposing any slices.
+- **Cold entry, design only.** An early memory component would own the
+  memory controller and timing parameters. Entry would need a temporary
+  stack, typically in SRAM. After DRAM initialization it would place the
+  image, establish reservations and switch to the normal stack. Only
+  then could it provide the same inputs to the common path.
 
-**Early initialization is a separate producer of usable memory.** A
-future port starting from SRAM can run a memory controller component
-before the common RAM path. Its entry code must first have a usable
-stack and then establish the placement of the image and reserved
-regions. A firmware entry can skip this component entirely. Both paths
-can feed the same board composition once their memory contracts match.
-The current port only implements the firmware path. No dummy early
-initializer is required. The decision to link early code separately
-belongs to the port.
+Early initialization is an independent component. A port that inherits
+DRAM has no reason to construct one. Whether it must be linked as a
+separate stage depends on the initial execution environment and available
+memory. k0 currently requires no `EarlyInit` method on any board.
 
-## Dependency boundaries
+## Safety boundary
 
-| Area | Responsibility |
-| --- | --- |
-| `src/hardware/arch/` | Entry ABI, stack, barriers and final jump |
-| `src/hardware/entry.rs` | Map trusted firmware addresses into bounded Rust slices |
-| `src/board/` | Select the port and wire its dependencies |
-| `src/hardware/soc/` | Peripheral addresses, clock gates, resets, power checks and timer |
-| `src/boot/` | Check RAM limits, arithmetic and non-overlap |
-| `src/linux/` | Validate zImage and parse the firmware tree |
-| `src/drivers/` | Register protocols and eMMC identification |
-| `src/storage/` | Sector reads, GPT validation and partition-relative access |
-| `src/probe/` | Translate optional measurements into the trace format |
+[`Cargo.toml`](../Cargo.toml) denies unsafe code. The library, board
+and build script also use `forbid(unsafe_code)`, so a nested `allow`
+cannot override the rule. [The binary](../src/main.rs) declares one
+`#[expect(unsafe_code)]` on its private `hardware` module.
 
-The library, board code and build script use `forbid(unsafe_code)`.
-Cargo denies unsafe code everywhere else by default. One exception in
-`src/main.rs` covers the private `hardware` module. This module owns
-assembly, raw memory and MMIO. It exposes safe operations for preparing
-the image and accessing live peripherals. Callers cannot manufacture
-the firmware entry, pass arbitrary pointers or supply unchecked code
-to bypass validation. An unused exception fails the build.
-`make lint` checks formatting and runs Clippy on the host library,
-tests and target binary. Every unsafe block needs a safety comment.
+Keep each exception behind an operation with a specific contract.
+For example, the entry adapter validates an image range before forming
+a slice. Its caller supplies bounds and receives checked borrows.
+A safe function accepting an arbitrary address and returning a slice
+would let the caller bypass that proof.
 
-The firmware constructor requires exclusive access at entry. After
-validation it passes a single-use `PeripheralAccess` value to the board.
-Acquiring the clocks and timer consumes that value. The SoC still has
-to check the individual power domains, resets and clock gates before
-creating register handles. Callbacks limit how long drivers can borrow
-them.
+`make lint` checks formatting and runs Clippy on the host tests, library
+and target for the selected features. Unsafe operations require explicit
+blocks and documented safety reasoning. Lints cannot prove exclusive
+firmware access, correct register addresses or device restoration.
+Use register models and hardware tests for those assumptions.
 
-Use small contracts at actual substitution points. Pass dependencies
-through constructors or function arguments. Prefer generics and scoped
-callbacks so the compiler can resolve calls statically. Keep concrete
-types where there is only one operation to express. Avoid a platform
-object that every consumer must borrow to access a single device.
+## Configuration and failure policy
 
-### Storage example
+- **Build time** selects one port, a set of compiled capabilities and the
+  embedded kernel. An omitted capability cannot be enabled at runtime.
+- **Packaging** supplies the DTB and initramfs. Optional diagnostic
+  inputs select a partition and path. Changing them requires repackaging
+  only. There is no filesystem type field.
+- **Runtime** validates mandatory inputs before handoff. An invalid image
+  or malformed required tree stops the handoff. Once the tree is valid,
+  a failed optional device read can be reported while Linux still starts.
 
-```text
-clock and reset checks → SDMMC registers + timer → controller session
-  → Host → UserArea → ReadBlocks → GPT partition → relative sector read
-```
+The only executable input today is the embedded standalone zImage with
+a separate DTB. Reading a file does not authorize or select it for boot.
+External boot selection, a configuration file and appended DTBs remain
+future work.
 
-The controller owns register setup and teardown. A session implements
-`Host` and restores controller state on return, including error paths.
-Identification borrows the session and grants a bounded user area.
-GPT consumes only `ReadBlocks`. An open partition borrows its parent
-and translates checked relative offsets. Consumers cannot issue raw
-card commands through the partition. No layer has a media write API.
-
-### Display example
-
-The port supplies the expected active mode. The SoC code temporarily
-enables the host clock if needed and releases it after the display
-operation. The display component shares a timer and borrows the head
-register handle exclusively for that scope. It checks the inherited mode and
-restores window selection, options and background after the color test.
-Cold panel bring-up is outside the current port.
-
-## Three different configuration decisions
-
-1. **Build** selects one board and the available modules. Make forwards
-   the selection to Cargo. A module that is absent cannot be enabled
-   by the device tree.
-2. **Image inputs** come from two steps. The build embeds a zImage.
-   The packaging tool adds the initramfs and DTB. For the
-   current probe, a partition label comes from `/chosen/k0,partition`.
-   The host tool supplies the Mocha default. The label selects a read
-   test only. It never redirects execution.
-3. **Boot policy** will eventually select an image or a configuration
-   file on a device. Keep that policy outside the hardware drivers.
-   A future filesystem or image reader should recognize the format
-   from the data and reject unsupported or ambiguous inputs. The
-   current loader only accepts a standalone embedded zImage and a
-   separate firmware DTB. Filesystems, appended DTBs, external boot
-   menus and configuration files remain future work.
-
-## Adding a component
-
-Start with the smallest interface needed by its consumer. Implement the
-protocol against that interface, add a host test for invalid inputs and
-test cleanup after failure. Connect hardware in the port, keeping
-addresses in the SoC and board-specific constraints in the board.
-If the component is optional, test a build without it. Exercise the
-linked ARM binary with register models before a temporary hardware
-boot. See the [Mocha procedure](../tools/mocha/README.md).
-
-## Adding a port
-
-1. Define one board feature in `Cargo.toml` that enables `firmware`.
-   Select the board entry in `src/board/mod.rs` and the SoC modules in
-   `src/hardware/soc/mod.rs`. Keep optional drivers independent of board names.
-2. Supply `src/board/<name>/board.mk` with the architecture, and a
-   linker script for the port. Select that script in `build.rs`. Reuse
-   the architecture entry only if its ABI and stack assumptions apply.
-3. Give the entry adapter a checked RAM layout. Construct only devices
-   that are available at that point. Pass their resources to consumers
-   explicitly. Keep the port free of partition labels and filesystem
-   policy.
-4. Provide a host packaging procedure and a way to verify handoff.
-   Build a minimal image first. Enable optional modules individually
-   and repeat the same handoff test.
+See the [Mocha port](mocha.md) for the actual entry sequence, physical
+layout and peripheral wiring.
