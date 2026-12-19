@@ -25,6 +25,11 @@ impl<'a> Trace<'a> {
         }
     }
 
+    #[cfg(feature = "stage")]
+    pub fn after_hash(&mut self, now: u32) {
+        self.record(34, now);
+    }
+
     fn record_many<const N: usize>(&mut self, start: usize, values: [u32; N]) {
         for (i, value) in values.into_iter().enumerate() {
             self.record(start + i, value);

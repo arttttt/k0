@@ -13,6 +13,8 @@ pub mod linux;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod probe;
 pub mod source;
+#[cfg(feature = "stage")]
+pub mod stage;
 #[cfg(feature = "storage")]
 pub mod storage;
 #[cfg(feature = "zip")]

@@ -223,24 +223,40 @@ pub fn read<D: ReadBlocks>(
 }
 
 pub fn inspect<R: Port, T: Timer>(
-    mut controller: Controller<'_, R, T>,
+    controller: Controller<'_, R, T>,
     clock_ready: bool,
     sector: Option<&mut Block>,
     partition: Option<PartitionProbe<'_>>,
     trace: &mut Trace<'_>,
 ) -> Option<[u32; 3]> {
+    let active = clock_ready && (sector.is_some() || partition.is_some());
+    with_disk(controller, active, trace, |disk, trace| {
+        read(disk, sector, partition, trace)
+    })
+    .flatten()
+}
+
+pub fn with_disk<R: Port, T: Timer, O>(
+    mut controller: Controller<'_, R, T>,
+    active: bool,
+    trace: &mut Trace<'_>,
+    run: impl FnOnce(
+        &mut UserArea<'_, crate::drivers::mmc::tegra::Session<'_, R, T>>,
+        &mut Trace<'_>,
+    ) -> Result<O, crate::drivers::mmc::Error>,
+) -> Option<O> {
     trace.record_many(7, controller.snapshot());
-    if !clock_ready || (sector.is_none() && partition.is_none()) {
+    if !active {
         return None;
     }
     trace.record(29, controller.timing());
     let mut status = Status::default();
     let mut sectors = 0;
-    let mut sizes = None;
+    let mut output = None;
     let result = controller.with_host(&mut status, |host| {
         let mut disk = UserArea::identify(host)?;
         sectors = disk.sectors();
-        sizes = read(&mut disk, sector, partition, trace)?;
+        output = Some(run(&mut disk, trace)?);
         Ok(())
     });
     trace.record_many(
@@ -261,5 +277,5 @@ pub fn inspect<R: Port, T: Timer>(
             [status.csd_speed.into(), status.fast.into(), status.reads],
         );
     }
-    sizes
+    output
 }
