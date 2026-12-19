@@ -51,11 +51,12 @@ const CUTS: [Fault; 6] = [
 
 impl Store {
     fn installed() -> Self {
-        Self([Some(Record {
+        let ready = Record {
             plan: PLAN,
             spent: 0,
             confirmed: false,
-        }); 2])
+        };
+        Self([Some(ready); 2])
     }
 
     fn load(&self, plan: Plan) -> Option<Record> {
@@ -118,12 +119,18 @@ fn automatic(store: &mut Store, plan: Plan, watchdog: Watchdog, fault: Fault) ->
     }
 }
 
-fn confirm(store: &mut Store, ticket: Record, running: Digest, healthy: bool, fault: Fault) -> bool {
+fn confirm(
+    store: &mut Store,
+    ticket: Record,
+    running: Digest,
+    healthy: bool,
+    fault: Fault,
+) -> bool {
     if !healthy
         || ticket.confirmed
         || ticket.spent == 0
         || ticket.plan.trial != running
-        || store.load(ticket.plan) != Some(ticket)
+        || store.load(PLAN) != Some(ticket)
     {
         return false;
     }
@@ -216,10 +223,16 @@ fn a_cut_during_debit_cannot_grant_an_extra_entry() {
         let mut store = Store::installed();
         trial(&mut store);
         let decision = automatic(&mut store, PLAN, Watchdog::Armed, fault);
-        assert_eq!(matches!(decision, Boot::Trial(_)), matches!(fault, Fault::None));
+        assert_eq!(
+            matches!(decision, Boot::Trial(_)),
+            matches!(fault, Fault::None)
+        );
         // Only a cut before either copy changed can leave the last try.
         let retry = boot(&mut store);
-        assert_eq!(matches!(retry, Boot::Trial(_)), matches!(fault, Fault::Before));
+        assert_eq!(
+            matches!(retry, Boot::Trial(_)),
+            matches!(fault, Fault::Before)
+        );
         assert_eq!(boot(&mut store), Boot::Working);
     }
 }
@@ -253,8 +266,14 @@ fn stale_or_unreadable_state_does_not_restart_the_budget() {
     }
     for new in [
         Plan { epoch: 8, ..PLAN },
-        Plan { trial: [3; 32], ..PLAN },
-        Plan { working: [3; 32], ..PLAN },
+        Plan {
+            trial: [3; 32],
+            ..PLAN
+        },
+        Plan {
+            working: [3; 32],
+            ..PLAN
+        },
     ] {
         assert_eq!(
             automatic(&mut store, new, Watchdog::Armed, Fault::None),
@@ -262,4 +281,27 @@ fn stale_or_unreadable_state_does_not_restart_the_budget() {
         );
         assert_eq!(store.load(PLAN), Some(last));
     }
+}
+
+#[test]
+fn no_sequence_of_interrupted_writes_can_extend_the_trial() {
+    fn explore(store: Store, entries: u8, resets: u8) {
+        if resets == 0 {
+            return;
+        }
+        for cut in CUTS {
+            let mut next = store;
+            match automatic(&mut next, PLAN, Watchdog::Armed, cut) {
+                Boot::Trial(record) => {
+                    assert_eq!(next.load(PLAN), Some(record));
+                    assert!(entries < PLAN.limit);
+                    explore(next, entries + 1, resets - 1);
+                }
+                Boot::Reset => explore(next, entries, resets - 1),
+                Boot::Working => assert_eq!(boot(&mut next), Boot::Working),
+                Boot::Confirmed => panic!("promotion without Linux confirmation"),
+            }
+        }
+    }
+    explore(Store::installed(), 0, 8);
 }
