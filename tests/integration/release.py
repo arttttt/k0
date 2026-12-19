@@ -29,9 +29,10 @@ PLATFORM = "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST"
 BOOTARGS = (PLATFORM.encode() + b" root=/ignore tegra_fbmem=25296896@0xad012000"
             b" tsec=32M@4064M tzram=4M@4058M nvdumper_reserved=0xfd700000\0")
 SHA256 = "c48fd1adc97a6ad92af7e352379b171f0d79a7cbb89aeab96a01a6eb78c24023"
+KIT = "/" + str(Path(FILE).parent)
 
 
-def firmware(tmp, tree, initrd, raw, duplicate):
+def firmware(tmp, tree, initrd, raw, duplicate, kit=KIT):
     # A byte array keeps missing terminators and padding visible to the parser.
     prop = f"bootargs = [{raw.hex(' ')}];" if raw else ""
     if duplicate:
@@ -54,8 +55,8 @@ def firmware(tmp, tree, initrd, raw, duplicate):
         assert tree.count(b"twinargs\0") == 1
         tree = tree.replace(b"twinargs\0", b"bootargs\0")
     assert b"k0,boot-source\0" in tree and b"k0,manifest\0" in tree
-    assert b"APP\0/" + ARCHIVE.encode() + b"\0boot.img\0" in tree
-    assert b"/" + FILE.encode() + b"\0" in tree
+    assert b"APP\0" + kit.encode() + b"/kernel.zip\0boot.img\0" in tree
+    assert kit.encode() + b"/latest.json\0" in tree
     assert b"k0,trace\0" in tree and b"-------- " * 40 in tree
     return tree
 
@@ -67,11 +68,15 @@ def volume(tmp, manifest, archive):
         (root / FILE).write_bytes(manifest)
     if archive is not None:
         (root / ARCHIVE).write_bytes(archive)
+    return make_volume(tmp)
+
+
+def make_volume(tmp):
     path = tmp / "volume"
     with path.open("wb") as disk:
         disk.truncate(SECTORS * 512)
     subprocess.run(["mkfs.ext4", "-q", "-F", "-b", "4096", "-O",
-                    "^has_journal", "-d", root, path], check=True)
+                    "^has_journal", "-d", tmp / "root", path], check=True)
     return bytearray(path.read_bytes())
 
 
@@ -96,6 +101,7 @@ class Card:
         self.blocks = tables()
         self.commands, self.clocks, self.resets = [], [], []
         self.opens = 0
+        self.app_blocks = set()
         self.fifo = ()
         self.irq = 0
         self.now = 0xfffffc00
@@ -175,6 +181,7 @@ class Card:
             # Each ext4 open starts by reading the superblock at byte 1024.
             if lba == APP + 2:
                 self.opens += 1
+            self.app_blocks.add((lba - APP) // 8)  # 4 KiB ext4 blocks
             start = (lba - APP) * 512
             block = self.disk[start:start + 512]
         self.fifo = struct.unpack("<128I", block)
@@ -216,7 +223,7 @@ def check_control(directory, image, initrd):
     print("Release control matches the signed kernel, command and DTB plus the nonce")
 
 
-def check_release(cpu, tmp, image, report, nonce, handoff, initrd):
+def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
     assert (k, r, d) == (7944712, 1784193, 84727)
@@ -226,7 +233,7 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd):
     if not handoff:
         assert cpu.mem_read(RAMDISK, r) == image[ram:ram + r]
     digest, address, length = struct.unpack(">32sII", report)
-    assert digest.hex() == SHA256 and address == TREE and d < length <= d + 16384
+    assert digest.hex() == expected_digest and address == TREE and d < length <= d + 16384
     blob = cpu.mem_read(address, length)
     assert struct.unpack_from(">II", blob) == (0xd00dfeed, length)
     assert blob[40:56] == image[tree + 40:tree + 56]
@@ -264,8 +271,9 @@ def check_firmware(tree, incoming, nonce, embedded, payload_size):
     return trace.split(), report
 
 
-def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status):
-    tree = firmware(tmp, tree, initrd, raw, status == 2)
+def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status,
+        *, kit=KIT, digest=SHA256):
+    tree = firmware(tmp, tree, initrd, raw, status == 2, kit)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     card = Card(disk, case == "io")
     if status == 1:
@@ -309,7 +317,7 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
     assert [int(t, 16) for t in trace[35:38]] == info, (case, trace)
     assert int(trace[39], 16) == (4 if success else 2 if case == "archive" else 1)
     if success:
-        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd)
+        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd, digest)
     else:
         assert report == bytes(40)
     if status != 1:
@@ -318,11 +326,13 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         return
     reads = card.check(trace)
     # A missing archive is discovered only after a successful signature check.
-    opens = {"io": 0, "missing-manifest": 1, "signature": 1}
+    opens = {"io": 0, "missing-manifest": 1, "signature": 1,
+             "incompatible": 1, "substitute": 1, "unpinned": 1}
     assert card.opens == opens.get(case, 2), (case, card.opens)
     depth = int(trace[33], 16)
     assert 0 < depth <= STACK - 64
     print(f"{case}: PC {pc:#x}, {reads} CMD17, stack watermark {depth}/{STACK}", flush=True)
+    return card.app_blocks
 
 
 def main(args):
