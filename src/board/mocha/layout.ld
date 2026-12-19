@@ -18,7 +18,7 @@ SECTIONS
     .stack ALIGN(8) : {
         __stack_bottom = .;
         FILL(0xa5a5a5a5)
-        . += 8188;
+        . += __stack_bytes - 4;
         LONG(0xa5a5a5a5)
     }
     __kernel_offset = .;

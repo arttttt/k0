@@ -8,3 +8,6 @@ pub(crate) use entry::Firmware;
 
 #[cfg(feature = "ext4")]
 pub(crate) use arch::stack_used;
+
+#[cfg(feature = "verify")]
+pub(crate) use entry::EntryMemory;

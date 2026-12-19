@@ -73,6 +73,10 @@ def ramdisk(work, obj, archive, inputs, recipe, revision):
                         [ "$type" = MMC ] && field linux.csd "$dev/device/csd"
                     done
                 fi
+                if [ -r "$chosen/k0,verify" ]; then
+                    result=$("$bb" hexdump -v -e '1/1 "%02x"' "$chosen/k0,verify")
+                    reply "data k0.verify=$result"
+                fi
                 if [ -r "$chosen/k0,stage" ]; then
                     buf="$chosen/k0,stage"
                     ranges=$("$bb" hexdump -n 24 -v -e '1/1 "%02x"' "$buf")
@@ -217,12 +221,22 @@ def main():
     parser.add_argument("--member", help="read the first 4096 bytes of a stored ZIP member")
     parser.add_argument("--boot-source", nargs="+", metavar="FIELD",
                         help="validate a boot source: PARTITION PATH [MEMBER]")
+    parser.add_argument("--verify", metavar="MANIFEST", help="verify a signed release and prepare its DTB")
     parser.add_argument("--stage", action="store_true", help="copy the selected image to RAM without executing it")
     parser.add_argument("--stream", action="store_true", help="read and checksum a complete ZIP member")
     parser.add_argument("--plan", action="store_true", help="report proposed RAM ranges for --sections")
     parser.add_argument("--sections", action="store_true", help="inspect a legacy boot image")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    if args.verify is not None:
+        parts = args.verify.split("/")
+        if (not args.boot_source or len(args.boot_source) != 3 or args.boot_source[2] != "boot.img"
+                or args.display or args.stage or not args.verify.startswith("/")
+                or len(args.verify) > 255 or len(parts) > 9
+                or any(c in (".", "..") or not re.fullmatch(r"[a-zA-Z0-9._-]+", c)
+                       for c in parts[1:])):
+            parser.error("--verify needs an absolute manifest path, --boot-source with boot.img and no other probe")
+        args.trace = True
     if args.stage and (not args.boot_source or args.display):
         parser.error("--stage requires --boot-source and excludes --display")
     if args.boot_source:
@@ -290,6 +304,9 @@ def main():
         if args.boot_source:
             values = b'", "'.join(field.encode("ascii") for field in args.boot_source)
             extra += b'k0,boot-source = "' + values + b'";'
+        if args.verify:
+            extra += b'k0,verify = [' + b'00 ' * 40 + b'];'
+            extra += b'k0,manifest = "' + args.verify.encode("ascii") + b'";'
         if args.stage:
             extra += b'k0,stage = [' + b'00 ' * 120 + b'];'
         if args.trace or args.stage or args.read_emmc or args.display or args.partition:

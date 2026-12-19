@@ -1,0 +1,67 @@
+//! One release profile. The embedded kernel remains the only entry point.
+use super::{args, memory, tree};
+use crate::hardware::EntryMemory;
+use core::ops::Range;
+use k0::{
+    drivers::{Timer, mmc::tegra::{Controller, Port}},
+    linux::{Verification, chosen},
+    probe::{Trace, storage::with_disk},
+    release::{Policy, fetch},
+    source::BootSource,
+};
+
+pub(super) struct Job<'a, 'b> {
+    pub request: Verification<'a>,
+    pub source: &'b BootSource<'a>,
+    pub ram: EntryMemory<'b>,
+    pub initrd: Range<u32>,
+}
+
+impl Job<'_, '_> {
+    pub fn check<R: Port, T: Timer>(
+        mut self,
+        controller: Controller<'_, R, T>,
+        ready: bool,
+        timer: &T,
+        trace: &mut Trace<'_>,
+    ) -> Option<()> {
+        let policy = Policy {
+            key: include_bytes!(env!("K0_PUBLIC_KEY")),
+            device: "mocha",
+            system: "smokemainline-armhf-v1",
+        };
+        let downloaded = with_disk(controller, ready, trace, |disk, _| {
+            fetch(disk, self.source, self.request.manifest, policy, |size| {
+                self.ram.archive(size)
+            })
+        })??;
+        let start = timer.now();
+        let expired = || timer.now().wrapping_sub(start) >= 120_000_000;
+        let mut prepared = downloaded.prepare(
+            |mut sizes| {
+                let plan = memory::plan(self.ram.image(), self.ram.tree(), self.initrd, sizes).ok()?;
+                sizes[2] = plan.tree.end - plan.tree.start;
+                self.ram.reserve(plan, sizes)
+            },
+            expired,
+        )?;
+        let buffers = &mut prepared.buffers;
+        let [_, rd, dt] = buffers.starts;
+        let initrd = rd..rd.checked_add(buffers.parts[1].len() as u32)?;
+        let mut command = [0; 512];
+        let edited = args::compose(prepared.command, self.request.bootargs, &mut command)
+            .filter(|_| tree::compatible(buffers.parts[2]))
+            .and_then(|line| chosen::prepare(buffers.parts[2], line, initrd, self.request.marker).ok())
+            .filter(|_| !expired());
+        let Some(len) = edited else {
+            buffers.clear();
+            return None;
+        };
+        let out = self.request.result;
+        out[..32].copy_from_slice(&prepared.digest);
+        out[32..36].copy_from_slice(&dt.to_be_bytes());
+        out[36..].copy_from_slice(&(len as u32).to_be_bytes());
+        trace.after_hash(timer.now());
+        Some(())
+    }
+}

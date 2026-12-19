@@ -34,6 +34,20 @@ impl EntryMemory<'_> {
 
 #[cfg(feature = "stage")]
 impl<'a> EntryMemory<'a> {
+    /// Split the grant before opening an archive. The upper half is
+    /// permanently removed from the remaining section allocator.
+    #[cfg(feature = "verify")]
+    pub fn archive(&mut self, size: u32) -> Option<&'a mut [u8]> {
+        let window = self.free.as_mut()?;
+        let start = window.start.midpoint(window.end);
+        if size == 0 || size > window.end - start {
+            return None;
+        }
+        window.end = start;
+        // SAFETY: this subrange was removed from the exclusive grant.
+        Some(unsafe { initialized(start, size) })
+    }
+
     /// The caller can request smaller slices but cannot enlarge the grant.
     pub fn reserve(
         self,
@@ -55,17 +69,25 @@ impl<'a> EntryMemory<'a> {
         }
         let starts = ranges.map(|range| range.start);
         let parts = core::array::from_fn(|i| {
-            let ptr = starts[i] as *mut u8;
-            let len = sizes[i] as usize;
-            // SAFETY: this consumes the only grant. All three ranges are
-            // ordered, disjoint, inside the exclusive entry window, and
-            // initialized before they are exposed as mutable byte slices.
-            unsafe {
-                ptr.write_bytes(0, len);
-                slice::from_raw_parts_mut(ptr, len)
-            }
+            // SAFETY: the single grant is consumed. The three nonempty
+            // ranges are ordered, disjoint and inside its remaining window.
+            unsafe { initialized(starts[i], sizes[i]) }
         });
         Some(k0::stage::Buffers { starts, parts })
+    }
+}
+
+/// # Safety
+/// Caller owns the complete writable RAM range for the returned lifetime.
+#[cfg(feature = "stage")]
+unsafe fn initialized<'a>(start: u32, size: u32) -> &'a mut [u8] {
+    let ptr = start as *mut u8;
+    let len = size as usize;
+    // SAFETY: the caller grants exclusive access. Initialize the range
+    // before lending it to safe code.
+    unsafe {
+        ptr.write_bytes(0, len);
+        slice::from_raw_parts_mut(ptr, len)
     }
 }
 

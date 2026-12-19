@@ -19,7 +19,15 @@ pub struct PartitionProbe<'a> {
     pub file: Option<FileProbe<'a>>,
 }
 
+pub struct Verification<'a> {
+    pub manifest: &'a str,
+    pub bootargs: &'a str,
+    pub marker: &'a str,
+    pub result: &'a mut [u8; 40],
+}
+
 pub struct Handoff<'a> {
+    pub verification: Option<Verification<'a>>,
     pub initrd: Option<Range<u32>>,
     pub source: Option<BootSource<'a>>,
     pub probe: Probe<'a>,
@@ -59,6 +67,9 @@ fn cstr(data: &[u8]) -> Option<&[u8]> {
 #[derive(Default)]
 struct Fields {
     marker: Option<usize>,
+    verify: Option<Range<usize>>,
+    manifest: Option<Range<usize>>,
+    args: Option<Range<usize>>,
     initrd_start: Option<u32>,
     initrd_end: Option<u32>,
     invalid_initrd: bool,
@@ -115,6 +126,31 @@ impl Fields {
                     return None;
                 }
                 self.plan = Some(offset..offset + data.len());
+            }
+            #[cfg(feature = "verify")]
+            b"bootargs" => {
+                let text = cstr(data)?;
+                if self.args.is_some() || data[text.len()..].iter().any(|&b| b != 0) {
+                    return None;
+                }
+                self.args = Some(offset..offset + text.len());
+            }
+            b"k0,verify" => {
+                if !cfg!(feature = "verify") || self.verify.is_some() || data != [0; 40] {
+                    return None;
+                }
+                self.verify = Some(offset..offset + data.len());
+            }
+            b"k0,manifest" => {
+                if !cfg!(feature = "verify") || self.manifest.is_some() {
+                    return None;
+                }
+                let path = data.strip_suffix(&[0])?;
+                #[cfg(feature = "verify")]
+                if !crate::fs::valid_path(core::str::from_utf8(path).ok()?) {
+                    return None;
+                }
+                self.manifest = Some(offset..offset + path.len());
             }
             b"k0,stage" => {
                 if !cfg!(feature = "stage") || self.stage.is_some() || data != [0; 120] {
@@ -298,6 +334,8 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             && (fields.source.is_none() || fields.trace.is_none() || fields.display))
         || (fields.plan.is_some() && !fields.sections)
         || (fields.stream && (fields.member.is_none() || fields.sections))
+        || fields.verify.is_some() != fields.manifest.is_some()
+        || (fields.verify.is_some() && (fields.stage.is_some() || fields.source.is_none() || fields.trace.is_none() || fields.display))
         || fields.path.is_some() != fields.result.is_some()
         || ((fields.member.is_some() || fields.sections) && fields.path.is_none())
         || (fields.path.is_some() && (fields.label.is_none() || fields.trace.is_none()))
@@ -306,6 +344,9 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     }
     let [
         flag,
+        verify,
+        manifest,
+        args,
         stage,
         plan,
         entry_map,
@@ -319,7 +360,10 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         source,
     ] = blob
         .get_disjoint_mut([
-            marker..marker + 1,
+            marker..marker + 10,
+            fields.verify.unwrap_or(0..0),
+            fields.manifest.unwrap_or(0..0),
+            fields.args.unwrap_or(0..0),
             fields.stage.unwrap_or(0..0),
             fields.plan.unwrap_or(0..0),
             fields.entry_map.unwrap_or(0..0),
@@ -363,12 +407,25 @@ pub fn mark_handoff(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             },
         })
     };
+    let manifest = core::str::from_utf8(manifest).map_err(|_| Error::Tree)?;
+    let args = core::str::from_utf8(args).map_err(|_| Error::Tree)?;
     flag[0] = b'1';
+    let verification = if verify.is_empty() {
+        None
+    } else {
+        Some(Verification {
+            manifest,
+            bootargs: args,
+            marker: core::str::from_utf8(flag).map_err(|_| Error::Tree)?,
+            result: verify.try_into().map_err(|_| Error::Tree)?,
+        })
+    };
     let initrd = match (fields.initrd_start, fields.initrd_end) {
         (Some(start), Some(end)) if !fields.invalid_initrd && start < end => Some(start..end),
         _ => None,
     };
     Ok(Handoff {
+        verification,
         initrd,
         source,
         probe: Probe {
