@@ -153,6 +153,10 @@ fn confirm(
     )
 }
 
+fn report(store: &mut Store, ticket: Record, running: Digest, healthy: bool) -> bool {
+    confirm(store, ticket, running, healthy, 1, Fault::None)
+}
+
 fn choose(store: &mut Store, manual_working: bool) -> Boot {
     if manual_working {
         return Boot::Working;
@@ -207,11 +211,11 @@ fn only_the_current_healthy_trial_can_be_promoted_once() {
         (current, PLAN.working, true),
         (current, PLAN.trial, false),
     ] {
-        assert!(!confirm(&mut store, ticket, running, healthy, 1, Fault::None));
+        assert!(!report(&mut store, ticket, running, healthy));
         assert_eq!(store.load(PLAN), Some(current));
     }
-    assert!(confirm(&mut store, current, PLAN.trial, true, 1, Fault::None));
-    assert!(!confirm(&mut store, current, PLAN.trial, true, 1, Fault::None));
+    assert!(report(&mut store, current, PLAN.trial, true));
+    assert!(!report(&mut store, current, PLAN.trial, true));
     assert_eq!(boot(&mut store), Boot::Confirmed);
 }
 
@@ -241,7 +245,7 @@ fn manual_working_bypasses_pending_and_confirmed_state() {
     assert_eq!(choose(&mut store, true), Boot::Working);
     assert_eq!(store.load(PLAN), Some(pending));
     let current = trial(&mut store);
-    assert!(confirm(&mut store, current, PLAN.trial, true, 1, Fault::None));
+    assert!(report(&mut store, current, PLAN.trial, true));
     assert_eq!(choose(&mut store, true), Boot::Working);
     assert_eq!(boot(&mut store), Boot::Confirmed);
 }
