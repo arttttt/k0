@@ -96,6 +96,9 @@ fn header<E>(block: &mut Block, here: u32, other: u32) -> Result<u32, Error<E>> 
     lba(block, 72)
 }
 
+// Release both sector buffers and the overlap table before the caller
+// opens a filesystem. Inlining keeps them in the entry frame on ARM32.
+#[inline(never)]
 pub fn open<'a, D: ReadBlocks>(
     disk: &'a mut D,
     name: &str,
