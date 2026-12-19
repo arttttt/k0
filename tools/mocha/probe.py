@@ -1,0 +1,128 @@
+"""Build two temporary RAM images from a trusted SmokeMainline USB test build."""
+
+import argparse
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+
+
+def checked(data, expected):
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f"SHA-256 mismatch, expected {expected}")
+    return data
+
+
+def run(*cmd, **kwargs):
+    return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, **kwargs).stdout
+
+
+def ramdisk(work, obj, archive, inputs, recipe, revision):
+    # Repack only the standalone init, avoiding storage and module dependencies.
+    cpio = gzip.decompress(archive)
+    for name in ("bin/busybox", "bin/bootloader", "bin/control", "init"):
+        data = run("cpio", "-i", "--quiet", "--to-stdout", name, input=cpio)
+        if not data:
+            raise ValueError(f"Missing {name}")
+        short = Path(name).name
+        if short in ("control", "init"):
+            original = run("git", "-C", recipe, "show", f"{revision}:scripts/{short}")
+            if data != original:
+                raise ValueError(f"Unexpected {short}")
+        if short == "busybox":
+            checked(data, inputs["BUSYBOX"])
+        if short == "control":
+            anchor = b"field kernel /proc/sys/kernel/osrelease"
+            if data.count(anchor) != 1:
+                raise ValueError("Unsupported status command")
+            data = data.replace(anchor, anchor + b"""
+                field boot_id /proc/sys/kernel/random/boot_id
+                probe=$("$bb" cat /proc/device-tree/chosen/k0,probe 2>/dev/null)
+                reply "data k0=$probe" """)
+        (work / short).write_bytes(data)
+    manifest = b"""dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/kmsg 0600 0 0 c 1 11
+dir /proc 0555 0 0
+dir /sys 0555 0 0
+dir /bin 0755 0 0
+file /bin/busybox busybox 0755 0 0
+file /bin/bootloader bootloader 0755 0 0
+file /bin/control control 0644 0 0
+file /init init 0755 0 0
+"""
+    run("sh", "-n", work / "control")
+    return gzip.compress(run(obj / "usr/gen_init_cpio", "-t", "0", "-",
+                             cwd=work, input=manifest), mtime=0)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path, help="SmokeMainline output directory")
+    parser.add_argument("mkbootimg", type=Path, help="legacy Python tool with --dt")
+    parser.add_argument("--out", type=Path, default=Path("out/probe"))
+    args = parser.parse_args()
+    build = args.build.resolve()
+    recipe = build.parent.parent
+    obj = recipe / ".smoke/obj"
+    sys.path.insert(0, str(recipe / "scripts"))
+    import bootimg
+
+    info = json.loads((build / "build-info.json").read_text())
+    if not info["usb_console"] or any(info.get(k) for k in
+            ("boot_watchdog", "boot_gpu", "boot_debian", "boot_mesa", "public")):
+        raise ValueError("Expected a standalone USB console build")
+    inputs = info["boot_image"]["input_sha256"]
+    checked(args.mkbootimg.read_bytes(), inputs["MKBOOTIMG"])
+
+    def read(name):
+        return checked((build / name).read_bytes(), info["sha256"][name])
+
+    kernel = read("zImage")
+    payload = Path("out/mocha/k0.bin").read_bytes()
+    if len(payload) <= len(kernel) or not payload.endswith(kernel):
+        raise ValueError("Rebuild k0 with the matching ZIMAGE")
+    tree = "tegra124-xiaomi-mocha.dtb"
+    archive = read("initramfs.cpio.gz")
+    cmdline = info["boot_image"]["cmdline"]
+    bootimg.validate_payloads(kernel, read(tree))
+    bootimg.verify(read("boot-test.img"), kernel, archive, read(tree), cmdline)
+
+    nonce = secrets.token_hex(4)
+    output = args.out / nonce
+    output.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(dir=output) as tmp:
+        work = Path(tmp).resolve()
+        initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"])
+        (work / "init.gz").write_bytes(initrd)
+        overlay = b'''/dts-v1/; /plugin/;
+        / { fragment@0 { target-path = "/chosen";
+            __overlay__ { k0,probe = "0-%s"; }; }; };
+        ''' % nonce.encode()
+        dtc = obj / "scripts/dtc"
+        run(dtc / "dtc", "-I", "dts", "-O", "dtb", "-o", work / "probe.dtbo",
+            "-", input=overlay)
+        dtb = output / "probe.dtb"
+        run(dtc / "fdtoverlay", "-i", build / tree, "-o", dtb, work / "probe.dtbo")
+        bootimg.validate_payloads(kernel, dtb.read_bytes())
+        for name, program in (("control", kernel), ("k0", payload)):
+            image = output / (name + ".img")
+            (work / "kernel").write_bytes(program)
+            run(sys.executable, args.mkbootimg, "--header_version", "0",
+                "--base", "0x10000000", "--pagesize", "2048",
+                "--kernel_offset", "0x8000", "--ramdisk_offset", "0x02000000",
+                "--tags_offset", "0x100", "--kernel", work / "kernel",
+                "--ramdisk", work / "init.gz", "--dt", dtb, "--cmdline", cmdline,
+                "--output", image)
+            data = image.read_bytes()
+            bootimg.verify(data, program, initrd, dtb.read_bytes(), cmdline)
+            print(hashlib.sha256(data).hexdigest(), image)
+    print(info["kernel_release"], "control=0-" + nonce, "k0=1-" + nonce)
+
+
+if __name__ == "__main__":
+    main()
