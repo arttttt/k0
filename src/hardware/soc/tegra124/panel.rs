@@ -27,8 +27,12 @@ impl Clocks {
     fn panel_inputs(&self, pins: [u8; 4]) -> Inputs {
         // SAFETY: the firmware entry keeps GPIO and APB_MISC accessible.
         // Sample only the input/output latches and the MIPI pad selector.
-        let gpio = unsafe { Mmio::<0x6000_d000, 0x1000>::take() };
-        let misc = unsafe { Mmio::<0x7000_0000, 0x1000>::take() };
+        let (gpio, misc) = unsafe {
+            (
+                Mmio::<0x6000_d000, 0x1000>::take(),
+                Mmio::<0x7000_0000, 0x1000>::take(),
+            )
+        };
         Inputs {
             reset_h: self.car.read(0x08),
             reset_u: self.car.read(0x0c),
@@ -55,8 +59,12 @@ impl Clocks {
             return None;
         }
         // SAFETY: both hosts are accessible for this synchronous snapshot.
-        let a = unsafe { Mmio::<0x5430_0000, 0x1000>::take() };
-        let b = unsafe { Mmio::<0x5440_0000, 0x1000>::take() };
+        let (a, b) = unsafe {
+            (
+                Mmio::<0x5430_0000, 0x1000>::take(),
+                Mmio::<0x5440_0000, 0x1000>::take(),
+            )
+        };
         Some([Link::read(&a), Link::read(&b)])
     }
 }
