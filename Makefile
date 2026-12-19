@@ -21,12 +21,14 @@ include src/arch/$(ARCH)/arch.mk
 OUT := out/$(BOARD)
 CARGO_TARGET_DIR := $(CURDIR)/out/cargo
 export CARGO_TARGET_DIR
+RELEASE := $(CARGO_TARGET_DIR)/$(TARGET)/release
 
 all:
 	@mkdir -p $(OUT)
 	$(CARGO) rustc --locked --release --target $(TARGET) --features $(BOARD) --bin k0 -- \
-		-C link-arg=-Map=$(abspath $(OUT))/k0.map
-	cp $(CARGO_TARGET_DIR)/$(TARGET)/release/k0 $(OUT)/k0.elf
+		-C link-arg=-Map=$(RELEASE)/k0.map
+	cp $(RELEASE)/k0 $(OUT)/k0.elf
+	cp $(RELEASE)/k0.map $(OUT)/k0.map
 	$(OBJCOPY) -O binary $(OUT)/k0.elf $(OUT)/k0.bin
 endif
 
