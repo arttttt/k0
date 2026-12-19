@@ -50,6 +50,32 @@ library
   recognizes its format from the medium. The result is bytes. Deciding
   whether those bytes may be executed is a separate boot decision.
 
+## Device contracts and board wiring
+
+Name a driver for the part or a verified family of compatible parts.
+Its inputs describe what the component needs at its pins. The board
+builds those inputs from the available controllers and connections.
+A new board with the same part should require no board checks inside
+the driver.
+
+The [LQ079L1SX01 driver](../src/drivers/display/panel/sharp/lq079l1sx01/mod.rs)
+defines `PowerResources`. Its three supplies and reset use the small
+[`Supply` and `Reset` interfaces](../src/drivers/power.rs). The board
+lends each resource for one operation, so multiple outputs can use the
+same GPIO bank. The board retains ownership across the entire sequence.
+The [command writer](../src/drivers/display/panel/mod.rs) is a separate
+borrow. The caller can lend it again after stopping video.
+
+- An optional input can use `Option<T>` when the part supports its absence.
+- A required input still needs a provider when the supply is permanently
+  on. The provider must guarantee that the input stays valid. It can
+  release the borrow without switching off a shared source.
+- A board may combine multiple controls into one supply. It must track
+  partial changes and confirm release, even after a lost acknowledgement.
+- If the provider cannot establish the initial state, reject startup
+  before the first write. Verify new wiring with a second implementation
+  of the same contract in a host test.
+
 ## Who owns each decision
 
 | Change | Implement it in | Keep out of this component |

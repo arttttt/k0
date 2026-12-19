@@ -40,13 +40,19 @@ fn send<D: DisplayCommandSetWriter>(
 impl<L, T: Timer> Powered<'_, L, T> {
     /// Run once after reset and before video. A partial failure requires
     /// recovery of both links, even if only one host reported the fault.
-    pub fn wake<D: DisplayCommandSetWriter>(&mut self, commands: &mut D) -> Result<(), Error<D::Error>> {
+    pub fn wake<D: DisplayCommandSetWriter>(
+        &mut self,
+        commands: &mut D,
+    ) -> Result<(), Error<D::Error>> {
         send(commands, self.timer, &ON)
     }
 
     /// The caller has stopped video and turned off the external light.
     /// Keep the supplies up if the link or settling interval fails.
-    pub fn sleep<D: DisplayCommandSetWriter>(&mut self, commands: &mut D) -> Result<(), Error<D::Error>> {
+    pub fn sleep<D: DisplayCommandSetWriter>(
+        &mut self,
+        commands: &mut D,
+    ) -> Result<(), Error<D::Error>> {
         send(commands, self.timer, &OFF)
     }
 }

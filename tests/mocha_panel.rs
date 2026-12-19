@@ -241,7 +241,11 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
 #[test]
 fn shared_io_sources_are_preserved_individually() {
     for (avdd, vio) in [(true, false), (false, true), (true, true)] {
-        let mut bus = Supplies { avdd, vio, ..Supplies::default() };
+        let mut bus = Supplies {
+            avdd,
+            vio,
+            ..Supplies::default()
+        };
         let (mut gpio, clock, mut access) = (Gpio::default(), Clock::default(), grants());
         if avdd {
             access.ldo2 = Grant::SharedActiveHigh;

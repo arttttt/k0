@@ -162,8 +162,7 @@ impl<'a, A: Registers, B: Registers, T: Timer> Commands<'a, A, B, T> {
     }
 }
 
-impl<A: Registers, B: Registers, T: Timer> DisplayCommandSetWriter for Commands<'_, A, B, T>
-{
+impl<A: Registers, B: Registers, T: Timer> DisplayCommandSetWriter for Commands<'_, A, B, T> {
     type Error = Error;
 
     fn write(&mut self, opcode: u8, parameter: Option<u8>) -> Result<(), Error> {

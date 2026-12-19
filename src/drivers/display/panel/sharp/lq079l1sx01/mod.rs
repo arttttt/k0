@@ -31,7 +31,9 @@ use Line::*;
 pub enum Fault {
     Backlight,
     Unavailable(Line),
-    Drive(Line, bool),
+    Enable(Line),
+    Release(Line),
+    SetReset { asserted: bool },
     Delay(u32),
 }
 
@@ -42,12 +44,19 @@ pub struct StartError {
     pub rollback: Option<Fault>,
 }
 
+#[derive(Default)]
+struct Supplies {
+    iovcc: bool,
+    vsp: bool,
+    vsn: bool,
+}
+
 /// Only release power after the caller has confirmed video stop.
 #[must_use = "finish the panel protocol and call power_off_after_video_stop"]
 pub struct Powered<'a, R, T> {
     resources: &'a mut R,
     timer: &'a T,
-    touched: [bool; 3],
+    touched: Supplies,
     reset_hold: u32,
 }
 
@@ -77,7 +86,7 @@ pub fn power_on<'a, R: PowerResources, T: Timer>(
     let mut panel = Powered {
         resources,
         timer,
-        touched: [false; 3],
+        touched: Supplies::default(),
         reset_hold: 0,
     };
     if let Err(failed) = panel.start() {
@@ -102,26 +111,26 @@ impl<R: PowerResources, T: Timer> Powered<'_, R, T> {
         let mut reset = self.resources.reset();
         let accepted = reset.set_asserted(asserted);
         if reset.asserted() != Some(asserted) || !accepted {
-            return Err(Fault::Drive(Reset, !asserted));
+            return Err(Fault::SetReset { asserted });
         }
         Ok(())
     }
 
     fn start(&mut self) -> Result<(), Fault> {
         // Mark each attempt before issuing a potentially ambiguous write.
-        self.touched[Iovcc as usize] = true;
+        self.touched.iovcc = true;
         if !self.resources.iovcc().enable() {
-            return Err(Fault::Drive(Iovcc, true));
+            return Err(Fault::Enable(Iovcc));
         }
         self.delay(12_000)?;
-        self.touched[Vsp as usize] = true;
+        self.touched.vsp = true;
         if !self.resources.vsp().enable() {
-            return Err(Fault::Drive(Vsp, true));
+            return Err(Fault::Enable(Vsp));
         }
         self.delay(12_000)?;
-        self.touched[Vsn as usize] = true;
+        self.touched.vsn = true;
         if !self.resources.vsn().enable() {
-            return Err(Fault::Drive(Vsn, true));
+            return Err(Fault::Enable(Vsn));
         }
         self.delay(20_000)?;
         for (asserted, us) in [(false, 10_000), (true, 10_000), (false, 32_000)] {
@@ -142,28 +151,32 @@ impl<R: PowerResources, T: Timer> Powered<'_, R, T> {
         if !self.resources.backlight_off() {
             return Err(Fault::Backlight);
         }
-        let asserted = self.resources.reset().asserted().ok_or(Fault::Unavailable(Reset))?;
+        let asserted = self
+            .resources
+            .reset()
+            .asserted()
+            .ok_or(Fault::Unavailable(Reset))?;
         if !asserted {
             self.delay(self.reset_hold)?;
             self.set_reset(true)?;
         }
         // Never remove positive bias while negative bias may still be on.
-        if self.touched[Vsn as usize] {
+        if self.touched.vsn {
             self.delay(10_000)?;
             if !self.resources.vsn().release() {
-                return Err(Fault::Drive(Vsn, false));
+                return Err(Fault::Release(Vsn));
             }
         }
-        if self.touched[Vsp as usize] {
+        if self.touched.vsp {
             self.delay(10_000)?;
             if !self.resources.vsp().release() {
-                return Err(Fault::Drive(Vsp, false));
+                return Err(Fault::Release(Vsp));
             }
         }
-        if self.touched[Iovcc as usize] {
+        if self.touched.iovcc {
             self.delay(10_000)?;
             if !self.resources.iovcc().release() {
-                return Err(Fault::Drive(Iovcc, false));
+                return Err(Fault::Release(Iovcc));
             }
         }
         Ok(())
@@ -438,15 +451,18 @@ mod tests {
         panel.resources.levels[Vsn as usize] = State::Unknown;
         assert_eq!(
             panel.power_off_after_video_stop(),
-            Err(Fault::Drive(Vsn, false))
+            Err(Fault::Release(Vsn))
         );
-        assert_eq!(model.log.borrow()[ON.len()..], [Set(Reset, false), Wait(10_000)]);
+        assert_eq!(
+            model.log.borrow()[ON.len()..],
+            [Set(Reset, false), Wait(10_000)]
+        );
         assert_eq!(pins.levels[Vsp as usize], State::High);
     }
 
     #[test]
     fn report_failed_rollback_without_dropping_positive_bias() {
-        for (second, rollback) in [(6, Fault::Delay(10_000)), (7, Fault::Drive(Vsn, false))] {
+        for (second, rollback) in [(6, Fault::Delay(10_000)), (7, Fault::Release(Vsn))] {
             let model = Model {
                 once: Some(5),
                 second: Some(second),

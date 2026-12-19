@@ -130,9 +130,17 @@ firmware or k0 prepared the panel. The components follow the existing
 | --- | --- |
 | `hardware/soc/tegra124/` | Grant register access while domains, clocks and resets permit it. Manage pinmux and shared clock ownership. |
 | `drivers/display/tegra/` | Separate DC mode and window programming from a pair of DSI hosts, D-PHY timing and MIPI calibration. Report which host failed and at what step. |
-| `drivers/display/panel/` | Sharp LQ079L1SX01 power and reset sequencing, DCS commands and delays. Accept named rails, reset, a timer and a dual-link command transport. |
+| `drivers/display/panel/` | [Sharp LQ079L1SX01](../src/drivers/display/panel/sharp/lq079l1sx01/mod.rs) owns power sequencing and delays. [Commands](../src/drivers/display/panel/sharp/lq079l1sx01/commands.rs) use `DisplayCommandSetWriter` for short MIPI Display Command Set writes. |
 | `drivers/backlight/` | Check LP8556 configuration and control brightness over an injected I²C bus. |
 | `board/mocha/` | Resolve panel endpoints, supply and GPIO wiring from the board description. Connect the above objects to the clock, GPIO, I²C and Palmas providers. Decide when the frame may be released. |
+
+The [panel connector](https://www.beyondinfinite.com/lcd/Library/Sharp/LQ079L1SX01.pdf#page=16)
+defines IOVCC, VSP, VSN and reset. The [Mocha adapter](../src/board/mocha/panel.rs)
+preserves the two prerequisites from the board's Linux sequence for
+IOVCC. It checks LDO2 and GPIO4, enables owned sources in that order and
+releases them in reverse. The physical connection of each source still
+needs verification. A board with a stable IOVCC source can provide it
+directly. The driver requires independently switchable VSP and VSN.
 
 The early platform entry establishes access to shared services.
 Panel initialization stays optional even for a board with early init.

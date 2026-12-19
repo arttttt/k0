@@ -21,7 +21,9 @@ impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B
     /// the DSI supply. An active or unknown panel cannot enter here.
     pub fn from_idle(gpio: &'a mut G, mux: &'a M, pmic: &'a mut Palmas<'b, B, T>) -> Option<Self> {
         let mut power = Self { gpio, mux, pmic };
-        if !PANEL.iter().all(|&pin| power.output(pin).level() == Some(false))
+        if !PANEL
+            .iter()
+            .all(|&pin| power.output(pin).level() == Some(false))
             || !matches!(
                 power.pmic.state(Rail::Ldo5),
                 Ok(Level::High | Level::SharedHigh)
@@ -98,9 +100,9 @@ const IO_RAILS: [Rail; 2] = [Rail::Ldo2, Rail::Gpio4];
 
 impl<B: Bus, T: Timer> Supply for PanelIo<'_, '_, B, T> {
     fn ready(&mut self) -> bool {
-        IO_RAILS.into_iter().all(|rail| {
-            matches!(self.0.state(rail), Ok(Level::Low | Level::SharedHigh))
-        })
+        IO_RAILS
+            .into_iter()
+            .all(|rail| matches!(self.0.state(rail), Ok(Level::Low | Level::SharedHigh)))
     }
 
     fn enable(&mut self) -> bool {
@@ -114,11 +116,14 @@ impl<B: Bus, T: Timer> Supply for PanelIo<'_, '_, B, T> {
     fn release(&mut self) -> bool {
         // Palmas tracks uncertain writes. Stop before LDO2 if GPIO4
         // cannot be confirmed back in its original state.
-        IO_RAILS.into_iter().rev().all(|rail| match self.0.state(rail) {
-            Ok(Level::Low | Level::SharedHigh) => true,
-            Ok(Level::High) => self.0.drive(rail, false).is_ok(),
-            Err(_) => false,
-        })
+        IO_RAILS
+            .into_iter()
+            .rev()
+            .all(|rail| match self.0.state(rail) {
+                Ok(Level::Low | Level::SharedHigh) => true,
+                Ok(Level::High) => self.0.drive(rail, false).is_ok(),
+                Err(_) => false,
+            })
     }
 }
 
