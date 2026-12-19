@@ -338,3 +338,24 @@ fn no_sequence_of_interrupted_writes_can_extend_the_trial() {
     }
     explore(Store::installed(), 0, 8);
 }
+
+#[test]
+fn matching_copies_alone_do_not_authorize_a_trial() {
+    let ready = Store::installed().load(PLAN).unwrap();
+    let mut invalid = Store([None; 2]);
+    assert_eq!(boot(&mut invalid), Boot::Working);
+    for record in [
+        Record {
+            spent: PLAN.limit + 1,
+            ..ready
+        },
+        Record {
+            confirmed: true,
+            ..ready
+        },
+    ] {
+        let mut store = Store([Some(record); 2]);
+        assert_eq!(boot(&mut store), Boot::Working);
+        assert_eq!(store.0, [Some(record); 2]);
+    }
+}
