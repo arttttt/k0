@@ -44,7 +44,13 @@ impl<'a> Firmware<'a> {
         let tree = unsafe { slice::from_raw_parts_mut(self.dtb as *mut u8, len) };
         let mut inputs = mark_handoff(tree)?;
         if let Some(record) = inputs.probe.entry_map.take() {
-            let words = [self.image.start, self.kernel, self.image.end, self.dtb, len as u32];
+            let words = [
+                self.image.start,
+                self.kernel,
+                self.image.end,
+                self.dtb,
+                len as u32,
+            ];
             for (dst, word) in record.chunks_exact_mut(4).zip(words) {
                 dst.copy_from_slice(&word.to_be_bytes());
             }
