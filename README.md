@@ -35,7 +35,24 @@ your image builder.
 
 ## Build
 
-The default build has no external Rust dependencies.
+For a signed APP boot with a logo and embedded fallback, select the
+[Mocha configuration](configs/mocha_defconfig) on the Linux build host.
+
+```sh
+make mocha_defconfig
+export K0_PUBLIC_KEY=/absolute/path/to/public.raw
+make integration
+```
+
+This saves the board and modules in `out/.config`. The selection also
+applies to `make ZIMAGE=/path/to/zImage`, `make lint` and `make host-test`.
+A command-line `MODULES=...` replaces the module list for one invocation.
+Remove `out/.config` to return to the defaults. Reselect after a preset
+update to refresh the local copy. Keep keys, version and image paths
+outside the preset. The firmware DTB describes wiring and supplies the
+[boot request](docs/boot-plan.md) at runtime.
+
+Without a saved selection the default build has no external Rust dependencies.
 Use GNU Make, stable Rust with Cargo (tested with Rust 1.100.1) and
 `llvm-objcopy` and Python 3 for the build record. Rust supplies the linker.
 

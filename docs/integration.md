@@ -128,6 +128,14 @@ unset ZIMAGE K0_DEV_REVISION
 make integration BOARD=mocha MODULES=
 ```
 
+To build for signed kits, run `make mocha_defconfig` first and omit
+`MODULES=` from the integration command. Export `K0_PUBLIC_KEY` as the
+absolute path to the raw 32-byte public key used to verify the plan.
+For a development build also export `K0_DEV_REVISION=$(git rev-parse HEAD)`.
+Only the public key goes into the firmware. The logo needs
+`k0,display = <3>;` in the firmware tree along with the signed plan
+properties. The embedded kernel is attached when the ZIP is run.
+
 Make prints the ZIP hash and path under `out/mocha/integration/`. Use
 the exact path printed for this build. The filename includes the board
 and CalVer. Additional Cargo features appear in the filename. Set
