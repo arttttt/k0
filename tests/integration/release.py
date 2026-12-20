@@ -16,7 +16,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 from probe_image import sections, unpack
-from emmc import ARCHIVE, FILE, gpt, output_offset
+from emmc import ARCHIVE, FILE, gpt, output_offset, staged_ranges
 
 
 BASE, IN_TREE = 0x80a00000, 0x83400000
@@ -247,21 +247,27 @@ def check_control(directory, image, initrd):
     print("Release control matches the signed kernel, command and DTB plus the nonce")
 
 
+def destinations(image):
+    kernel, ramdisk, tree = unpack(image)
+    _, _, rd, _, dt, end = staged_ranges(len(kernel), len(ramdisk), len(tree))
+    return rd, dt, (end + 4095) & ~4095
+
+
 def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
-    assert (k, r, d) == (7944712, 1784193, 84727)
+    rd, dt, _ = destinations(image)
     ram = page + k + (-k % page)
     tree = ram + r + (-r % page)
     assert cpu.mem_read(KERNEL, k) == image[page:page + k]
-    assert cpu.mem_read(RAMDISK, r) == image[ram:ram + r]
+    assert cpu.mem_read(rd, r) == image[ram:ram + r]
     assert cpu.mem_read(USB_INITRD, len(initrd)) == initrd != image[ram:ram + r]
     if report is None:
-        address = TREE
+        address = dt
         length = struct.unpack(">I", cpu.mem_read(address + 4, 4))[0]
     else:
         digest, address, length = struct.unpack(">32sII", report)
-        assert digest.hex() == expected_digest and address == TREE
+        assert digest.hex() == expected_digest and address == dt
     assert d < length <= d + 16384
     blob = cpu.mem_read(address, length)
     assert struct.unpack_from(">II", blob) == (0xd00dfeed, length)
@@ -273,7 +279,7 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
                                   text=True)
     chosen = dts.split("\n\tchosen {", 1)[1].split("\n\t};", 1)[0].strip().splitlines()
     args = image[64:576].split(b"\0", 1)[0].decode() + " " + platform
-    start, end = RAMDISK, RAMDISK + r
+    start, end = rd, rd + r
     if handoff and not full:
         start, end = USB_INITRD, USB_INITRD + len(initrd)
     expected = [
@@ -400,6 +406,7 @@ def main(args):
         image = package.read("boot.img")
     if args.control_only or (args.directory / "release-control.img").exists():
         check_control(args.directory, image, initrd)
+    assert destinations(image) == (RAMDISK, TREE, STAGING_END)
     if args.control_only:
         return
     assert (b"k0,handoff\0" in tree) == args.handoff

@@ -17,7 +17,7 @@ from unicorn.arm_const import (
 import logo
 from probe_image import sections
 import release
-from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, TREE, USB_INITRD
+from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, USB_INITRD
 
 
 class BootDisplay(logo.Head):
@@ -65,7 +65,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         cpu.mem_write(base, data)
         if base == USB_INITRD or (base == IN_TREE and not marked):
             cpu.mem_protect(base, size, UC_PROT_READ)
-    cpu.mem_map(KERNEL, release.STAGING_END - KERNEL)
+    _, dt, end = release.destinations(image)
+    cpu.mem_map(KERNEL, end - KERNEL)
     if not halted and not split:
         cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)
@@ -101,7 +102,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     direct = case == "valid"
     assert pc == (KERNEL if direct else embedded), (case, hex(pc))
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
-    assert cpu.reg_read(UC_ARM_REG_R2) == (TREE if direct else IN_TREE)
+    assert cpu.reg_read(UC_ARM_REG_R2) == (dt if direct else IN_TREE)
     reads = card.check(trace)
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,

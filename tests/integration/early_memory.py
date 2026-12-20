@@ -131,27 +131,33 @@ def measure(image, initrd, tree, address, arg_size, *, rd_address=release.USB_IN
     return kib, used
 
 
-def replay_kit(zimage, initrd, tree, arg_size):
-    """Resume the checked kernel-1 payloads at zImage entry on a fresh CPU."""
+def decompress(zimage, initrd, tree, rd_address, dt_address):
+    """Resume the checked payloads at zImage entry on a fresh CPU."""
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     cpu.mem_map(0x80000000, 128 << 20)
     cpu.mem_write(release.KERNEL, zimage)
-    cpu.mem_write(release.RAMDISK, initrd)
-    cpu.mem_write(release.TREE, tree)
+    cpu.mem_write(rd_address, initrd)
+    cpu.mem_write(dt_address, tree)
     cpu.reg_write(UC_ARM_REG_CPSR, 0xd3)
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)
-    cpu.reg_write(UC_ARM_REG_R2, release.TREE)
+    cpu.reg_write(UC_ARM_REG_R2, dt_address)
     entry = 0x80008000
     cpu.emu_start(release.KERNEL, entry, timeout=30_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == entry
-    assert cpu.reg_read(UC_ARM_REG_R2) == release.TREE
-    assert cpu.mem_read(release.RAMDISK, len(initrd)) == initrd
-    assert cpu.mem_read(release.TREE, len(tree)) == tree
+    assert cpu.reg_read(UC_ARM_REG_R2) == dt_address
+    assert cpu.mem_read(rd_address, len(initrd)) == initrd
+    assert cpu.mem_read(dt_address, len(tree)) == tree
     expected = zlib.decompress(zimage[zimage.index(b"\x1f\x8b\x08"):], 31)
     image = bytes(cpu.mem_read(entry, len(expected)))
-    assert image == expected and hashlib.sha256(image).hexdigest() == IMAGE_SHA256
+    assert image == expected
     print("zImage reached Image with intact initramfs and DTB")
+    return image
+
+
+def replay_kit(zimage, initrd, tree, arg_size):
+    image = decompress(zimage, initrd, tree, release.RAMDISK, release.TREE)
+    assert hashlib.sha256(image).hexdigest() == IMAGE_SHA256
     measure(image, initrd, tree, release.TREE, arg_size, rd_address=release.RAMDISK)
 
 

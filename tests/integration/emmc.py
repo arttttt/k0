@@ -98,6 +98,10 @@ def with_initrd(tree, start):
 
 def expected_plan(report=REPORT, tree_extra=16 * 1024):
     _, kernel, _, ramdisk, _, tree = struct.unpack_from("<6I", report)
+    return struct.pack(">6I", *staged_ranges(kernel, ramdisk, tree, tree_extra))
+
+
+def staged_ranges(kernel, ramdisk, tree, tree_extra=16 * 1024):
     end = 0x84000000
     ranges = []
     zimage_workspace = 128 * 1024
@@ -106,7 +110,7 @@ def expected_plan(report=REPORT, tree_extra=16 * 1024):
         start = (end + 4095) & ~4095
         end = start + size
         ranges.extend((start, end))
-    return struct.pack(">6I", *ranges)
+    return ranges
 
 
 STAGE_PLAN = expected_plan(STAGE_REPORT, tree_extra=0)
