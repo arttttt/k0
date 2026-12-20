@@ -53,6 +53,12 @@ impl<D: ReadBlocks> Reader<'_, D> {
     }
 }
 
+/// Accept a reserved tail only outside the entire clean filesystem.
+#[cfg(feature = "trial-model")]
+pub(crate) fn fits_before(superblock: &Block, sectors: u32) -> bool {
+    Geometry::parse::<()>(superblock, sectors).is_ok() && le32(superblock, 336) == 0
+}
+
 struct Geometry {
     blocks: u32,
     sectors_per_block: u32,

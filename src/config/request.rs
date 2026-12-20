@@ -30,6 +30,11 @@ pub enum ReleaseMode {
     Kit,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TrialState {
+    AppTailV1,
+}
+
 pub const RESULT_SIZE: usize = 128;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -46,6 +51,7 @@ pub struct Verification<'a> {
     pub kernel_version: Option<&'a str>,
     pub signed_plan: bool,
     pub profile: Profile,
+    pub trial_state: Option<TrialState>,
     pub manifest: &'a str,
     pub archive_sha256: Option<[u8; 32]>,
     pub kit_sha256: Option<[u8; 32]>,
@@ -107,6 +113,7 @@ struct Fields {
     verify: Option<Range<usize>>,
     signed_plan: bool,
     profile: Option<Profile>,
+    trial_state: Option<TrialState>,
     boot_result: Option<Range<usize>>,
     manifest: Option<Range<usize>>,
     archive_sha256: Option<[u8; 32]>,
@@ -200,6 +207,12 @@ impl Fields {
                     return None;
                 }
                 self.kit_sha256 = Some(data.try_into().ok()?);
+            }
+            b"k0,trial-state" => {
+                if self.trial_state.is_some() || data != b"app-tail-v1\0" {
+                    return None;
+                }
+                self.trial_state = Some(TrialState::AppTailV1);
             }
             b"k0,profile" => {
                 if self.profile.is_some() {
@@ -372,6 +385,9 @@ impl Fields {
         }
         let kit = self.mode == ReleaseMode::Kit;
         if self.recovery && (!kit || self.marker.is_some()) {
+            return Err(Error::Tree);
+        }
+        if self.trial_state.is_some() && self.boot_result.is_none() {
             return Err(Error::Tree);
         }
         if (self.profile.is_some() || self.boot_result.is_some()) && !self.signed_plan {
@@ -568,6 +584,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             mode: fields.mode,
             signed_plan: fields.signed_plan,
             profile: fields.profile.unwrap_or_default(),
+            trial_state: fields.trial_state,
             kernel_version: match fields.mode {
                 ReleaseMode::Kit if fields.signed_plan => None,
                 ReleaseMode::Kit => Some(core::str::from_utf8(version).map_err(|_| Error::Tree)?),

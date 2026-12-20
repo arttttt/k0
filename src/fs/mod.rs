@@ -2,6 +2,8 @@
 use crate::storage::{Block, ReadAt, ReadBlocks};
 
 mod ext4;
+#[cfg(feature = "trial-model")]
+pub(crate) use ext4::fits_before;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {

@@ -80,28 +80,40 @@ impl Job<'_, '_> {
         };
         #[cfg(feature = "split")]
         if self.request.signed_plan {
-            use k0::loader::release::{plan, report::Reason};
+            use k0::loader::release::plan;
             let checked = card
                 .read(|disk| {
-                    plan::load(disk, self.source, &policy, report, |disk, slot, result| {
-                        let Some(download) =
-                            plan::fetch(slot, disk, self.source, policy, &mut record, |sizes| {
-                                reserve(self.ram.lend(), self.initrd.clone(), sizes)
-                            })?
-                        else {
-                            return Ok(None);
-                        };
-                        let since = timer.now();
-                        let Some(prepared) = download.prepare(|| expired(since)) else {
-                            return Ok(None);
-                        };
-                        Ok(linux
-                            .prepare(prepared, result.as_ref(), || expired(since))
-                            .ok())
-                    })
+                    plan::load(
+                        disk,
+                        self.source,
+                        &policy,
+                        report,
+                        self.request.trial_state,
+                        &mut plan::ReadOnly,
+                        |disk, slot, result| {
+                            let Some(download) = plan::fetch(
+                                slot,
+                                disk,
+                                self.source,
+                                policy,
+                                &mut record,
+                                |sizes| reserve(self.ram.lend(), self.initrd.clone(), sizes),
+                            )?
+                            else {
+                                return Ok(None);
+                            };
+                            let since = timer.now();
+                            let Some(prepared) = download.prepare(|| expired(since)) else {
+                                return Ok(None);
+                            };
+                            Ok(linux
+                                .prepare(prepared, result.as_ref(), || expired(since))
+                                .ok())
+                        },
+                    )
                 })
                 .map_err(|_| {
-                    report.reason(Reason::Media);
+                    report.transport_error();
                     Failure::Fetch
                 })?;
             return checked.ok_or(Failure::Fetch);

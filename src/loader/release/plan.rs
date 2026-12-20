@@ -1,5 +1,5 @@
 //! A signed plan names the only eligible split kits. Its location is
-//! supplied by the port. No directory enumeration or writable state.
+//! supplied by the port. The board supplies any durable trial capability.
 use super::{
     Policy, manifest,
     report::{Bytes, Reason, Report, Role},
@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     boot::buffers::Buffers,
-    config::source::BootSource,
+    config::{request::TrialState, source::BootSource},
     fs,
     storage::{ReadBlocks, gpt},
 };
@@ -93,6 +93,54 @@ fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
         .filter(|s| fs::valid_path(s))
 }
 
+pub enum Admission<T> {
+    Skip(Reason),
+    Confirmed,
+    Pending(T),
+}
+
+/// A board can offer a single pending attempt. A token never escapes load.
+/// A transport error aborts the session even when the working kit is valid.
+pub trait Control<D: ReadBlocks> {
+    type Token;
+    fn inspect(
+        &mut self,
+        disk: &mut D,
+        signed: &[u8; SIZE],
+        policy: &Policy<'_>,
+    ) -> Result<Admission<Self::Token>, D::Error>;
+    /// Return a fallback reason only if the watchdog is known to be inactive.
+    fn commit(
+        &mut self,
+        disk: &mut D,
+        token: Self::Token,
+        period_ms: u32,
+    ) -> Result<Option<Reason>, D::Error>;
+}
+
+pub struct ReadOnly;
+impl<D: ReadBlocks> Control<D> for ReadOnly {
+    type Token = core::convert::Infallible;
+    fn inspect(
+        &mut self,
+        _: &mut D,
+        _: &[u8; SIZE],
+        _: &Policy<'_>,
+    ) -> Result<Admission<Self::Token>, D::Error> {
+        Ok(Admission::Skip(Reason::Unavailable))
+    }
+    fn commit(
+        &mut self,
+        _: &mut D,
+        never: Self::Token,
+        _: u32,
+    ) -> Result<Option<Reason>, D::Error> {
+        match never {}
+    }
+}
+
+pub const WATCHDOG_MS: u32 = 30_000;
+
 /// The same authenticated plan governs both candidates. Transport errors escape
 /// the loop immediately. A candidate failure releases its staging grant first.
 pub fn load<D: ReadBlocks, O>(
@@ -100,6 +148,8 @@ pub fn load<D: ReadBlocks, O>(
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     report: &mut Report,
+    state: Option<TrialState>,
+    control: &mut impl Control<D>,
     mut check: impl FnMut(&mut D, Slot<'_>, Option<Bytes>) -> Result<Option<O>, D::Error>,
 ) -> Result<Option<O>, D::Error> {
     let mut raw = [0; SIZE];
@@ -113,15 +163,49 @@ pub fn load<D: ReadBlocks, O>(
     report.requested(plan.bytes, role, requested.record);
     report.reason(Reason::Normal);
     if let Some(trial) = plan.trial {
-        if forced {
-            report.reason(Reason::Override);
-        } else if plan.bytes[16] == 2 {
-            report.reason(Reason::Unavailable);
-        } else if let Some(target) = check(disk, trial, report.kit(Role::Trial, trial.record))? {
-            return Ok(Some(target));
+        let admission = if forced {
+            Admission::Skip(Reason::Override)
+        } else if plan.bytes[16] == 1 {
+            Admission::Confirmed
+        } else if state == Some(TrialState::AppTailV1)
+            && source.partition() == "APP"
+            && plan.bytes[17] == 1
+        {
+            control.inspect(disk, plan.bytes, policy)?
         } else {
-            report.reason(Reason::InvalidTrial);
-        }
+            Admission::Skip(Reason::Unavailable)
+        };
+        let reason = match admission {
+            Admission::Skip(reason) => reason,
+            Admission::Confirmed => {
+                if let Some(target) = check(disk, trial, report.kit(Role::Trial, trial.record))? {
+                    return Ok(Some(target));
+                }
+                Reason::InvalidTrial
+            }
+            Admission::Pending(token) => {
+                // Never spend a ticket for an unbootable kit. The report lives
+                // only in the staged tree until both debit and arm succeed.
+                match report.pending(trial.record, WATCHDOG_MS) {
+                    None => Reason::Unavailable,
+                    Some(bytes) => {
+                        if let Some(target) = check(disk, trial, Some(bytes))? {
+                            report.reason(Reason::Commit);
+                            match control.commit(disk, token, WATCHDOG_MS)? {
+                                None => {
+                                    report.reason(Reason::Normal);
+                                    return Ok(Some(target));
+                                }
+                                Some(reason) => reason,
+                            }
+                        } else {
+                            Reason::InvalidTrial
+                        }
+                    }
+                }
+            }
+        };
+        report.reason(reason);
     }
     let working = check(
         disk,

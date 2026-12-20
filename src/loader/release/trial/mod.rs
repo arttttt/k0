@@ -3,6 +3,8 @@
 use super::{Policy, plan};
 use crate::storage::{Block, ReadBlocks, crc32, gpt};
 
+pub mod app;
+
 pub trait StateIo: ReadBlocks {
     fn write_record(&mut self, sector: u32, bytes: &Block) -> Result<(), Self::Error>;
     /// Complete all media writes, including the volatile device cache.

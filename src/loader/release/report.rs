@@ -49,6 +49,12 @@ impl Report {
         self.bytes[83] = role as u8;
         self.bytes[88..120].copy_from_slice(&kit);
     }
+    pub fn transport_error(&mut self) {
+        if self.bytes[7] != Reason::Commit as u8 {
+            self.reason(Reason::Media);
+        }
+    }
+
     pub fn reason(&mut self, reason: Reason) {
         self.bytes[7] = reason as u8;
     }
@@ -65,6 +71,13 @@ impl Report {
 
     pub fn embedded(&self, kernel: &[u8]) -> Bytes {
         self.encode(Role::Embedded, Sha256::digest(kernel).into())
+    }
+
+    pub(super) fn pending(&self, hash: Hash, watchdog_ms: u32) -> Option<Bytes> {
+        let mut bytes = self.kit(Role::Trial, hash)?;
+        bytes[80] = 1;
+        bytes[84..88].copy_from_slice(&watchdog_ms.to_be_bytes());
+        Some(bytes)
     }
 
     pub(super) fn kit(&self, role: Role, hash: Hash) -> Option<Bytes> {
