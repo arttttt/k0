@@ -5,7 +5,7 @@ use core::ops::Range;
 use k0::{
     boot::buffers::Buffers,
     config::{
-        request::{MARKER, Profile, RESULT_SIZE, ReleaseMode, Verification},
+        request::{MARKER, Profile, ReleaseMode, Verification},
         source::BootSource,
     },
     drivers::{Timer, mmc::sdhci::Port},
@@ -105,7 +105,7 @@ impl Job<'_, '_> {
                             // read-only port can never arm a trial watchdog.
                             let target = download.prepare(|| disk.expired()).and_then(|prepared| {
                                 linux
-                                    .prepare(prepared, result.as_ref(), || disk.expired())
+                                    .prepare(prepared, result.as_deref(), || disk.expired())
                                     .ok()
                             });
                             if disk.expired() {
@@ -181,7 +181,7 @@ impl Linux<'_> {
     fn prepare(
         &self,
         mut prepared: Prepared<'_>,
-        report: Option<&[u8; RESULT_SIZE]>,
+        report: Option<&[u8]>,
         expired: impl FnOnce() -> bool,
     ) -> Result<Checked, Failure> {
         let buffers = &mut prepared.buffers;

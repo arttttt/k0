@@ -89,9 +89,9 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         assert int(trace[38], 16) == 3 and int(trace[39], 16) == 4
         assert 0 < int(trace[33], 16) <= depth
     elif result is not None and case != "valid":
-        offset = release.output_offset(tree, b"k0,boot-result", 128)
-        assert incoming == tree[:offset] + result + tree[offset+128:], (
-            incoming[offset:offset+128].hex(), result.hex())
+        offset = release.output_offset(tree, b"k0,boot-result", len(result))
+        assert incoming == tree[:offset] + result + tree[offset+len(result):], (
+            incoming[offset:offset+len(result)].hex(), result.hex())
     else:
         assert incoming == tree
     assert cpu.mem_read(embedded, len(kernel)) == kernel

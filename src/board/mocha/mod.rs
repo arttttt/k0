@@ -160,7 +160,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 }
                 #[cfg(feature = "split")]
                 if let (Destination::Embedded, Some(out)) = (&destination, output) {
-                    *out = report.embedded(embedded);
+                    out.copy_from_slice(&report.embedded(embedded));
                 }
                 Ok(destination)
             }

@@ -1,10 +1,24 @@
-//! K0BR v1. Only authenticated plan fields may identify a requested kit.
-use crate::config::request::{Profile, RESULT_SIZE};
-use crate::formats::k0br::{EMBEDDED_LNX, KitSource};
+//! Identity fields come from the authenticated plan. V2 records the requested
+//! storage location independently of the payload actually entered.
+use crate::{
+    config::{request::Profile, source::BootSource},
+    formats::k0br::{self, Medium, V1_SIZE, V2_SIZE},
+};
 use sha2::{Digest, Sha256};
 
 type Hash = [u8; 32];
-pub type Bytes = [u8; RESULT_SIZE];
+
+pub struct Bytes([u8; V2_SIZE]);
+impl core::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        if self.0[4] == 1 {
+            &self.0[..V1_SIZE]
+        } else {
+            &self.0
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -30,20 +44,55 @@ pub enum Reason {
 }
 
 pub struct Report {
-    bytes: Bytes,
-    source: Option<KitSource>,
+    bytes: [u8; V2_SIZE],
+    enabled: bool,
 }
+
 impl Report {
-    pub fn new(profile: Profile, source: Option<KitSource>) -> Self {
-        let mut bytes = [0; RESULT_SIZE];
+    pub fn disabled(profile: Profile) -> Self {
+        let mut bytes = [0; V2_SIZE];
         bytes[..5].copy_from_slice(b"K0BR\x01");
         bytes[7] = Reason::Media as u8;
         bytes[82] = profile as u8;
-        Self { bytes, source }
+        Self {
+            bytes,
+            enabled: false,
+        }
+    }
+
+    /// The firmware reserves exactly one supported wire size. No truncation
+    /// or implicit downgrade is allowed for unrepresentable v1 locations.
+    pub fn for_source(
+        profile: Profile,
+        size: usize,
+        medium: Medium,
+        source: &BootSource<'_>,
+    ) -> Option<Self> {
+        let mut report = Self::disabled(profile);
+        match size {
+            V1_SIZE if k0br::legacy_source(medium, source.partition()) => {}
+            V2_SIZE => {
+                let name = source.partition().as_bytes();
+                report.bytes[4] = 2;
+                report.bytes[V1_SIZE] = medium as u8;
+                report.bytes[V1_SIZE + 1] = name.len() as u8;
+                report.bytes[V1_SIZE + 2..][..name.len()].copy_from_slice(name);
+            }
+            _ => return None,
+        }
+        report.enabled = true;
+        Some(report)
     }
 
     pub(super) fn accepts(&self, partition: &str) -> bool {
-        self.source.is_none_or(|s| s.matches(partition))
+        if !self.enabled {
+            return true;
+        }
+        if self.bytes[4] == 1 {
+            return k0br::legacy_source(Medium::Emmc, partition);
+        }
+        let len = self.bytes[V1_SIZE + 1] as usize;
+        self.bytes[V1_SIZE + 2..][..len] == *partition.as_bytes()
     }
 
     pub(super) fn requested(&mut self, plan: &[u8; super::plan::SIZE], role: Role, kit: Hash) {
@@ -69,22 +118,25 @@ impl Report {
         out[5] = source;
         out[6] = role as u8;
         out[16..48].copy_from_slice(&digest);
-        out
+        Bytes(out)
     }
 
     pub fn embedded(&self, kernel: &[u8]) -> Bytes {
-        self.encode(EMBEDDED_LNX, Role::Embedded, Sha256::digest(kernel).into())
+        self.encode(
+            k0br::EMBEDDED,
+            Role::Embedded,
+            Sha256::digest(kernel).into(),
+        )
     }
 
     pub(super) fn pending(&self, hash: Hash, watchdog_ms: u32) -> Option<Bytes> {
         let mut bytes = self.kit(Role::Trial, hash)?;
-        bytes[80] = 1;
-        bytes[84..88].copy_from_slice(&watchdog_ms.to_be_bytes());
+        bytes.0[80] = 1;
+        bytes.0[84..88].copy_from_slice(&watchdog_ms.to_be_bytes());
         Some(bytes)
     }
 
     pub(super) fn kit(&self, role: Role, hash: Hash) -> Option<Bytes> {
-        self.source
-            .map(|source| self.encode(source as u8, role, hash))
+        self.enabled.then(|| self.encode(k0br::DISK, role, hash))
     }
 }

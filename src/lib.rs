@@ -6,7 +6,6 @@ pub mod boot;
 pub mod config;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod drivers;
-#[cfg(any(feature = "android", feature = "zip"))]
 pub mod formats;
 #[cfg(feature = "ext4")]
 pub mod fs;

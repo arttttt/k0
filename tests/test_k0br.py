@@ -90,6 +90,38 @@ class BootReport(unittest.TestCase):
             self.assertIn(b"No pending ticket", result.stdout)
             self.assertNotIn(b"confirmed", result.stdout)
 
+    def test_v2_location_on_disk_and_on_embedded_fallback(self):
+        for medium, name in ((1, "eMMC"), (2, "SD")):
+            for role, reason in ((1, 0), (0, 3)):
+                raw = report(reason, role, 1)
+                raw[4] = 2
+                raw += bytes([medium, 4]) + b"OS-B" + bytes(42)
+                result = run_reader("-", data=raw)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = result.stdout.decode()
+                self.assertIn(f"Plan source {name} OS-B", output)
+                self.assertIn(f"{name} OS-B / working" if role else "RAM / embedded", output)
+                self.assertNotIn("LNX", output)
+        raw = report(pending=True)
+        raw[4] = 2
+        raw += bytes([2, 36]) + b"Z" * 36 + bytes(10)
+        self.assertIn(b"30000 ms", run_reader("-", data=raw).stdout)
+        for offset, value in ((4, 1), (128, 0), (128, 3), (129, 0), (129, 35),
+                              (129, 37), (130, 47), (165, 0), (166, 1), (175, 1)):
+            bad = raw.copy()
+            bad[offset] = value
+            self.assertEqual(run_reader("-", data=bad).returncode, 1)
+        for bad in (raw[:-1], raw[:128], raw + bytes(1), bytes(176)):
+            self.assertEqual(run_reader("-", data=bad).returncode, 1)
+
+    def test_contradictory_reasons(self):
+        for raw in (report(2, 0, 1), report(5, 0, 0)):
+            self.assertEqual(run_reader("-", data=raw).returncode, 1)
+        for reason in range(6, 10):
+            raw = report(reason, 1, 2)
+            raw[81] = 0
+            self.assertEqual(run_reader("-", data=raw).returncode, 1)
+
     def test_missing_and_invalid_input(self):
         with tempfile.TemporaryDirectory() as work:
             missing = run_reader(Path(work) / "absent")

@@ -212,7 +212,7 @@ pub fn prepare_with(
     initrd: Range<u32>,
     extra: Option<(&CStr, &str)>,
     stdout: Option<&CStr>,
-    report: Option<&[u8; crate::config::request::RESULT_SIZE]>,
+    report: Option<&[u8]>,
 ) -> Result<usize, Error> {
     if initrd.is_empty() || initrd.start == 0 {
         return Err(Error::Initrd);
@@ -247,6 +247,9 @@ pub fn prepare_with(
         count += 1;
     }
     if let Some(bytes) = report {
+        if !crate::formats::k0br::supported_size(bytes.len()) {
+            return Err(Error::Space);
+        }
         props[count] = (b"k0,boot-result\0", bytes, false);
         count += 1;
     }

@@ -35,8 +35,6 @@ pub enum TrialState {
     AppTailV1,
 }
 
-pub const RESULT_SIZE: usize = 128;
-
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Profile {
@@ -68,7 +66,7 @@ pub enum BootDevice {
 
 pub struct Handoff<'a> {
     pub verification: Option<Verification<'a>>,
-    pub boot_result: Option<&'a mut [u8; RESULT_SIZE]>,
+    pub boot_result: Option<&'a mut [u8]>,
     pub initrd: Option<Range<u32>>,
     pub source: Option<BootSource<'a>>,
     pub device: BootDevice,
@@ -225,10 +223,13 @@ impl Fields {
                 });
             }
             b"k0,boot-result" => {
-                if self.boot_result.is_some() || data != [0; RESULT_SIZE] {
+                if self.boot_result.is_some()
+                    || !crate::formats::k0br::supported_size(data.len())
+                    || data.iter().any(|&v| v != 0)
+                {
                     return None;
                 }
-                self.boot_result = Some(offset..offset + RESULT_SIZE);
+                self.boot_result = Some(offset..offset + data.len());
             }
             b"k0,signed-plan" => {
                 if !cfg!(feature = "split") || self.signed_plan || !data.is_empty() {
@@ -601,7 +602,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     Ok(Handoff {
         device: fields.device.unwrap_or_default(),
         recovery: fields.recovery,
-        boot_result: boot_result.try_into().ok(),
+        boot_result: (!boot_result.is_empty()).then_some(boot_result),
         verification,
         initrd,
         source,

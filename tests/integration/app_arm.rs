@@ -9,7 +9,7 @@ use k0::{
         request::{Profile, TrialState},
         source::BootSource,
     },
-    formats::k0br::KitSource,
+    formats::k0br::{Medium, V1_SIZE},
     linux::chosen,
     loader::release::{
         Policy, plan,
@@ -183,10 +183,12 @@ pub extern "C" fn simulate_trial(
             .unwrap(),
         );
     }
-    let mut report = Report::new(
-        Profile::Dev,
-        (op != NO_REPORT).then_some(KitSource::EmmcApp),
-    );
+    let mut report = if op == NO_REPORT {
+        Report::disabled(Profile::Dev)
+    } else {
+        let legacy = BootSource::new(MOCHA_LABEL, "/kernels/plan.bin", None).unwrap();
+        Report::for_source(Profile::Dev, V1_SIZE, Medium::Emmc, &legacy).unwrap()
+    };
     let mut control = AppTail {
         tail,
         watchdog: watchdog::Pair::new(op, &readback),
@@ -259,7 +261,7 @@ pub extern "C" fn simulate_trial(
             let tree = &mut *prepared.buffers.parts[2];
             if !tree::compatible(tree, stdout)
                 || args.is_none_or(|s| {
-                    chosen::prepare_with(tree, s, rd, None, stdout, result.as_ref()).is_err()
+                    chosen::prepare_with(tree, s, rd, None, stdout, result.as_deref()).is_err()
                 })
             {
                 return Ok(None);

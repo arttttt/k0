@@ -556,7 +556,8 @@ fn signed_plan_excludes_per_kit_and_diagnostic_overrides() {
 
 #[test]
 fn signed_result_needs_an_exclusive_zeroed_field_and_embedded_fallback() {
-    use k0::config::request::{Profile, RESULT_SIZE, TrialState};
+    use k0::config::request::{Profile, TrialState};
+    use k0::formats::k0br::V1_SIZE as RESULT_SIZE;
     let fields = [
         (SOURCE, b"APP\0/kernels/plan.bin\0".as_slice()),
         ("k0,handoff", &[0, 0, 0, 2]),
@@ -618,7 +619,7 @@ fn signed_result_needs_an_exclusive_zeroed_field_and_embedded_fallback() {
 #[cfg(all(feature = "split", feature = "handoff"))]
 #[test]
 fn mocha_report_checks_the_medium_and_partition_without_pinning_a_path() {
-    use k0::config::request::RESULT_SIZE;
+    use k0::formats::k0br::V1_SIZE as RESULT_SIZE;
     for (location, device, supported) in [
         (b"APP\0/new/plan\0".as_slice(), b"emmc\0".as_slice(), true),
         (b"OS-B\0/boot/next\0", b"emmc\0", false),
@@ -645,6 +646,36 @@ fn mocha_report_checks_the_medium_and_partition_without_pinning_a_path() {
                 !report || supported
             );
             assert_eq!(blob, before);
+        }
+    }
+}
+
+#[cfg(all(feature = "split", feature = "handoff"))]
+#[test]
+fn report_v2_preserves_requested_storage_on_fallback() {
+    use k0::formats::k0br::V2_SIZE;
+    for (device, medium) in [(b"emmc\0".as_slice(), 1), (b"sd\0", 2)] {
+        if medium == 2 && !cfg!(feature = "sd") {
+            continue;
+        }
+        let mut props = [
+            (SOURCE, b"OS-B\0/boot/boot-plan.bin\0".as_slice()),
+            ("k0,boot-device", device),
+            ("k0,handoff", &[0, 0, 0, 2]),
+            ("k0,signed-plan", &[]),
+            ("k0,boot-result", &[0; V2_SIZE]),
+        ];
+        let mut blob = tree(&props);
+        let inputs = parse(&mut blob).unwrap();
+        let report = reporting::for_request(&inputs).unwrap().embedded(b"kernel");
+        assert_eq!(report.len(), V2_SIZE);
+        assert_eq!(&report[..7], b"K0BR\x02\x02\x00");
+        assert_eq!(&report[128..130], &[medium, 4]);
+        assert_eq!(&report[130..134], b"OS-B");
+        assert!(report[134..].iter().all(|&b| b == 0));
+        for bad in [&[0; V2_SIZE - 1][..], &[0; V2_SIZE + 1], &[1; V2_SIZE]] {
+            props[4].1 = bad;
+            assert!(parse(&mut tree(&props)).is_err());
         }
     }
 }

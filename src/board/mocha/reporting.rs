@@ -1,27 +1,25 @@
-//! Mocha's K0BR v1 mapping. Ordinary requests have no fixed location.
+//! Bind the requested report to the medium selected by the Mocha port.
 use k0::{
     boot::Error,
     config::request::{BootDevice, Handoff},
-    formats::k0br::KitSource,
+    formats::k0br::Medium,
     loader::release::report::Report,
 };
 
 pub fn for_request(inputs: &Handoff<'_>) -> Result<Report, Error> {
-    let source = if inputs.boot_result.is_some() {
-        let location = inputs.source.as_ref().ok_or(Error::Tree)?;
-        match (inputs.device, location.partition()) {
-            (BootDevice::Emmc, label) if KitSource::EmmcApp.matches(label) => {
-                Some(KitSource::EmmcApp)
-            }
-            _ => return Err(Error::Tree),
-        }
-    } else {
-        None
-    };
     let profile = inputs
         .verification
         .as_ref()
         .map(|v| v.profile)
         .unwrap_or_default();
-    Ok(Report::new(profile, source))
+    let Some(output) = &inputs.boot_result else {
+        return Ok(Report::disabled(profile));
+    };
+    let medium = match inputs.device {
+        BootDevice::Emmc => Medium::Emmc,
+        #[cfg(feature = "sd")]
+        BootDevice::Sd => Medium::Sd,
+    };
+    let source = inputs.source.as_ref().ok_or(Error::Tree)?;
+    Report::for_source(profile, output.len(), medium, source).ok_or(Error::Tree)
 }
