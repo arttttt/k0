@@ -14,7 +14,7 @@ const FAULT: u32 = (1 << 8) | (1 << 14);
 const WATCH: u32 = FRAME_END | FAULT;
 const GENERAL_AND_A: u32 = 3;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Layout,
     Occupied,
@@ -177,12 +177,18 @@ pub struct PendingStop<'a, R> {
     dc: &'a R,
     events: u32,
     pub cause: Error,
+    pub presentation_error: Option<Error>,
 }
 
 impl<'a, R: Registers> PendingStop<'a, R> {
     /// The callback must confirm the same light session is now dark.
     /// Keep ownership if confirmation fails or a commit is still pending.
-    pub fn retry(mut self, timer: &impl Timer, dark: impl FnOnce() -> bool) -> Result<(), Self> {
+    /// Success returns the original presentation error, if any.
+    pub fn retry(
+        mut self,
+        timer: &impl Timer,
+        dark: impl FnOnce() -> bool,
+    ) -> Result<Option<Error>, Self> {
         if !dark() {
             return Err(self);
         }
@@ -191,7 +197,7 @@ impl<'a, R: Registers> PendingStop<'a, R> {
         {
             return Err(self);
         }
-        Ok(())
+        Ok(self.presentation_error)
     }
 }
 
@@ -228,7 +234,14 @@ fn run<'a, R: Registers>(
         return Err(Failure::NoPendingStop(Error::Occupied));
     }
     let events = dc.read(EVENTS);
-    let pending = |cause| Failure::Pending(PendingStop { dc, events, cause });
+    let pending = |cause, presentation_error| {
+        Failure::Pending(PendingStop {
+            dc,
+            events,
+            cause,
+            presentation_error,
+        })
+    };
     dc.write(HEADER, 0x10);
     dc.write(EVENTS, events | WATCH);
     for (reg, value) in WINDOW_A.into_iter().zip(setup.window) {
@@ -251,13 +264,18 @@ fn run<'a, R: Registers>(
     } else {
         match after_frame(dc, timer, on_frame) {
             Err(error) => Err(error),
-            Ok(Light::Unknown) => return Err(pending(Error::LightUnconfirmed)),
+            Ok(Light::Unknown) => {
+                return Err(pending(
+                    Error::LightUnconfirmed,
+                    Some(Error::LightUnconfirmed),
+                ));
+            }
             Ok(Light::FailedOff) => Err(Error::Light),
             Ok(Light::Off) if dc.read(STATUS) & FAULT != 0 => Err(Error::Frame),
             Ok(Light::Off) => Ok(()),
         }
     };
-    stop(dc, timer, events).map_err(pending)?;
+    stop(dc, timer, events).map_err(|error| pending(error, result.err()))?;
     result.map_err(Failure::NoPendingStop)
 }
 
@@ -308,6 +326,7 @@ mod tests {
         shadow: RefCell<[u32; 0x810]>,
         frame: Cell<u32>,
         case: Case,
+        stop_stalled: Cell<bool>,
     }
 
     impl Registers for Dc {
@@ -340,7 +359,7 @@ mod tests {
             }
             if reg == ACTIVATE && value < 256 {
                 assert_eq!(s[reg / 4], value << 8);
-                if s[CMD / 4] == 0 && self.case == Case::StopTimeout {
+                if s[CMD / 4] == 0 && self.stop_stalled.get() {
                     s[reg / 4] = value;
                     return;
                 }
@@ -368,6 +387,33 @@ mod tests {
     };
 
     #[test]
+    fn failed_stop_preserves_frame_fault_through_repeated_cleanup() {
+        for (case, expected) in [(Case::Normal, None), (Case::Underflow, Some(Error::Frame))] {
+            let dc = Dc {
+                active: RefCell::new([0; 0x810]),
+                shadow: RefCell::new([0; 0x810]),
+                frame: Cell::new(0),
+                case,
+                stop_stalled: Cell::new(true),
+            };
+            let timer = Tick(Cell::new(0));
+            let setup = Setup::new(MODE, 1, 512, 256, 0x8400_0000).unwrap();
+            let Err(Failure::Pending(pending)) = run(&dc, &timer, setup, |_| Light::Off) else {
+                panic!("expected stop timeout")
+            };
+            assert_eq!(pending.cause, Error::StopUnconfirmed);
+            assert_eq!(pending.presentation_error, expected);
+            let pending = pending.retry(&timer, || true).err().unwrap();
+            assert_ne!(dc.active.borrow()[OPTIONS / 4], 0);
+            dc.stop_stalled.set(false);
+            dc.shadow.borrow_mut()[ACTIVATE / 4] = 0;
+            assert_eq!(pending.retry(&timer, || true).ok(), Some(expected));
+            assert_eq!(dc.active.borrow()[OPTIONS / 4], 0);
+            assert_eq!(dc.active.borrow()[POWER / 4], 0);
+        }
+    }
+
+    #[test]
     fn verify_frame_then_light_then_stop_before_releasing_ram() {
         use Case::*;
         for (case, light, expected, called) in [
@@ -385,6 +431,7 @@ mod tests {
                 shadow: RefCell::new([0; 0x810]),
                 frame: Cell::new(0),
                 case,
+                stop_stalled: Cell::new(case == Case::StopTimeout),
             };
             if case == Occupied {
                 dc.active.borrow_mut()[CMD / 4] = 0x20;

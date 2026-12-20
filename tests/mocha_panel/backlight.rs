@@ -308,7 +308,10 @@ fn retry_light_then_stop_head_links_and_panel() {
     assert_eq!(stop.cause, cold::Error::LightUnconfirmed);
     let stop = stop.retry(&clock, || false).err().unwrap();
     assert!(running.get());
-    assert!(stop.retry(&clock, || session.retry_off().is_ok()).is_ok());
+    assert_eq!(
+        stop.retry(&clock, || session.retry_off().is_ok()).ok(),
+        Some(Some(cold::Error::LightUnconfirmed))
+    );
     assert!(!running.get());
     assert!(cold::idle(&dc));
     assert_eq!(dc.read(DC_INT_ENABLE), 1);

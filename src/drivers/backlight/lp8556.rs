@@ -152,8 +152,12 @@ impl<B: Bus, T: Timer> Lit<'_, B, T> {
             return Err(Fault::Configuration);
         }
         let actual = self.read(BRIGHTNESS)?;
-        let status = self.status()?;
-        Ok(actual == brightness && (brightness == 0 || status == READY))
+        // A persistent LED fault must not prevent shutdown once register
+        // brightness is confirmed zero. Require a healthy boost to light.
+        if brightness == 0 {
+            return Ok(actual == 0);
+        }
+        Ok(actual == brightness && self.status()? == READY)
     }
 
     fn set(&mut self, brightness: u8) -> Result<(), Fault<B::Error>> {
@@ -259,6 +263,7 @@ mod tests {
         writes: Vec<u8>,
         reads: usize,
         startup: u8,
+        sticky_status: u8,
         settling: u8,
         lost_ack: bool,
         ignore: Option<u8>,
@@ -276,6 +281,7 @@ mod tests {
                 writes: Vec::new(),
                 reads: 0,
                 startup: READY,
+                sticky_status: 0,
                 settling: 0,
                 lost_ack: false,
                 ignore: None,
@@ -292,6 +298,9 @@ mod tests {
             if register == STATUS && self.regs[0] != 0 && self.settling != 0 {
                 self.settling -= 1;
                 return Ok(0);
+            }
+            if register == STATUS {
+                return Ok(self.regs[2] | self.sticky_status);
             }
             Ok(self.regs[usize::from(register)])
         }
@@ -400,6 +409,18 @@ mod tests {
                 assert_eq!(io.writes, [0x1f, 0]);
             }
         }
+    }
+
+    #[test]
+    fn persistent_status_fault_does_not_prevent_verified_zero() {
+        let mut io = Device::new(0x85);
+        let timer = Clock::default();
+        let light = enable(&mut io, &timer, config(0x85), Pwm::Unknown, || true).unwrap();
+        const LED_FAULT: u8 = 1 << 3;
+        light.bus.sticky_status = LED_FAULT;
+        light.disable().unwrap();
+        assert_eq!(io.regs[0], 0);
+        assert_eq!(io.read(0x2c, STATUS), Ok(LED_FAULT));
     }
 
     #[test]

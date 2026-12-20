@@ -320,8 +320,13 @@ Call `pending.retry(timer, || session.retry_off().is_ok())`. A failure
 returns the owner again. Only after a successful stop may the caller
 stop both DSI links, issue sleep commands and power down the panel.
 
-The end-to-end host test requires a low static address for the ARM32 frame.
-Run it on the Linux build host with the following command.
+A successful retry reports any original presentation error separately
+from completion of the stop. A persistent LP8556 status fault prevents
+lighting, but once register mode and zero brightness are confirmed it
+does not prevent shutdown.
+
+On Linux, `make MODULES=panel host-test` also runs the end-to-end test
+with a low static address for the ARM32 frame. To run it separately, use
 
 ```sh
 RUSTFLAGS=-Crelocation-model=static cargo test --locked --no-default-features \

@@ -45,6 +45,12 @@ endif
 host-test:
 	$(CARGO) test --locked --lib --tests --no-default-features --features "$(FEATURES)"
 
+ifneq ($(filter panel,$(FEATURES)),)
+ifeq ($(shell uname -s),Linux)
+	RUSTFLAGS="$(RUSTFLAGS) -Crelocation-model=static" $(CARGO) test --locked --no-default-features --features panel --test mocha_panel backlight::retry_light_then_stop_head_links_and_panel -- --ignored --exact
+endif
+endif
+
 lint:
 	@! grep -nE '^Warning: truncated output|…[[:digit:]]+ tokens truncated…' README.md docs/*.md tools/mocha/README.md
 	$(CARGO) fmt --all -- --check
