@@ -113,6 +113,9 @@ impl<'a, P: Page> Ring<'a, P> {
     fn word(&mut self, offset: usize, value: u32) {
         self.page.write(offset, &value.to_le_bytes());
     }
+    pub(super) fn idle(&self) -> bool {
+        !self.active.contains(&true)
+    }
     pub(super) fn cleared(&mut self) {
         self.active.fill(false);
         self.received = 0;

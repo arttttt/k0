@@ -5,10 +5,7 @@ use super::{
     *,
 };
 
-const COMMAND: usize = 0;
 const USB_STATUS: usize = 4;
-const ADDRESS: usize = 0x14;
-const LIST: usize = 0x18;
 const SETUP_DISTANCE: usize = 4;
 const EP0: usize = EP1 - 4;
 const RESET: u32 = 1 << 6;

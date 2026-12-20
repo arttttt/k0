@@ -36,6 +36,8 @@ struct Host {
     reset_on: Cell<u32>,
     status_seen: Cell<bool>,
     isolated: Cell<bool>,
+    stuck_reset: Cell<bool>,
+    stuck_run: Cell<bool>,
 }
 struct Grant<'a>(&'a Host);
 impl Page for Grant<'_> {
@@ -72,6 +74,8 @@ impl Host {
             reset_on: Cell::default(),
             status_seen: Cell::default(),
             isolated: Cell::default(),
+            stuck_reset: Cell::default(),
+            stuck_run: Cell::default(),
         };
         host.reg(LIST).set(DMA);
         host
@@ -121,7 +125,11 @@ impl Registers for Bank<'_> {
     }
     fn write(&self, off: usize, value: u32) {
         let host = self.0;
-        if off == host.prime {
+        if off == COMMAND && value == DEVICE_RESET && !host.stuck_reset.get() {
+            host.reg(COMMAND).set(0);
+        } else if off == COMMAND && value == 0 && host.stuck_run.get() {
+            assert_eq!(host.reg(COMMAND).get(), RUN);
+        } else if off == host.prime {
             host.prime(value);
         } else if [STATUS, host.prime - 4, host.prime + 12].contains(&off) {
             host.reg(off).set(self.read(off) & !value);
@@ -197,4 +205,78 @@ fn enumeration_download_and_reset_share_the_same_dma_page() {
             assert!(!host.isolated.get());
         }
     }
+}
+
+use k0::drivers::{
+    clock::tegra124 as car,
+    usb::tegra124::{self, Error as PortError, Phy},
+};
+const COMMAND: usize = 0;
+const DEVICE_RESET: u32 = 1 << 1;
+const RUN: u32 = 1;
+const USB_CLOCK: u32 = 1 << 22;
+struct Gates(bool);
+impl Registers for Gates {
+    fn read(&self, reg: usize) -> u32 {
+        match reg {
+            car::GATES_L if self.0 => USB_CLOCK,
+            car::GATES_L | car::RESET_L => 0,
+            _ => panic!("unexpected clock read"),
+        }
+    }
+    fn write(&self, _: usize, _: u32) {
+        panic!("shared clocks must be preserved");
+    }
+}
+struct Cable {
+    powered: bool,
+    released: bool,
+}
+impl Phy for Cable {
+    fn ready(&self) -> bool {
+        self.powered
+    }
+    fn released(&self) -> bool {
+        self.released
+    }
+}
+#[test]
+fn tegra_requires_a_released_port_and_confirms_stop_before_exit() {
+    let host = Host::new(0xdc);
+    let mut bank = Bank(&host);
+    let mut grant = Grant(&host);
+    let mut ring = Ring::new(&mut grant, 512).unwrap();
+    let mut start = |clock, powered, released| {
+        let cable = Cable { powered, released };
+        tegra124::with_device(
+            &Gates(clock),
+            &cable,
+            &Tick,
+            &mut bank,
+            Layout::LowPower,
+            &mut ring,
+            |regs, queues| {
+                assert_eq!(regs.read(COMMAND), RUN);
+                let mut port = Port::claim(regs, &Tick, queues, Layout::LowPower).unwrap();
+                port.stop().unwrap();
+                Exit::Continue
+            },
+        )
+    };
+    assert_eq!(start(false, true, true), Err(PortError::NoClock));
+    assert_eq!(start(true, false, true), Err(PortError::NoPhy));
+    assert_eq!(start(true, true, false), Err(PortError::InUse));
+    host.reg(COMMAND).set(RUN);
+    assert_eq!(start(true, true, true), Err(PortError::InUse));
+    assert_eq!(host.reg(COMMAND).get(), RUN);
+    host.reg(COMMAND).set(0);
+    host.stuck_reset.set(true);
+    assert_eq!(start(true, true, true), Err(PortError::Timeout));
+    host.stuck_reset.set(false);
+    host.reg(COMMAND).set(0);
+    assert_eq!(start(true, true, true), Ok(Exit::Continue));
+    assert_eq!(host.reg(LIST).get(), 0);
+    host.stuck_run.set(true);
+    assert_eq!(start(true, true, true), Err(PortError::Quarantined));
+    assert!(host.isolated.get());
 }

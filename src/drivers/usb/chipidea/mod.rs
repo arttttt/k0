@@ -1,6 +1,7 @@
 //! One outstanding transfer per EP1 direction on ChipIdea device cores.
 //! Offsets are relative to the operational register bank. The port owns
 //! the PHY, control endpoint, reset events and coherent DMA queue heads.
+pub mod device;
 pub mod dma;
 pub mod link;
 use crate::drivers::{Registers, Timer};
@@ -65,6 +66,9 @@ const MASK: u32 =
 const ACTIVE: u32 = 1 << 7;
 const IOC: u32 = 1 << 15;
 const REMAINING: u32 = 0x7fff;
+const COMMAND: usize = 0;
+const LIST: usize = 0x18;
+const ADDRESS: usize = 0x14;
 const PRIME: usize = 0;
 const FLUSH: usize = 4;
 const STATUS: usize = 8;
@@ -76,6 +80,12 @@ pub enum Layout {
     LowPower,
 }
 impl Layout {
+    fn mode(self) -> usize {
+        match self {
+            Self::Classic => 0x68,
+            Self::LowPower => 0xc8,
+        }
+    }
     fn prime(self) -> usize {
         match self {
             Self::Classic => 0x70,
