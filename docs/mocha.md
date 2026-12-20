@@ -305,8 +305,11 @@ match. Periodic calibration, overrides and busy hardware rule out this path.
 On exit k0 restores and checks the writable controls. Generated codes
 are read-only. They remain refreshed for an enabled profile and have
 no effect once auto-calibration is disabled. A stuck calibration retains
-the internal clock with SDCLK gated. An unconfirmed restoration bars
-further card access, including an SDR retry.
+the internal clock with SDCLK gated. If calibration stays busy or the
+original pad controls cannot be confirmed, k0 leaves GMA at the applied
+profile. If the GMA write itself fails to restore, its state is unknown.
+In either case the embedded kernel may inherit changed drive settings.
+An unconfirmed restoration bars further card access, including an SDR retry.
 
 PLLP /5 is
 a Tegra12 tuning point in the same minimum voltage column as 51 MHz in

@@ -87,11 +87,11 @@ class FastCard(release.Card):
         clock = 0x258
         input_enable, pull_up = 1 << 5, 2 << 2
         self.initial_gma = GMA_INHERITED if self.name.startswith("cal-") or self.name in (
-            "passive", "io-reset", "wrong-pull", "drive-live", "drive-lost", "drive-restore", "no-window"
+            "passive", "io-reset", "wrong-pull", "drive-live", "drive-lost", "drive-restore", "no-window", "read-error"
         ) else GMA_TARGET
         self.gma = self.initial_gma
         self.drive_writes = []
-        if self.name in ("drive-lost", "drive-restore", "io-reset", "wrong-pull", "no-window"):
+        if self.name in ("drive-lost", "drive-restore", "io-reset", "wrong-pull", "no-window", "read-error"):
             self.initial_config = CAL_STEP
             self.put(CAL_CONFIG, CAL_STEP)
 
@@ -344,6 +344,7 @@ class FastCard(release.Card):
             return self.reads
         expected = {self.expected}
         if self.name == "read-error":
+            assert self.drive_writes == [GMA_TARGET, GMA_INHERITED]
             expected.add((0, 0, LEGACY))
             assert self.commands.count(18) > 1 and self.changes.count((TIMING, 2)) == 1
         assert self.bus == expected, (self.name, self.bus, self.changes, self.sources)
@@ -407,18 +408,21 @@ class FastCard(release.Card):
             assert not self.taps and (POWER, CLASS) not in self.changes
         return self.reads
 
-def passive_sample(tree, binary, kernel):
-    """Trace firmware state without a data request or any controller write."""
+def probe_sample(tree, binary, kernel, card, *, passive=False):
+    """Exercise the actual trace encoder with either no request or one LBA."""
     trace = b"-------- " * 40
-    incoming = overlay(tree, 'k0,probe = "0-1234abcd"; k0,trace = "' + trace.decode() + '";')
+    request = 'k0,probe = "0-1234abcd"; k0,trace = "' + trace.decode() + '";'
+    if not passive:
+        request += "k0,sector = [" + "00 " * 512 + "];"
+    incoming = overlay(tree, request)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
-    card = FastCard(bytes(512 * release.SECTORS), "passive", None)
 
     def unexpected(*args):
         raise AssertionError("passive trace wrote SDMMC4")
 
-    cpu.mmio_map(0x700b0000, 4096, card.read, None, unexpected, None)
-    for address in (logo.TIMER, logo.CAR, logo.PMC):
+    cpu.mmio_map(0x700b0000, 4096, card.read, None, unexpected if passive else card.write, None)
+    cpu.mmio_map(logo.TIMER, 4096, card.timer, None, None, None)
+    for address in (logo.CAR, logo.PMC):
         cpu.mem_map(address, 4096)
     card.setup_car(cpu, logo.CAR)
     cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
@@ -431,12 +435,30 @@ def passive_sample(tree, binary, kernel):
     embedded = release.BASE + len(binary) - len(kernel)
     cpu.emu_start(release.BASE, embedded, count=10_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == embedded
-    fields = cpu.mem_read(release.IN_TREE + incoming.index(trace), len(trace)).split()
+    return cpu.mem_read(release.IN_TREE + incoming.index(trace), len(trace)).split()
+
+
+def probe_samples(tree, binary, kernel):
+    disk = bytes(512 * release.SECTORS)
+    card = FastCard(disk, "passive", None)
+    fields = probe_sample(tree, binary, kernel, card, passive=True)
     assert [int(t, 16) for t in fields[11:17]] == [
         INHERITED, 0, 7, (1 << 29) | 0x0202, 0, 0x12121010]
     assert fields[21] == b"--------"
     assert int(fields[29], 16) == GMA_INHERITED and not card.drive_writes
     print("Passive pad trace, no SDMMC or GMA writes")
+    for name, bus, stage, requested, observed in (
+        ("drive-lost", (0, 0, LEGACY), 7, GMA_TARGET, GMA_INHERITED),
+        ("drive-restore", (WIDTH8, 2, HS), 8, GMA_INHERITED, GMA_TARGET),
+    ):
+        card = FastCard(disk, name, bus)
+        fields = probe_sample(tree, binary, kernel, card)
+        assert [int(t, 16) for t in fields[35:]] == [stage, GMA_INHERITED, requested, observed, 0]
+        if name == "drive-lost":
+            assert card.check() == 1 and int(fields[21], 16) == 1
+        else:
+            card.check(fields)
+        print(f"Sector probe {name}, GMA stage {stage}")
 
 
 def rail_cases(tree, dtb):
@@ -479,7 +501,7 @@ def run(tmp, control, rails_only):
     (tmp / "zImage").write_bytes(kernel)
     key, working, _ = prepare_kits(tmp, tmp, modules="handoff split logo")
     binary = (tmp / "out/mocha/k0.bin").read_bytes()
-    passive_sample(tree, binary, kernel)
+    probe_samples(tree, binary, kernel)
     pair = tmp / "1234abcd"
     pair.mkdir()
 
