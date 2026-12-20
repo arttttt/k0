@@ -30,14 +30,14 @@ class BootDisplay(logo.Head):
     # Use the card's finer timer tick outside a DC commit.
 
     def read(self, cpu, off, size, base):
-        if base == logo.TIMER and self.shown and not self.pending:
+        if base == logo.TIMER and (self.shown or self.case == "inactive") and not self.pending:
             self.now += 5
             return (0xffff0000 + self.now) & 0xffffffff
         return super().read(cpu, off, size, base)
 
 
 def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
-             result=None, fault_block=None, label="APP"):
+             result=None, fault_block=None, label="APP", display_case="live"):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
@@ -54,7 +54,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     halted = case == "stuck-restore"
 
     def write(cpu, off, size, value, data):
-        if frame is not None and off == 0x60c:
+        if frame is not None and display_case != "inactive" and off == 0x60c:
             assert head.active == head.logo
             if not card.commands:
                 assert head.now - head.shown < 100_000
@@ -64,7 +64,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if frame is not None:
         sctlr = (15, 0, 0, 1, 0, 0, 0)
         cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
-        head = BootDisplay(case if case in logo.TIMEOUTS else "live", frame)
+        head = BootDisplay(case if case in logo.TIMEOUTS else display_case, frame)
         head.reg[logo.CAR + 0x10] |= 1 << 15
         for base in (logo.DC, logo.CAR, logo.TIMER, logo.PMC, logo.MC):
             cpu.mmio_map(base, 0x4000 if base == logo.DC else 4096,
@@ -111,7 +111,10 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         assert incoming == tree
     assert cpu.mem_read(embedded, len(kernel)) == kernel
     pc = cpu.reg_read(UC_ARM_REG_PC)
-    if frame is not None:
+    if frame is not None and display_case == "inactive":
+        assert not head.commits and head.capture is None and head.active == head.initial
+        assert head.shadow == head.initial and card.commands
+    elif frame is not None:
         assert head.capture == frame and head.gates == [0x320, 0x324] * 2
         assert head.shadow == head.final and (head.access, head.header) == (0, logo.C)
         assert cpu.mem_read(logo.ADDRESS, len(frame)) == frame

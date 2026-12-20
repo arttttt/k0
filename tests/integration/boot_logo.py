@@ -52,6 +52,18 @@ def run(tmp, control):
         normal_boot.exercise(tmp, pair, working.image, disk, case, frame, split=True,
                              full=True, result=v2_result(boot_result(signed, role, reason, kernel)))
 
+    # Installed images still request the original APP filenames and a v1 report.
+    pair = pair_at("installed", overlay(tree, REQUEST.replace("boot-plan.bin", "plan.bin")))
+    old = working.folder(tmp) / "kit.bin"
+    old.write_bytes(old.with_name("kernel-manifest.bin").read_bytes())
+    installed = encode(root, key, 2, "APP", working.path, legacy=True)
+    path.with_name("plan.bin").write_bytes(installed)
+    disk = release.make_volume(tmp, sectors=131072)
+    for display in ("live", "inactive"):
+        normal_boot.exercise(tmp, pair, working.image, disk, "valid", frame, split=True,
+                             full=True, result=boot_result(installed, 1, 0, kernel),
+                             display_case=display)
+
     (working.folder(tmp) / "latest.json").write_bytes(working.manifest)
     (working.folder(tmp) / "kernel.zip").write_bytes(working.archive)
     disk = release.make_volume(tmp, sectors=131072)
