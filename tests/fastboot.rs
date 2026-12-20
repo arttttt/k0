@@ -163,6 +163,19 @@ fn ram_limit() -> usize {
     20 * 1024 * 1024
 }
 
+fn model_profile() -> usb::profile::Profile<'static> {
+    usb::profile::Profile::new(
+        usb::profile::Identity {
+            vendor_id: 1,
+            product_id: 1,
+            serial: "model",
+            product: "mocha",
+        },
+        Sha256::digest(b"test").into(),
+    )
+    .unwrap()
+}
+
 #[path = "fastboot/device.rs"]
 mod device;
 

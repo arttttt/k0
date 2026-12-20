@@ -61,11 +61,12 @@ impl Drop for Session<'_> {
 fn hex(value: usize) -> [u8; 8] {
     core::array::from_fn(|i| b"0123456789abcdef"[(value >> (28 - 4 * i)) & 15])
 }
+fn valid_product(product: &[u8]) -> bool {
+    !product.is_empty() && product.len() <= 60 && product.iter().all(u8::is_ascii_graphic)
+}
 impl<'a> Session<'a> {
     pub fn new(product: &'a str, ram: &'a mut [u8], digest: [u8; 32]) -> Option<Self> {
-        if product.is_empty()
-            || product.len() > 60
-            || !product.bytes().all(|c| c.is_ascii_graphic())
+        if !valid_product(product.as_bytes())
             || ram.is_empty()
             || ram.len() > crate::loader::stage::LIMIT as usize
             || digest == [0; 32]

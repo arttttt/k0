@@ -130,8 +130,8 @@ fn enumerate(dev: &mut Device<'_>) {
 #[test]
 fn configured_bulk_pair_recovers_after_a_bus_reset() {
     let mut ram = [0; 512];
-    let protocol = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
-    let mut device = Device::new(protocol, Speed::High, 1, 1, "model").unwrap();
+    let profile = model_profile();
+    let mut device = profile.open(Speed::High, &mut ram).unwrap();
     let mut bank = Bank::default();
     let mut dma = Dma::default();
     let mut transfer = |dev: &mut Device<'_>, input: &[u8]| {
@@ -220,8 +220,8 @@ fn download(dev: &mut Device<'_>) {
 fn no_ready_image_survives_a_new_configuration() {
     for unconfigure in [true, false] {
         let mut ram = [0; 64];
-        let session = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
-        let mut dev = Device::new(session, Speed::High, 1, 1, "model").unwrap();
+        let profile = model_profile();
+        let mut dev = profile.open(Speed::High, &mut ram).unwrap();
         enumerate(&mut dev);
         download(&mut dev);
         let mut ep = Control::default();
@@ -243,8 +243,8 @@ fn no_ready_image_survives_a_new_configuration() {
 fn lost_control_status_or_bulk_ack_revokes_boot() {
     for control in [true, false] {
         let mut ram = [0; 64];
-        let session = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
-        let mut dev = Device::new(session, Speed::High, 1, 1, "model").unwrap();
+        let profile = model_profile();
+        let mut dev = profile.open(Speed::High, &mut ram).unwrap();
         enumerate(&mut dev);
         download(&mut dev);
         if control {
@@ -273,8 +273,8 @@ fn lost_control_status_or_bulk_ack_revokes_boot() {
 fn disconnect_during_download_clears_the_borrowed_buffer() {
     let mut ram = [0; 64];
     {
-        let session = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
-        let mut dev = Device::new(session, Speed::High, 1, 1, "model").unwrap();
+        let profile = model_profile();
+        let mut dev = profile.open(Speed::High, &mut ram).unwrap();
         enumerate(&mut dev);
         assert_eq!(
             exchange(&mut dev, b"download:00000004", false).1,
@@ -283,4 +283,43 @@ fn disconnect_during_download_clears_the_borrowed_buffer() {
         assert!(exchange(&mut dev, b"te", false).1.is_empty());
     }
     assert_eq!(ram, [0; 64]);
+}
+
+#[test]
+fn incomplete_profile_cannot_open_an_endpoint() {
+    use usb::profile::{Identity, Profile};
+    let identity = || Identity {
+        vendor_id: 1,
+        product_id: 1,
+        serial: "model",
+        product: "test",
+    };
+    let digest = [1; 32];
+    for rejected in [
+        Identity {
+            vendor_id: 0,
+            ..identity()
+        },
+        Identity {
+            product_id: 0,
+            ..identity()
+        },
+        Identity {
+            serial: "",
+            ..identity()
+        },
+        Identity {
+            product: "bad name",
+            ..identity()
+        },
+    ] {
+        assert!(Profile::new(rejected, digest).is_none());
+    }
+    assert!(Profile::new(identity(), [0; 32]).is_none());
+    let profile = Profile::new(identity(), digest).unwrap();
+    let mut ram = [0; 64];
+    assert!(profile.open(Speed::High, &mut []).is_none());
+    let mut dev = profile.open(Speed::High, &mut ram).unwrap();
+    enumerate(&mut dev);
+    assert_eq!(exchange(&mut dev, b"getvar:product", false).1, b"OKAYtest");
 }

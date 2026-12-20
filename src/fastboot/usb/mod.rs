@@ -2,6 +2,7 @@
 //! provide one packet at a time and report disconnects as errors.
 use super::{Exit, Reply, Session};
 pub mod control;
+pub mod profile;
 
 /// Vendor interface, Fastboot subclass and protocol, two bulk endpoints.
 pub fn interface(high_speed: bool) -> [u8; 23] {

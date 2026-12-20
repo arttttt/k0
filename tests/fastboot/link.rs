@@ -11,7 +11,7 @@ use std::{
     cell::{Cell, RefCell},
     ops::Range,
 };
-use usb::control::{Device, Speed};
+use usb::control::Speed;
 
 const DMA: u32 = 0x8100_0000;
 const STATUS: usize = 0x04;
@@ -155,8 +155,8 @@ fn enumeration_download_and_reset_share_the_same_dma_page() {
         let mut ring = Ring::new(&mut grant, size).unwrap();
         let mut port = Port::claim(&mut bank, &Tick, &mut ring, layout).unwrap();
         let mut ram = [0; 64];
-        let session = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
-        let mut dev = Device::new(session, speed, 1, 1, "model").unwrap();
+        let profile = model_profile();
+        let mut dev = profile.open(speed, &mut ram).unwrap();
         let mut service = || dev.service(&mut port, |image| image == b"test");
         for reset in [CONTROL_IN, BULK_OUT, BULK_IN, 0] {
             host.setup([0x80, 6, 0, 2, 0, 0, 255, 0]);

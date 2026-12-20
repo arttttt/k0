@@ -36,21 +36,14 @@ pub struct Device<'a> {
 }
 impl<'a> Device<'a> {
     /// USB identifiers are assigned by the port. No default VID/PID.
-    pub fn new(
+    pub(super) fn new(
         protocol: Session<'a>,
         speed: Speed,
         vendor: u16,
         product: u16,
         serial: &'a str,
-    ) -> Option<Self> {
-        if matches!(vendor, 0 | u16::MAX)
-            || serial.is_empty()
-            || serial.len() > 30
-            || !serial.bytes().all(|c| c.is_ascii_alphanumeric())
-        {
-            return None;
-        }
-        Some(Self {
+    ) -> Self {
+        Self {
             protocol,
             speed,
             address: 0,
@@ -58,7 +51,7 @@ impl<'a> Device<'a> {
             vendor,
             product,
             serial,
-        })
+        }
     }
     /// Invalidate the old address and every download. The caller must
     /// stop physical queues before accepting packets at the new speed.
