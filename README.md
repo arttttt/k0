@@ -12,6 +12,7 @@ checks read eMMC, locate a named GPT partition,
 read files and stored ZIP members, stage Linux images in RAM and
 show a logo on a running display.
 
+- [First release scope and acceptance checks](docs/first-release.md)
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
 - [Display ownership, hardware results and panel startup](docs/display.md)
@@ -133,7 +134,9 @@ An optional [split reader](tools/mocha/README.md#split-kit-model) loads
 a standalone zImage, initramfs and DTB directly into their destinations.
 The trusted selection pins both the original ZIP and the signed
 `kit.bin`. The two-role example uses a temporary key in an ARM model.
-Release packaging and Manager still use the original ZIP.
+The [calendar release test](docs/kit-layouts.md#reproduce) exercises the
+SmokeMainline publisher with a disposable key. Manager still installs
+the ZIP through LNX. Do not install k0 persistently with that updater.
 
 There is no persistent installation or rollback state. Invalid mandatory
 firmware inputs leave the CPU waiting.
