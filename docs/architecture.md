@@ -339,10 +339,10 @@ working override. Each eligible role supplies its directory, pins and
 kernel version to the same split reader. A rejected trial can yield only
 to the working role in that verified plan. A transport failure ends
 the session. The board supplies a read-only trial policy on Mocha.
-The [ARM state model](smoke-handoff.md) composes the loader with a
+The [ARM state model](trials.md#app-tail-model) composes the loader with a
 durable store and watchdog through `plan::Control`. Only the checked
-target can reach the entry code. The optional K0BR record describes
-the Linux that actually receives control.
+target can reach the entry code. The optional [boot report](boot-plan.md#boot-report)
+identifies the Linux that receives control.
 
 The [request parser](../src/config/request.rs) distinguishes three modes.
 Inspection edits a copy of the kit DTB and returns to the embedded kernel.

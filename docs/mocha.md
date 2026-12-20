@@ -193,20 +193,30 @@ USB control (`k0,handoff = <1>`) preserves the temporary initramfs at
 `0x82000000` and limits its end to `0x83400000`. Full kit handoff
 (`k0,handoff = <2>`) uses the verified initramfs at its staged address.
 The firmware initramfs remains available for the embedded fallback.
-The release tree receives bootargs and both initrd bounds. Public kits
-require an empty chosen node. The [dev profile](smoke-handoff.md)
-preserves exactly the agreed UART stdout path. A diagnostic boot adds
-the updated `k0,probe` marker. A signed plan can opt into a binary
-`k0,boot-result` for whichever Linux receives control.
-The [argument policy](../src/board/mocha/args.rs) checks the known release
-command line and imports only the firmware memory limit, LP0 vector and
-device serial number.
+The release tree receives bootargs and both initrd bounds. Diagnostics
+add the updated `k0,probe` marker. A [signed plan](boot-plan.md) can
+request a [boot report](boot-plan.md#boot-report).
 
 The assembly entry preserves the firmware machine ID. For freshly copied
 code it checks that the MMU and data cache are off, issues barriers and
 invalidates the instruction cache. Linux receives zero in r0, the
 machine ID in r1 and the edited DTB address in r2, following the
 [ARM Linux entry protocol](https://docs.kernel.org/arch/arm/booting.html).
+
+### Console profiles
+
+For a signed plan, set `k0,profile = "dev";` under the firmware DTB's
+`/chosen` to enable UART. The default is `public`. The [board policy](../src/board/mocha/args.rs)
+requires an exact match between the profile, signed command and kit DTB.
+
+| Profile | Signed command | Required original APP DTB /chosen |
+| --- | --- | --- |
+| public | `rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet` | Empty |
+| dev | `rdinit=/init fbcon=font:TER16x32 console=tty0 console=ttyS0,115200n8 consoleblank=0 panic=10` | Only `stdout-path = "serial0:115200n8";` |
+
+Both profiles append the validated firmware arguments `mem=2006M@2048M`,
+`lp0_vec=2896@0xfdfff000` and `androidboot.serialno`. Embedded Linux keeps
+the firmware command line.
 
 ### Storage session failure
 

@@ -9,12 +9,24 @@ An unusable trial falls back to the signed working kit in the same
 healthy session. If working fails, k0 uses the embedded path or stock
 recovery. A storage transport error ends selection immediately.
 
-The [SmokeMainline protocol](smoke-handoff.md) uses K0TRY v2 in the
-reserved APP tail on the ARM model. It includes a K0BR v1 report for
-Linux. The earlier K0STATE model below uses a separate partition and
-K0TRY v1. The two formats have distinct layouts and update rules.
+## APP tail model
 
-### Host-selected RAM images
+The [ARM test](../tests/integration/app_arm.py) creates both console
+profiles, temporary signed kits and a memory-backed disk. The
+[single-attempt model](../src/loader/release/trial/app.rs) uses two
+K0TRY v2 records outside ext4 in the final 1 MiB of APP. It verifies
+that the loader commits the attempt before arming the watchdog and
+that only a timely confirmation for the running kit changes the next
+boot. Mocha stays read-only even with `k0,trial-state = "app-tail-v1";`.
+
+Use the [split test inputs](../tools/mocha/README.md#split-kit-model),
+LLVM, LLD and a plain Android v0 RAM control image with a distinct initramfs.
+
+```sh
+python3 -B tests/integration/app_arm.py "$CONTROL"
+```
+
+## Host-selected RAM images
 
 The operator [selects one role](../tools/mocha/README.md#manual-kit-selection)
 when packaging a temporary RAM image. k0 verifies the selected kit and

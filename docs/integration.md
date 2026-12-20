@@ -1,7 +1,7 @@
 # Integrating k0
 
-For signed APP kits, dev/public profiles and an emergency Linux in LNX,
-use the [SmokeMainline handoff guide](smoke-handoff.md).
+For signed kits on storage, build k0 with the [signed plan reader](boot-plan.md).
+The minimal integration package omits this reader.
 
 This guide covers the Xiaomi Mi Pad (`mocha`, ARMv7-A) with
 early firmware that has initialized RAM. The deliverable is a Python ZIP

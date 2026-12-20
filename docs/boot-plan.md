@@ -1,21 +1,25 @@
 # Signed split-kit selection
 
-The port supplies a trusted public key and an absolute plan path. Build
-with `MODULES="handoff split fast-emmc"`. The firmware DT needs only
-these properties under `/chosen` for this path.
+Build with a raw 32-byte Ed25519 public key and an embedded fallback kernel.
+
+```sh
+make MODULES="handoff split fast-emmc" K0_PUBLIC_KEY=/path/to/public.raw \
+  ZIMAGE=/path/to/zImage
+```
+
+Package `out/mocha/k0.bin` with the fallback initramfs and DTB. Set the
+following properties under the firmware DTB's `/chosen` node.
 
 ```dts
 k0,signed-plan;
 k0,boot-source = "APP", "/kernels/plan.bin";
 k0,handoff = <2>;
-k0,on-failure = "bootloader";
 ```
 
-The last property selects [stock fastboot](mocha.md#stock-fastboot-recovery).
-Omitting it keeps embedded Linux as the fallback. See the
-[SmokeMainline handoff](smoke-handoff.md) for reporting and profiles. Do not mix the
-plan with manifest, version, probe or digest properties. The storage
-layer detects the filesystem. The reader never searches other partitions.
+The default fallback is embedded Linux. To request [stock fastboot](mocha.md#stock-fastboot-recovery)
+on failure, add `k0,on-failure = "bootloader";`. See [console profiles](mocha.md#console-profiles)
+for UART. Do not mix the plan with manifest, version, probe or digest
+properties. The reader detects the filesystem on the selected partition.
 
 ## Release and installation
 
@@ -84,3 +88,53 @@ counter a writer on APP can replay an older signed plan.
 Run `tests/integration/split_kit.py BUILD --control CONTROL --plans-only`
 with the same fixture environment as the split test. The ARM image and
 incoming request stay fixed while the disk changes.
+
+## Boot report
+
+For a signed plan on eMMC APP with embedded fallback, reserve exactly
+128 zero bytes in the firmware `/chosen/k0,boot-result` property.
+Omit `k0,on-failure`. Without the property k0 emits no report.
+On APP handoff k0 fills the staged DTB. On fallback it fills the
+reserved bytes in the firmware DTB. Read the result with
+[`tools/k0br.py`](../README.md#read-a-boot-report).
+
+K0BR v1 uses big-endian integers. Hashes cover complete files including
+signatures. An all-zero buffer means no report.
+
+| Offset | Bytes | K0BR v1 |
+| --- | --- | --- |
+| 0 | 4 | ASCII `K0BR` |
+| 4 | 1 | Version 1 |
+| 5 | 1 | Actual source, 1 APP or 2 embedded LNX |
+| 6 | 1 | Actual role, 0 embedded, 1 working, 2 trial |
+| 7 | 1 | Reason from the table below |
+| 8 | 8 | Signed plan generation |
+| 16 | 32 | SHA-256 of actual kit.bin or embedded zImage |
+| 48 | 32 | SHA-256 of plan.bin |
+| 80 | 1 | Pending attempt number, zero without a ticket |
+| 81 | 1 | Signed attempt limit |
+| 82 | 1 | Requested profile, 0 public or 1 dev |
+| 83 | 1 | Requested role before overrides, 0 unknown, 1 working, 2 trial |
+| 84 | 4 | Watchdog period in milliseconds, zero without a ticket |
+| 88 | 32 | SHA-256 of requested kit.bin |
+| 120 | 8 | Reserved, all zero |
+
+Without a trusted selection the generation, plan hash, limit, requested
+role and requested hash are zero. The final failure determines the reason.
+
+| Reason | Meaning |
+| --- | --- |
+| 0 | Selected the requested kit |
+| 1 | Local working override |
+| 2 | Plan unavailable, invalid or filesystem rejected |
+| 3 | Media, controller or session failure |
+| 4 | Trial missing, corrupt or incompatible, working selected |
+| 5 | Working also unavailable or incompatible, embedded selected |
+| 6 | Automatic accounting unavailable, unsupported or invalid |
+| 7 | Pending attempt consumed without confirmation |
+| 8 | Watchdog unavailable or failed to arm |
+| 9 | State commit or readback failed |
+
+For a pending attempt, concatenate bytes 48–79, 8–15 and 80 in that
+order to obtain the 41-byte ticket. Reason 7 indicates a missing
+confirmation. The reset cause is unknown.
