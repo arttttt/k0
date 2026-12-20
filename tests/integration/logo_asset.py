@@ -65,6 +65,32 @@ def check_png(work):
         assert pixel(data, 350, y) == b"\x00\x00\x80\xff"
 
 
+def check_version(work):
+    source = ROOT / "assets/k0.svg"
+    logo = convert(source, work)
+    output = work / "boot.rgba"
+    common = [*TOOL, source, output, "--screen-height", "2048", "--package-version"]
+    def screen(version, commit):
+        subprocess.run([*common, version, "--revision", commit], check=True)
+        return output.read_bytes()
+
+    base = screen("0.1.0", "a" * 40)
+    row = 512 * 4
+    assert len(base) == 2048 * row
+    assert base[:896*row] == BLACK * (896 * 512)
+    assert base[896*row:1152*row] == logo
+    assert base[1152*row:1920*row] == BLACK * (768 * 512)
+    assert base[1984*row:] == BLACK * (64 * 512)
+    visible = [i for i, green in enumerate(base[1920*row+1:1984*row:4]) if green > 80]
+    xs = [i % 512 for i in visible]
+    assert 220 < max(xs) - min(xs) < 480 and abs(min(xs) + max(xs) - 511) <= 4
+    assert 12 <= min(visible) // 512 < max(visible) // 512 < 52
+    for other in (screen("0.2.0", "a" * 40), screen("0.1.0", "b" * 40),
+                  screen("0.1.0", "")):
+        assert other != base and other[:1920*row] == base[:1920*row]
+    assert screen("0.1.0", "a" * 8 + "b" * 32) == base
+
+
 def check_rejections(work):
     target = work / "rejected.rgba"
     for name, payload in [
@@ -85,5 +111,6 @@ if __name__ == "__main__":
         work = Path(tmp)
         check_logo(work)
         check_png(work)
+        check_version(work)
         check_rejections(work)
     print("Boot logo bounds, colors, RGBA preview, PNG scaling and invalid inputs verified")

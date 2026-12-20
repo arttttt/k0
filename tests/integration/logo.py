@@ -20,8 +20,8 @@ DC, CAR, MC, PMC, TIMER = 0x54200000, 0x60006000, 0x70019000, 0x7000e000, 0x6000
 DISP1, HOST1X = 1 << 27, 1 << 28
 ACCESS, ACTIVATE, HEADER = 0x040, 0x041, 0x042
 A, B, C = 0x10, 0x20, 0x40
-ADDRESS, POSITION, SIZE = 0x84000000, (896 << 16) | 512, (256 << 16) | 512
-LENGTH = 512 * 256 * 4
+ADDRESS, POSITION, SIZE = 0x84000000, 512, (2048 << 16) | 512
+LENGTH = 512 * 2048 * 4
 REGS = (0x700, 0x701, 0x703, 0x704, 0x705, 0x706, 0x707, 0x708,
         0x709, 0x70a, 0x716, 0x800, 0x806, 0x808, 0x80b, 0x80d)
 EBT = (0x40000000, 0, 13, 0, 0x08000600, 0x08001800, 0x800, 0x800,
@@ -67,7 +67,7 @@ class Head:
             self.shadow[A, 0x800] += 4096
         self.original_shadow = self.shadow.copy()
         self.logo = self.initial | {(A, 0x704): POSITION, (A, 0x705): SIZE,
-                                    (A, 0x706): (256 << 16) | 2048,
+                                    (A, 0x706): (2048 << 16) | 2048,
                                     (A, 0x70a): 2048, (A, 0x800): ADDRESS}
 
     def frame(self, cpu):

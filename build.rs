@@ -21,11 +21,20 @@ fn main() {
         let source = PathBuf::from(source).canonicalize().expect("invalid logo");
         println!("cargo::rerun-if-changed={}", source.display());
         println!("cargo::rerun-if-changed=tools/logo.py");
-        let logo = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("logo.rle");
+        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+        println!("cargo::rerun-if-env-changed=K0_LOGO_REVISION");
+        println!("cargo::rerun-if-changed=Cargo.toml");
+        let revision = env::var("K0_LOGO_REVISION").unwrap_or_default();
         let status = std::process::Command::new("python3")
             .args(["-B", "tools/logo.py", "--rle"])
             .arg(source)
-            .arg(logo)
+            .arg(out.join("logo.rle"))
+            .arg("--footer-out")
+            .arg(out.join("version.rle"))
+            .arg("--revision")
+            .arg(revision)
+            .arg("--package-version")
+            .arg(env!("CARGO_PKG_VERSION"))
             .status()
             .expect("cannot start the logo converter");
         assert!(status.success(), "logo conversion failed");

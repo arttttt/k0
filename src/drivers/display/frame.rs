@@ -5,7 +5,57 @@ pub struct Frame<'a> {
     pub(super) height: u16,
 }
 
+/// Full-width opaque rows positioned within a black surface.
+#[cfg(feature = "logo")]
+pub struct Band<'a> {
+    pub top: u16,
+    pub height: u16,
+    pub runs: &'a [u8],
+}
+
 impl<'a> Frame<'a> {
+    /// Decode top-to-bottom, without a temporary frame or overlapping rows.
+    #[cfg(feature = "logo")]
+    pub fn compose(
+        width: u16,
+        height: u16,
+        bands: &[Band<'_>],
+        output: &'a mut [u8],
+    ) -> Option<Self> {
+        let stride = usize::from(width) * 4;
+        if output.is_empty() || stride.checked_mul(usize::from(height))? != output.len() {
+            return None;
+        }
+        let mut next = 0;
+        for band in bands {
+            let end = band.top.checked_add(band.height)?;
+            if band.top < next || end > height {
+                return None;
+            }
+            let offset = usize::from(band.top) * stride;
+            output[usize::from(next) * stride..offset]
+                .as_chunks_mut::<4>()
+                .0
+                .fill([0, 0, 0, 255]);
+            Frame::decode(
+                width,
+                band.height,
+                band.runs,
+                &mut output[offset..usize::from(end) * stride],
+            )?;
+            next = end;
+        }
+        output[usize::from(next) * stride..]
+            .as_chunks_mut::<4>()
+            .0
+            .fill([0, 0, 0, 255]);
+        Some(Self {
+            pixels: output,
+            width,
+            height,
+        })
+    }
+
     /// Render a complete opaque frame directly into the caller's storage.
     #[cfg(feature = "panel")]
     pub(super) fn render(
@@ -70,6 +120,26 @@ impl<'a> Frame<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "logo")]
+    #[test]
+    fn compose_requires_disjoint_complete_bands_inside_the_frame() {
+        let mut out = [0u8; 20];
+        let row = |top| super::Band {
+            top,
+            height: 1,
+            runs: &[1, 0, 32, 64, 96, 255],
+        };
+        assert!(Frame::compose(1, 5, &[row(1), row(3)], &mut out).is_some());
+        let black = [0, 0, 0, 255];
+        let lit = [32, 64, 96, 255];
+        assert_eq!(out.as_chunks::<4>().0, &[black, lit, black, lit, black]);
+        for top in [0, 1, 5, u16::MAX] {
+            assert!(Frame::compose(1, 5, &[row(1), row(top)], &mut out).is_none());
+        }
+        assert!(Frame::compose(1, 4, &[row(1)], &mut out).is_none());
+        assert!(Frame::compose(5, 1, &[row(0)], &mut out).is_none());
+    }
 
     #[test]
     fn exact_runs_only() {

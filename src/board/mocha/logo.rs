@@ -3,13 +3,17 @@ use crate::hardware::{EntryMemory, physical_access};
 use k0::{
     drivers::{
         Registers, Timer,
-        display::{Frame, tegra::Display},
+        display::{Band, Frame, tegra::Display},
     },
     probe::Trace,
 };
 
 const WIDTH: u16 = 512;
-const HEIGHT: u16 = 256;
+const HEIGHT: u16 = super::RESOLUTION.height;
+const LOGO_HEIGHT: u16 = 256;
+const VERSION_HEIGHT: u16 = 64;
+const BOTTOM_MARGIN: u16 = 64;
+const VERSION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/version.rle"));
 const BYTES: u32 = WIDTH as u32 * HEIGHT as u32 * 4;
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rle"));
 
@@ -26,7 +30,19 @@ pub(super) fn show<R: Registers, T: Timer>(
         return true;
     }
     let report = display.show(0xad01_2000, || {
-        Frame::decode(WIDTH, HEIGHT, LOGO, ram.scratch(BYTES)?)
+        let bands = [
+            Band {
+                top: (HEIGHT - LOGO_HEIGHT) / 2,
+                height: LOGO_HEIGHT,
+                runs: LOGO,
+            },
+            Band {
+                top: HEIGHT - BOTTOM_MARGIN - VERSION_HEIGHT,
+                height: VERSION_HEIGHT,
+                runs: VERSION,
+            },
+        ];
+        Frame::compose(WIDTH, HEIGHT, &bands, ram.scratch(BYTES)?)
     });
     trace.presentation(&report);
     report.stage == 0 || report.restored
