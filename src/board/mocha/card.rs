@@ -9,15 +9,12 @@ use k0::drivers::mmc::{
 // Only SDR on the firmware's already powered and calibrated bus.
 // No tuning, voltage changes or CAR reparenting during this boot.
 const MODES: &[Mode] = &[HS_SDR, LEGACY];
-const EMMC_MAX_HZ: u32 = 25_500_000;
+
 #[cfg(feature = "sd")]
 const SD_MAX_HZ: u32 = 6_375_000;
 
 pub(super) fn emmc_slot(port: &Sdmmc) -> Slot {
-    tegra::slot(
-        port.width,
-        port.max_hz.unwrap_or(EMMC_MAX_HZ).min(EMMC_MAX_HZ),
-    )
+    tegra::slot(port.width, port.max_hz.unwrap_or(0))
 }
 
 #[cfg(feature = "sd")]

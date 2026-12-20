@@ -1,0 +1,27 @@
+/dts-v1/;
+
+/ {
+    compatible = "xiaomi,mocha", "nvidia,tegra124";
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    car: clock@60006000 {
+        compatible = "nvidia,tegra124-car";
+        reg = <0 0x60006000 0 0x1000>;
+        #clock-cells = <1>;
+        #reset-cells = <1>;
+    };
+
+    // SDMMC4 is the soldered eMMC. No SDIO or removable slot here.
+    mmc@700b0600 {
+        compatible = "nvidia,tegra124-sdhci";
+        reg = <0 0x700b0600 0 0x200>;
+        clocks = <&car 15>;
+        resets = <&car 15>;
+        clock-names = "sdhci";
+        reset-names = "sdhci";
+        bus-width = <8>;
+        non-removable;
+        max-frequency = <25500000>;
+    };
+};

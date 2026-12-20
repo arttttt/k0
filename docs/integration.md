@@ -119,6 +119,7 @@ confirms the handoff. Check the kernel's own output from that point.
 
 ## Build the package from k0 source
 
+Storage builds also need the device tree compiler (`dtc`).
 On a Linux build host use GNU Make, Python 3.9+, stable Rust with Cargo,
 `llvm-objcopy` and `llvm-nm`. From the repository root run
 

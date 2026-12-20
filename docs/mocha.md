@@ -147,10 +147,22 @@ in the Android header have no role in this calculation.
 
 ## Finding eMMC
 
-The [Mocha port](../src/board/mocha/mod.rs) requests eMMC from the
-[firmware tree](../src/linux/fdt.rs) before borrowing the probe buffers in
-`/chosen`. The release DTB is still on disk at that point. The existing
-`k0,boot-source` only locates bytes on the selected medium.
+The [Mocha port](../src/board/mocha/mod.rs) has three distinct trees.
+
+| Tree | Available | Use |
+| --- | --- | --- |
+| [k0 board tree](../src/board/mocha/mocha.dts) | Compiled into storage builds | CAR and soldered eMMC wiring and limits |
+| Firmware DTB | ARM entry register r2 from EBT | Live host constraints, boot request, initramfs bounds and embedded Linux inputs |
+| Signed kit DTB | After reading APP and verifying the kit | Linux hardware description and edited handoff properties |
+
+The inherited entry requires both hardware descriptions to agree on the
+controller and provider. Use the narrower bus and lower ceiling. Firmware
+can restrict the board resources. It cannot grant an extra eMMC host.
+Removable SD still requires the separate inherited socket description.
+The k0 tree contains no Linux policy and never replaces the Linux DTB.
+An independent entry will need to establish powered hardware, supply
+boot inputs and obtain a Linux tree without EBT. Embedding the board
+description alone does not provide that entry.
 
 | Tegra124 host | Board connection | Access by k0 |
 | --- | --- | --- |
@@ -161,7 +173,7 @@ The [Mocha port](../src/board/mocha/mod.rs) requests eMMC from the
 
 The [Tegra124 adapter](../src/hardware/soc/tegra124/sdmmc.rs) accepts a
 single root-bus host with the SDMMC4 window at `0x700b0600` of size
-`0x200`. It checks the compatible string, status, eight wired data lines
+`0x200`. It checks the compatible string, status, one, four or eight wired data lines
 and `non-removable`. The Wi-Fi controller also has `non-removable`.
 Reordering the `mmcN` aliases has no effect.
 

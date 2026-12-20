@@ -43,6 +43,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
     #[cfg(feature = "storage")]
     let describe = |tree: &[u8]| {
         crate::hardware::soc::tegra124::Sdmmc::discover(
+            include_bytes!(concat!(env!("OUT_DIR"), "/board.dtb")),
             tree,
             #[cfg(feature = "sd")]
             [CARD_DETECT_N.number(), SLOT_POWER.number()],

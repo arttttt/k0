@@ -49,7 +49,7 @@ applies to `make ZIMAGE=/path/to/zImage`, `make lint` and `make host-test`.
 A command-line `MODULES=...` replaces the module list for one invocation.
 Remove `out/.config` to return to the defaults. Reselect after a preset
 update to refresh the local copy. Keep keys, version and image paths
-outside the preset. The firmware DTB describes wiring and supplies the
+outside the preset. Storage builds compile the board DTS with `dtc` (or `DTC=/path/to/dtc`). The firmware DTB constrains live hardware and supplies the
 [boot request](docs/boot-plan.md) at runtime.
 
 Without a saved selection the default build has no external Rust dependencies.

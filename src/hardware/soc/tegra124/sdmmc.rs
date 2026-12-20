@@ -35,9 +35,26 @@ impl Sdmmc {
         self.gate
     }
 
-    pub fn discover(tree: &[u8], #[cfg(feature = "sd")] pins: [u32; 2]) -> Hosts {
+    /// The built-in description supplies the upper bound. An inherited
+    /// host must independently resolve to the same validated CAR/window.
+    pub fn onboard(tree: &[u8]) -> Option<Self> {
+        Self::find(tree, BASE, gates::SDMMC4_GATE, None)
+    }
+
+    fn constrained_by(mut self, running: Self) -> Self {
+        self.width = self.width.min(running.width);
+        self.max_hz = match (self.max_hz, running.max_hz) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        self
+    }
+
+    pub fn discover(board: &[u8], tree: &[u8], #[cfg(feature = "sd")] pins: [u32; 2]) -> Hosts {
         Hosts {
-            emmc: Self::find(tree, BASE, gates::SDMMC4_GATE, None),
+            emmc: Self::onboard(board)
+                .zip(Self::onboard(tree))
+                .map(|(port, running)| port.constrained_by(running)),
             #[cfg(feature = "sd")]
             sd: Self::find(tree, SD_BASE, gates::SDMMC3_GATE, Some(pins)),
         }
