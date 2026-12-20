@@ -86,6 +86,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     else:
         cpu.mmio_map(logo.TIMER, 4096, card.timer, None, None, None)
         cpu.mem_map(logo.CAR, 4096)
+        if marked:
+            cpu.mem_map(logo.PMC, 4096)
         cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
         cpu.mem_write(logo.CAR + 0x164, struct.pack("<I", 14))
         if model is not None:
@@ -117,7 +119,9 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if marked:
         nonce = pair.name
         trace, report = release.check_firmware(tree, incoming, nonce, embedded, len(payload))
-        assert int(trace[38], 16) == 2 and int(trace[39], 16) == 4
+        if frame is not None:
+            assert int(trace[38], 16) == 2
+        assert int(trace[39], 16) == 4
         assert 0 < int(trace[33], 16) <= depth
     elif result is not None and case != "valid":
         offset = release.output_offset(tree, b"k0,boot-result", len(result))

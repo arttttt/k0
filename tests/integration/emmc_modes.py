@@ -11,7 +11,7 @@ from unicorn import UC_HOOK_MEM_WRITE
 import normal_boot
 from plan_boot import REQUEST, boot_result, encode, v2_result
 from probe_image import unpack
-from ram_pair import overlay, repack
+from ram_pair import kit_pair, overlay, repack
 import release
 from split_kit import prepare_kits
 
@@ -173,6 +173,10 @@ class FastCard(release.Card):
             expected.add((0, 0, LEGACY))
             assert self.commands.count(18) > 1 and self.changes.count((TIMING, 2)) == 1
         assert self.bus == expected, (self.name, self.bus, self.changes, self.sources)
+        if trace is not None:
+            assert self.name == "no-window"
+            assert [int(t, 16) for t in trace[12:15]] == [8, 2, 40_800_000]
+            assert [int(t, 16) for t in trace[18:20]] == [3, 8]
         if self.name == "cleanup-error":
             assert self.sources == [8, 14, 14] and self.word(VENDOR_MISC) != 0
             assert self.commands.count(0) == 1
@@ -232,6 +236,12 @@ def run(tmp, control):
     boot("hs200", (WIDTH8, 2, HS), plan)
     boot("ddr", (WIDTH8, 1, DDR), plan)
     boot("read-error", (WIDTH8, 2, HS), plan)
+    marked = tmp / "marked"
+    kit_pair(marked, control, tmp / "out/mocha/k0.bin", working,
+             working.record_digest(tmp), True, False, True)
+    normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "valid", None,
+                         split=True, full=True, marked=True,
+                         model=FastCard(disk, "no-window", (WIDTH8, 1, DDR)))
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
     boot("four", (WIDTH4, 2, HS))
