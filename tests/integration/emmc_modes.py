@@ -154,7 +154,9 @@ class FastCard(release.Card):
             assert not self.word(0x2c) & 4 and size == 4
             if self.name in ("cleanup-error", "restore-misc") and reg == VENDOR_MISC and not value:
                 return
-            if reg == VENDOR_CLOCK and value != self.inherited and not self.taps:
+            # Check activation before the sweep writes its first candidate TAP.
+            if (reg == VENDOR_CLOCK and self.word(reg) == self.inherited
+                    and self.source() == FAST_SOURCE and value != self.inherited):
                 trim = self.trim if self.high_speed == 2 else self.ddr_trim
                 assert value >> TAP_SHIFT == self.tap | (trim << (TRIM_SHIFT - TAP_SHIFT))
             if self.name == "restore-clock" and reg == VENDOR_CLOCK and value == self.inherited:
