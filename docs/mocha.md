@@ -272,8 +272,23 @@ invalidate that board host. The host also requires `max-frequency`,
 DDR support requires `k0,ddr-max-hz`. The incoming tree can limit the
 bus width and clock but cannot replace the board profile.
 
-The board checks the GMA drive configuration, clock, command and data pins before granting fast
-timings. Mismatched routing restricts the session to SDR.
+The board checks CLK, CMD and all eight data pins before granting fast
+timings. Mismatched routing restricts the session to SDR. k0 does not
+rewrite the pinmux. The SoC adapter lends the [drive group](../src/drivers/mmc/tegra/drive.rs)
+one register for the duration of the session.
+
+The built-in node requires `k0,drive-ohms` (33 or 50 at 1.8 V).
+The boolean `k0,high-speed-mode` selects HSM. Mocha uses 50 ohms with
+HSM enabled, as in R24.1 `drive_gma`. The static codes from K1 TRM
+table 63 are UP 2 and DN 1. They are independent of the calibration
+offsets. The group must already select the low-impedance driver,
+fastest slew and disabled Schmitt trigger.
+
+With SDCLK gated and the internal clock stable, k0 checks the drive
+settings before powering the comparator. If the calibration engine is
+disabled, k0 saves the original word, applies only the UP, DN and HSM
+fields if needed and checks the result. An enabled engine requires the
+existing drive settings to match. Passive probes never write this group.
 
 For each fast transition k0 gates the card clock while keeping the internal
 clock running, saves the writable controls, sets VREF 7, powers the
@@ -395,7 +410,9 @@ A zero means CMD0. Words 22–24 retain the original command, IRQ and response.
 After an eMMC error, mode change or counted read, the host recovers any
 interrupted transfer. For an orderly HS200 exit it first reduces the
 clock and switches the card to HS. On both fast paths it then gates
-SDCLK, restores and verifies the SDMMC4 source in CAR, vendor clock and
+SDCLK and restores the calibration controls. Once these are confirmed,
+it restores and reads back the original GMA word if changed. It also
+restores and verifies the SDMMC4 source in CAR, vendor clock and
 vendor misc, and clears the active signaling mode. It restarts at the
 identification clock on one line, sends CMD0 and reselects the card.
 Emergency recovery can reset the command and data lines and proceed

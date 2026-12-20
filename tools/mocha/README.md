@@ -907,7 +907,13 @@ For a single-sector probe, calibration stages are 1 (comparator power),
 sample describes the last attempt before cleanup.
 
 For a passive snapshot use `MODULES=storage` and `--trace` alone.
-No SDMMC command is issued. Display probes have priority over slots
+Word 29 is the inherited GMA register. Decode UP at bits 24–20, DN at
+18–14 and HSM at bit 2. A passive probe issues no SDMMC command and
+leaves GMA unchanged. For an active probe, stage 6 requires a confirmed
+board drive profile before calibration. Check word 21 separately for
+the outcome of the transfer and cleanup.
+
+Display probes have priority over slots
 12–19. An active probe reports the last session's counters. A rejection
 can describe a wider attempt at the same timing. Reason 1 means card
 capabilities, 2 host, 3 wiring or rate limit, 4 clock, 5 calibration,
