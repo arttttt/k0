@@ -260,7 +260,7 @@ class Panel(Head):
             assert self.can_read_dc(), (self.case, "unexpected DC write")
         other_gates = self.reg[GATES_L] & ~HOST1X
         super().write(cpu, off, size, value, base)
-        self.reg[GATES_L] |= other_gates
+        self.reg[GATES_L] = (self.reg[GATES_L] & HOST1X) | other_gates
         if base == CAR and off == 0x320:
             self.host_on_at = self.now
             if self.case in AFTER_GATE:
