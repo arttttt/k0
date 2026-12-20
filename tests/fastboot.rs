@@ -165,3 +165,6 @@ fn ram_limit() -> usize {
 
 #[path = "fastboot/device.rs"]
 mod device;
+
+#[path = "fastboot/link.rs"]
+mod link;

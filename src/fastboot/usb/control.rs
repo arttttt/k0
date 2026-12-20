@@ -235,7 +235,11 @@ impl Device<'_> {
                 return Ok(None);
             }
             let mut bus = port.bulk().map_err(Failure::Transport)?;
-            self.transfer(&mut bus, stage)
+            let action = self.transfer(&mut bus, stage)?;
+            if port.reset_pending() {
+                return Err(Failure::Transport(Error::Reset));
+            }
+            Ok(action)
         })();
         if !matches!(result, Ok(None)) {
             self.reset(self.speed);

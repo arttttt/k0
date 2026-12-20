@@ -186,7 +186,12 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
         Ok(length - left)
     }
     pub fn receive(&mut self, out: &mut [u8; 512]) -> Result<usize, Error> {
-        let n = self.transfer(Direction::Out, &[], self.packet)?;
+        let n = match self.transfer(Direction::Out, &[], self.packet) {
+            // A host can leave a configured link idle or switch to EP0.
+            // A confirmed flush lets the next poll prime a fresh OUT.
+            Err(Error::Timeout | Error::SetupPending) if self.observe_events => return Ok(0),
+            result => result?,
+        };
         self.queues.copy_out(&mut out[..n]);
         Ok(n)
     }
