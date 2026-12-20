@@ -253,10 +253,25 @@ this grant. The latter alone says nothing about DDR support on the card.
 Eight lines require the SDHCI capability bit in every timing.
 
 The [SDMMC4 driver](../src/drivers/mmc/tegra/sdmmc4.rs) checks a locked
-fixed PLLP, the inherited source, VREF 7, enabled idle pad calibration
-with offsets 0x0202 and four nonzero, nonsaturated pull codes.
-These checks cannot establish the history of the calibration. The port
-does not change supplies, PLL settings or pad calibration. PLLP /5 is
+fixed PLLP and the initial SDMMC4 source. The chainloaded port still
+requires powered rails, configured pinmux, a live controller out of reset,
+a stable internal clock and the 51 MHz source. An autonomous entry must
+establish those prerequisites. k0 leaves the PLL and rails unchanged.
+
+The [pad driver](../src/drivers/mmc/tegra/pads.rs) takes the pull-up
+and pull-down offsets from the board DTS. With auto-calibration disabled
+it saves the writable controls, gates the card clock while keeping the
+internal clock running, sets VREF 7, powers the comparator and triggers
+one calibration with offsets 2/2. It waits at most 10 ms with a separate
+poll limit. It needs evidence of progress and four nonzero, nonsaturated
+codes before it powers down the comparator. A previously enabled,
+compatible calibration can be borrowed without replacing its read-only
+codes. Periodic calibration, overrides and busy hardware rule out this path.
+On exit k0 restores and checks the writable controls. The generated codes
+are read-only and have no effect once auto-calibration is disabled.
+An unconfirmed restoration bars further card access.
+
+PLLP /5 is
 a Tegra12 tuning point in the same minimum voltage column as 51 MHz in
 R24.1 `tegra12_dvfs.c`. The higher 136 MHz point would need a separate
 core voltage check. Both modes use an 81.6 MHz input. The integer
@@ -294,8 +309,9 @@ read never resumes midway or starts another candidate on that lease.
 See [storage session failure](#storage-session-failure) for shutdown
 order, recovery checks and the one permitted SDR retry.
 
-These fast modes have been exercised in the ARM model. Physical transfer
-rates and calibration values at firmware entry still need measurement.
+The ARM model exercises both timings. On Mocha the passive fastboot probe
+observed disabled calibration and static drive settings. This observation
+applies to that entry path only.
 See the [trace fields](../tools/mocha/README.md#trace-fields) for the actual
 mode and the first rejection.
 

@@ -146,3 +146,121 @@ impl Pads {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const OFFSETS_18V: u32 = 0x0202;
+    const CODES: u32 = 0x1212_1010;
+    const ORIGINAL: u32 = 0xa931_8007;
+
+    #[derive(Default)]
+    struct Bank {
+        control: Cell<u32>,
+        config: Cell<u32>,
+        status: Cell<u32>,
+        completion: Cell<u32>,
+        lost: Cell<Option<usize>>,
+        writes: Cell<u32>,
+    }
+    impl Registers for Bank {
+        fn read(&self, reg: usize) -> u32 {
+            match reg {
+                PAD_CONTROL => self.control.get(),
+                AUTO_CAL_CONFIG => self.config.get(),
+                AUTO_CAL_STATUS => self.status.get(),
+                AUTO_CAL_INTERVAL => 0,
+                _ => unreachable!(),
+            }
+        }
+        fn write(&self, reg: usize, value: u32) {
+            self.writes.set(self.writes.get() + 1);
+            if self.lost.get() == Some(reg) {
+                self.lost.set(None);
+                return;
+            }
+            match reg {
+                PAD_CONTROL => self.control.set(value),
+                AUTO_CAL_CONFIG => {
+                    self.config.set(value & !START);
+                    if value & START != 0 {
+                        self.status.set(self.completion.get());
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Clock(Cell<u32>);
+    impl Timer for Clock {
+        fn now(&self) -> u32 {
+            let time = self.0.get();
+            self.0.set(time.wrapping_add(1));
+            time
+        }
+    }
+
+    #[test]
+    fn reject_invalid_offsets_and_foreign_settings_without_writes() {
+        assert!(Calibration::new(!OFFSETS).is_none());
+        let profile = Calibration::new(OFFSETS_18V).unwrap();
+        let io = Bank::default();
+        io.control.set(ORIGINAL);
+        io.status.set(CODES);
+        let pads = Pads::default();
+        for config in [CAL_ENABLE, START, OVERRIDE, SLEW_OVERRIDE] {
+            io.config.set(config);
+            assert!(pads.prepare(&io, &Clock::default(), profile).is_err());
+        }
+        io.config.set(CAL_ENABLE | OFFSETS_18V);
+        assert!(pads.prepare(&io, &Clock::default(), profile).is_ok());
+        pads.restore(&io).unwrap();
+        assert_eq!(io.writes.get(), 0);
+    }
+
+    #[test]
+    fn restore_retries_each_lost_write_and_keeps_generated_codes_read_only() {
+        for reg in [PAD_CONTROL, AUTO_CAL_CONFIG] {
+            let io = Bank::default();
+            let pads = Pads::default();
+            io.control.set(ORIGINAL);
+            io.completion.set(CODES);
+            pads.prepare(
+                &io,
+                &Clock::default(),
+                Calibration::new(OFFSETS_18V).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(io.control.get(), ORIGINAL & !POWER);
+            io.lost.set(Some(reg));
+            assert_eq!(pads.restore(&io), Err(Error::Controller));
+            pads.restore(&io).unwrap();
+            assert_eq!(io.control.get(), ORIGINAL);
+            assert_eq!(io.config.get(), 0);
+            assert_eq!(io.status.get(), CODES);
+        }
+    }
+
+    #[test]
+    fn timeout_blocks_retry_and_never_races_a_busy_engine() {
+        let profile = Calibration::new(OFFSETS_18V).unwrap();
+        for status in [ACTIVE, CODES, 0x7f7f_7f7f] {
+            let io = Bank::default();
+            let pads = Pads::default();
+            let timer = Clock(Cell::new(u32::MAX - TIMEOUT_US / 2));
+            io.status.set(CODES);
+            io.completion.set(status);
+            assert_eq!(pads.prepare(&io, &timer, profile), Err(Error::Timeout));
+            if status == ACTIVE {
+                let writes = io.writes.get();
+                assert_eq!(pads.restore(&io), Err(Error::Controller));
+                assert_eq!(io.writes.get(), writes);
+                io.status.set(CODES);
+            }
+            pads.restore(&io).unwrap();
+            assert!(!pads.available(&io, profile));
+        }
+    }
+}

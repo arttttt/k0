@@ -21,6 +21,7 @@ VENDOR_CLOCK, VENDOR_MISC, PAD_CONTROL, CAL_CONFIG, CAL_STATUS = 0x100, 0x120, 0
 PLLP_BASE, PLLP_MISC, SOURCE = 0xa0, 0xac, 0x164
 CAL_INTERVAL, CAL_ACTIVE, CAL_START, CAL_ENABLE = 0x1e8, 1 << 31, 1 << 31, 1 << 29
 PAD_POWER, VREF, VREF_MASK = 1 << 31, 7, 0xf
+CAL_OVERRIDE = 1 << 30
 CAL_STEP, OFFSETS, CODES = 1 << 16, 0x0202, 0x12121010
 STATIC_PAD, EBT_MISC = 0xa9318007, 0xffff0099
 INHERITED, SDR_PROFILE = 0x0004d00d, 4 << 24
@@ -51,8 +52,8 @@ class FastCard(release.Card):
         self.exit_fault = False
         self.put(VENDOR_CLOCK, self.inherited)
         self.put(PAD_CONTROL, 7)
-        self.put(CAL_STATUS, 0 if name == "no-codes" else 0x12121010)
-        self.put(CAL_CONFIG, 0 if name == "uncalibrated" else (1 << 29) | 0x0202)
+        self.put(CAL_STATUS, 0 if name == "no-codes" else CODES)
+        self.put(CAL_CONFIG, CAL_OVERRIDE if name == "override" else CAL_ENABLE | OFFSETS)
         self.misc = EBT_MISC if name.startswith("cal-") else 0
         self.calibrations = 0
         self.busy = False
@@ -307,7 +308,7 @@ class FastCard(release.Card):
             assert self.changes[0] == self.changes[-1] == (POWER, 0)
         if self.name == "no-window":
             assert len(self.taps) == 490 and self.changes.count((POWER, 0)) == 2
-        if self.name in ("ddr", "uncalibrated", "over-budget", "no-18"):
+        if self.name in ("ddr", "override", "over-budget", "no-18"):
             assert not self.taps and (POWER, CLASS) not in self.changes
         return self.reads
 
@@ -451,7 +452,7 @@ def run(tmp, control, rails_only):
     boot("cleanup-error", (WIDTH8, 2, HS))
     for name in ("over-budget", "no-window", "switch-error"):
         boot(name, (WIDTH8, 1, DDR))
-    boot("uncalibrated", (0, 0, LEGACY))
+    boot("override", (0, 0, LEGACY))
     boot("no-codes", (0, 0, LEGACY))
     configure("mmc-ddr-1_8v")
     boot("ddr", (WIDTH8, 1, DDR))

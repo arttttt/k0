@@ -27,7 +27,7 @@ pub fn slot(width: Width, max_hz: u32) -> Slot {
     }
 }
 
-/// Tegra K1 TRM 29.7.2. Never change firmware pad calibration.
+/// Tegra K1 TRM 29.7.2. SDR uses the existing delay settings.
 /// Keep the established one-line /8 path on unknown delay settings.
 pub fn emmc(io: &impl Registers, width: Width, max_hz: u32) -> Slot {
     let mut slot = slot(width, max_hz);

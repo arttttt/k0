@@ -89,6 +89,26 @@ from the incoming tree. A future autonomous entry must provide its own
 source for the request and initialize any required resources. The kernel
 receives its matching Linux tree. The private board description stays in k0.
 
+## Hardware initialization
+
+A driver must have a path from the documented reset state to the state
+it uses. The board supplies wiring, clocks, resets, supplies and limits
+through composition. The driver sequences those resources, bounds each
+wait and checks the result before exposing the device. A board-specific
+register snapshot is a test fixture. It must never become the definition
+of a working device.
+
+Keep the entry contract explicit. An autonomous entry owns initialization
+of the resources it grants. A chainloaded entry can borrow a running
+resource after validating its configuration. Record the writable state
+before changing it and define what is restored or transferred at handoff.
+If the previous state cannot be recovered, stop using that resource.
+A passive diagnostic must remain read-only.
+
+Test reset, an already configured device, an incomplete transition and a
+failed restoration separately. Document any missing prerequisite in the
+port until its autonomous initialization path is implemented.
+
 ## Selecting a device mode
 
 Use this pattern when a device can operate in multiple configurations.
