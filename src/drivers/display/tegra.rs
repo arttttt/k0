@@ -120,7 +120,10 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
     }
 
     pub fn video_matches(&self, bank: &state::DcState) -> bool {
-        bank.access == 0 && bank.activation == 0 && bank.scan.matches(self.mode) && self.continuous()
+        bank.access == 0
+            && bank.activation == 0
+            && bank.scan.matches(self.mode)
+            && self.continuous()
     }
 
     /// Read window A without committing any display state.
@@ -144,7 +147,8 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
                 command: active(dc, CMD),
                 outputs: active(dc, OUT),
                 size: active(dc, ACTIVE_SIZE),
-            }.matches(self.mode)
+            }
+            .matches(self.mode)
     }
 
     pub fn show_colors(&mut self) -> Report {

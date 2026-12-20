@@ -89,13 +89,16 @@ pub struct HeadState {
 
 impl HeadState {
     pub fn streaming(&self, left: Host) -> bool {
-        let Some(links) = &self.links else { return false };
+        let Some(links) = &self.links else {
+            return false;
+        };
         let (first, second) = match left {
             Host::A => (&links.a, &links.b),
             Host::B => (&links.b, &links.a),
         };
         let width = self.dc.scan.size & 0xffff;
-        width > 0 && width.is_multiple_of(2)
+        width > 0
+            && width.is_multiple_of(2)
             && first.video(0, width / 2)
             && second.video(width / 2, width / 2)
     }

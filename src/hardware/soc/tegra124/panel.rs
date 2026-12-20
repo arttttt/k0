@@ -57,9 +57,15 @@ impl Clocks {
         // value can grant access. LP receive clocks are needed separately
         // for panel transactions, never issued by this six-register probe.
         let pll = PllD::read(&self.car);
-        if !pll.running() || !pll.feeds_dsi()
+        if !pll.running()
+            || !pll.feeds_dsi()
             || !self.powered(DIS | SOR)
-            || !car::live(&self.car, car::GATES_L, car::RESET_L, car::DISP1 | car::HOST1X)
+            || !car::live(
+                &self.car,
+                car::GATES_L,
+                car::RESET_L,
+                car::DISP1 | car::HOST1X,
+            )
             || !self.dsi_clocks_live()
         {
             return None;
@@ -72,6 +78,9 @@ impl Clocks {
                 Mmio::<0x5440_0000, 0x1000>::take(),
             )
         };
-        Some(Links { b: Link::read(&b), a: Link::read(&a) })
+        Some(Links {
+            b: Link::read(&b),
+            a: Link::read(&a),
+        })
     }
 }

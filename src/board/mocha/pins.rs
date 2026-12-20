@@ -18,18 +18,12 @@ pub struct Line {
 
 impl Line {
     pub fn active(self, sample: Sample) -> Option<bool> {
-        sample.output().map(|high| high == self.high_when_active())
+        sample.output().map(|high| high == self.level(true))
     }
 
-    fn high_when_active(self) -> bool {
-        matches!(self.polarity, Polarity::ActiveHigh)
-    }
-
-    #[cfg(test)]
     pub fn level(self, active: bool) -> bool {
-        active == self.high_when_active()
+        active == matches!(self.polarity, Polarity::ActiveHigh)
     }
-
 }
 
 pub struct Wiring {
@@ -40,10 +34,22 @@ pub struct Wiring {
 }
 
 pub const PANEL: Wiring = Wiring {
-    reset: Line { pin: tegra124::PH3, polarity: Polarity::ActiveLow },
-    vsp: Line { pin: tegra124::PI4, polarity: Polarity::ActiveHigh },
-    vsn: Line { pin: tegra124::PS2, polarity: Polarity::ActiveHigh },
-    backlight_io: Line { pin: tegra124::PBB4, polarity: Polarity::ActiveHigh },
+    reset: Line {
+        pin: tegra124::PH3,
+        polarity: Polarity::ActiveLow,
+    },
+    vsp: Line {
+        pin: tegra124::PI4,
+        polarity: Polarity::ActiveHigh,
+    },
+    vsn: Line {
+        pin: tegra124::PS2,
+        polarity: Polarity::ActiveHigh,
+    },
+    backlight_io: Line {
+        pin: tegra124::PBB4,
+        polarity: Polarity::ActiveHigh,
+    },
 };
 
 /// Logical requests, independent of the provider. A PMIC with no
@@ -87,13 +93,22 @@ mod tests {
     use super::*;
     use k0::drivers::pmic::palmas::Level;
 
-    const OUTPUT_LOW: Sample = Sample { gpio: 0b0011, mux: 0 };
-    const OUTPUT_HIGH: Sample = Sample { gpio: 0b0111, mux: 0 };
+    const OUTPUT_LOW: Sample = Sample {
+        gpio: 0b0011,
+        mux: 0,
+    };
+    const OUTPUT_HIGH: Sample = Sample {
+        gpio: 0b0111,
+        mux: 0,
+    };
 
     #[test]
     fn inverted_reset_uses_the_same_polarity_for_reads_and_writes() {
         let wiring = Wiring {
-            reset: Line { polarity: Polarity::ActiveHigh, ..PANEL.reset },
+            reset: Line {
+                polarity: Polarity::ActiveHigh,
+                ..PANEL.reset
+            },
             ..PANEL
         };
         for (line, asserted, released) in [
@@ -126,7 +141,11 @@ mod tests {
             };
             assert_eq!(requests.panel_requested(), running);
         }
-        let unknown = Requests { reset_asserted: None, vsp_enabled: None, vsn_enabled: None };
+        let unknown = Requests {
+            reset_asserted: None,
+            vsp_enabled: None,
+            vsn_enabled: None,
+        };
         assert!(!unknown.panel_requested());
     }
 }

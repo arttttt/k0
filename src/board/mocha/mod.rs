@@ -77,7 +77,12 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             let mut _ram = _ram;
             #[cfg(feature = "display")]
             clocks.with_display(&timer, |io, dsi, soc| {
-                let display = k0::drivers::display::tegra::Display::new(io, &timer, RESOLUTION.0, RESOLUTION.1);
+                let display = k0::drivers::display::tegra::Display::new(
+                    io,
+                    &timer,
+                    RESOLUTION.0,
+                    RESOLUTION.1,
+                );
                 match _fields.display {
                     DisplayRequest::Inspect => {
                         k0::probe::display::window(display, soc.display_translation(), &mut trace);

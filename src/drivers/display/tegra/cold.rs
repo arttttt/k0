@@ -1,7 +1,9 @@
 //! One frame on an exclusively owned, freshly reset Tegra124 head.
 //! The caller owns a DC-visible, contiguous, coherent physical allocation
 //! until STOP and window disable have been confirmed in the active bank.
-use super::{CMD, POWER, OUT, DSI, ACCESS, ACTIVATE, ENABLE, HEADER, Mode, OPTIONS, WINDOW_A, active, commit};
+use super::{
+    ACCESS, ACTIVATE, CMD, DSI, ENABLE, HEADER, Mode, OPTIONS, OUT, POWER, WINDOW_A, active, commit,
+};
 use crate::drivers::{Registers, Timer, display::Frame};
 
 const STATUS: usize = 4 * 0x037;

@@ -19,7 +19,24 @@ from release import BASE, BOOTARGS, IN_TREE, USB_INITRD, chosen_overlay
 
 GPIO, APB, MUX = 0x6000d000, 0x70000000, 0x70003000
 DSI = (0x54300000, 0x54400000)
-WORDS = (0x0b, 0x10, 0x15, 0x53, 0x54, 0x55)
+POWER, CONTROL, STATUS, GANGED, START, SIZE = 0x0b, 0x10, 0x15, 0x53, 0x54, 0x55
+WORDS = (POWER, CONTROL, STATUS, GANGED, START, SIZE)
+HALF = 768
+RGB888_VIDEO = 0x3032
+
+
+@dataclass
+class Link:
+    start: int
+    power: int = 1
+    control: int = RGB888_VIDEO
+    status: int = 0
+    ganged: int = 1
+    size: int = HALF << 16 | HALF
+
+    def words(self):
+        return self.power, self.control, self.status, self.ganged, self.start, self.size
+
 
 @dataclass(frozen=True)
 class Pin:
@@ -39,35 +56,78 @@ TRISTATE = {"reset-tristate": RESET, "vsp-tristate": VSP, "vsn-tristate": VSN,
 
 LP_A, LP_B = 1 << 19, 1 << 20
 DIS, SOR = 1 << 18, 1 << 17
-NO_DC = ("dc-off", "dc-reset", "dis-off", "host-reset", "host-stuck")
-NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off",
-          "lp-a-off", "lp-b-off", "lp-unknown", "plld-unlocked", "plld-bypass", "plld-off",
-          "plld-output-off", "mux-off")
-RUNNING = ("live", "host-on", "backlight-low", "backlight-tristate", "inputs-disabled")
-CASES = (*RUNNING, "busy", "inactive", "active-stopped", "mode", "shadow-mode", "reset-low",
-         "reset-tristate", "vsp-tristate", "vsn-tristate", "vsp-floating", "vsn-muxed", "stream-off", "same-half", "link-error", *NO_DC, *NO_DSI)
+DSIA, DSIB = 1 << 16, 1 << 18
+POWER_STATUS, CLAMP = PMC + 0x438, PMC + 0x42c
+RESET_L, RESET_H, RESET_U = CAR + 4, CAR + 8, CAR + 12
+GATES_L, GATES_H, GATES_U, GATES_W = CAR + 0x10, CAR + 0x14, CAR + 0x18, CAR + 0x364
+PLLD, MISC = CAR + 0xd0, CAR + 0xdc
+SOURCE_A, SOURCE_B = CAR + 0x620, CAR + 0x624
+PAD = APB + 0x820
+BYPASS, ENABLE, REF_OFF, LOCK, ALT_SOURCE = 1 << 31, 1 << 30, 1 << 29, 1 << 27, 1 << 25
+SLOW, CLOCK, DIV_RESET, LOCK_DETECT = 1 << 31, 1 << 30, 1 << 23, 1 << 22
+DSIB_MODE = 1 << 1
+MODE = 2048 << 16 | 1536
+
+# Captured 44f2cc2b fields. Neither clamps nor DSI registers were recorded.
+ENTRY = {
+    GATES_L: 0x88408131, RESET_L: 0, GATES_H: 0x834100c5, GATES_U: 0x01f42a02,
+    POWER_STATUS: 0x01fec15f, RESET_H: 0x0c000000, RESET_U: 0, GATES_W: 0x083000fc,
+    PLLD: 0x4802840c, MISC: 0x40400910, PAD: DSIB_MODE,
+    SOURCE_A: 6 << 29, SOURCE_B: 12,  # reconstructed from packed sources
+}
+ENTRY_MUX = {RESET: 0x26, VSP: 0x26, VSN: 0x24, BACKLIGHT_IO: 0x24}
+
+NO_DC = ("dc-off", "dc-reset", "dis-off", "host-reset", "host-stuck", "dis-clamped",
+         "power-unreadable", "gates-unreadable")
+PLL_FAULTS = {
+    "plld-unlocked": (PLLD, LOCK), "plld-bypass": (PLLD, BYPASS),
+    "plld-off": (PLLD, ENABLE), "plld-reference": (PLLD, REF_OFF),
+    "alternate": (PLLD, ALT_SOURCE), "plld-output-off": (MISC, CLOCK),
+    "plld-divider-reset": (MISC, DIV_RESET), "slow-mode": (MISC, SLOW),
+    "no-lock-detect": (MISC, LOCK_DETECT),
+}
+CHANGES = {"late-reset": (RESET_U, DSIB), "late-clamp": (CLAMP, SOR),
+           "late-lock-loss": (PLLD, LOCK), "late-gate": (GATES_H, DSIA)}
+NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off", "sor-clamped",
+          "busy", "inactive", "active-stopped", "mode", "shadow-mode", "selector-active",
+          "mux-off", "pad-unreadable", "dsia-unreadable", *PLL_FAULTS, *CHANGES)
+RUNNING = ("live", "host-on", "backlight-low", "backlight-tristate", "inputs-disabled",
+           "lp-a-off", "lp-b-off", "lp-both-off", "lp-unknown", "entry-44f2cc2b")
+CASES = (*RUNNING, "reset-low", "reset-tristate", "vsp-tristate", "vsn-tristate", "vsp-floating",
+         "vsn-muxed", "stream-off", "same-half", "swapped", "link-error", "invalid-power",
+         "invalid-ganged", *NO_DC, *NO_DSI)
 
 
 class Panel(Head):
     def __init__(self, case):
         super().__init__(case, None)
         self.dc = case not in NO_DC
-        self.dsi = self.dc and case not in NO_DSI
+        self.expect_links = self.dc and case not in NO_DSI
+        self.changed = False
         self.seen = set()
         self.reg.update({
-            PMC + 0x438: (DIS | SOR) & ~{"dis-off": DIS, "sor-off": SOR}.get(case, 0),
-            CAR + 0x04: {"dc-reset": DISP1, "host-reset": HOST1X}.get(case, 0),
-            CAR + 0x364: (LP_A | LP_B) & ~{"lp-a-off": LP_A, "lp-b-off": LP_B}.get(case, 0),
-            CAR + 0x620: 10,
-            CAR + 0x624: (7 if case == "lp-unknown" else 6) << 29,
-            CAR + 0xd0: 0 if case == "plld-off" else 1 << 30,
-            CAR + 0xdc: 0 if case == "plld-output-off" else 1 << 30,
-            APB + 0x820: 0 if case == "mux-off" else 2,
+            POWER_STATUS: (DIS | SOR) & ~{"dis-off": DIS, "sor-off": SOR}.get(case, 0),
+            CLAMP: {"dis-clamped": DIS, "sor-clamped": SOR}.get(case, 0),
+            RESET_L: {"dc-reset": DISP1, "host-reset": HOST1X}.get(case, 0),
+            GATES_W: {"lp-a-off": LP_B, "lp-b-off": LP_A, "lp-both-off": 0}.get(case, LP_A | LP_B),
+            SOURCE_A: 10,
+            SOURCE_B: (7 if case == "lp-unknown" else 6) << 29,
+            PLLD: ENTRY[PLLD], MISC: ENTRY[MISC],
+            PAD: 0 if case == "mux-off" else DSIB_MODE,
         })
-        if case == "plld-bypass":
-            self.reg[CAR + 0xd0] |= 1 << 31
-        if case == "plld-unlocked":
-            self.reg[CAR + 0xdc] |= 1 << 22
+        if case in (*NO_DC, *NO_DSI):
+            self.reg[GATES_W] = 0
+        if case == "entry-44f2cc2b":
+            self.reg.update(ENTRY)
+        if case == "selector-active":
+            self.access = 1
+        if case in PLL_FAULTS:
+            reg, bit = PLL_FAULTS[case]
+            self.reg[reg] ^= bit
+        for failure, reg in [("power-unreadable", POWER_STATUS), ("gates-unreadable", GATES_L),
+                             ("dsia-unreadable", GATES_H), ("pad-unreadable", PAD)]:
+            if case == failure:
+                self.reg[reg] = 0xffffffff
         if case == "dc-off":
             self.reg[CAR + 0x10] &= ~DISP1
         if case == "active-stopped":
@@ -92,15 +152,24 @@ class Panel(Head):
                 value = mask if levels[pin] & (1 << i) else 0xff ^ mask
                 self.reg[GPIO + pin.port + i * 0x10] = value
             mux = 0x10 if TRISTATE.get(case) == pin else 0x0a
+            if case == "entry-44f2cc2b":
+                mux = ENTRY_MUX[pin]
             self.reg[MUX + pin.mux] = mux
             self.pins.append(levels[pin] | mux << 8)
-        self.links = [[1, 0x3032, 0, 1, start, 0x03000300] for start in (0, 768)]
+        a, b = Link(start=0), Link(start=HALF)
         if case == "same-half":
-            self.links[1][4] = 0
+            b.start = 0
+        if case == "swapped":
+            a.start, b.start = b.start, a.start
         if case == "stream-off":
-            self.links[0][1] = 0
+            a.control = 0
         if case == "link-error":
-            self.links[1][2] = 0x100
+            b.status = 1 << 8
+        if case == "invalid-power":
+            a.power = 0xffffffff
+        if case == "invalid-ganged":
+            b.ganged = 0xffffffff
+        self.links = a.words(), b.words()
         for base, values in zip(DSI, self.links):
             self.reg.update({base + 4 * word: val for word, val in zip(WORDS, values)})
         self.before = self.reg.copy()
@@ -112,11 +181,39 @@ class Panel(Head):
             cpu.mmio_map(base, 0x4000 if base == DC else 4096,
                          self.read, base, self.write, base)
 
+    def powered(self, mask):
+        return (self.reg[POWER_STATUS] != 0xffffffff and self.reg[POWER_STATUS] & mask == mask
+                and self.reg[CLAMP] & mask == 0)
+
+    def clocked(self, gates, reset, mask):
+        return (self.reg[gates] != 0xffffffff and self.reg[gates] & mask == mask
+                and self.reg[reset] & mask == 0)
+
+    def can_read_dc(self):
+        return self.powered(DIS) and self.clocked(GATES_L, RESET_L, HOST1X | DISP1)
+
+    def can_read_links(self):
+        # Independent oracle at each access, including injected late changes.
+        def streaming(bank):
+            return bank[0x032] == 0x20 and bank[0x402] & (1 << 29) and bank[0x409] == MODE
+
+        return (self.can_read_dc() and self.powered(SOR)
+                and self.clocked(GATES_H, RESET_H, DSIA) and self.clocked(GATES_U, RESET_U, DSIB)
+                and self.reg[PLLD] & (BYPASS | ENABLE | REF_OFF | LOCK | ALT_SOURCE) == ENABLE | LOCK
+                and self.reg[MISC] & (SLOW | CLOCK | DIV_RESET | LOCK_DETECT) == CLOCK | LOCK_DETECT
+                and self.reg[PAD] == DSIB_MODE and not self.access and not self.pending
+                and streaming(self.active) and streaming(self.shadow))
+
     def read(self, cpu, off, size, base):
         if base == DC:
-            assert self.dc, (self.case, "unexpected DC read")
+            assert self.can_read_dc(), (self.case, "unexpected DC read")
+            if self.case in CHANGES and not self.changed:
+                addr, bit = CHANGES[self.case]
+                self.reg[addr] ^= bit
+                self.changed = True
         if base in DSI:
-            assert self.dsi and self.reg[CAR + 0x10] & HOST1X, (self.case, hex(base + off))
+            assert off in {4 * word for word in WORDS}, (self.case, "unexpected DSI register", off)
+            assert self.can_read_links(), (self.case, hex(base + off))
         self.seen.add(base + off)
         return super().read(cpu, off, size, base)
 
@@ -125,14 +222,20 @@ class Panel(Head):
         # transient DC commit, GPIO write or DSI command.
         assert base == CAR or (self.dc and base == DC and off == 4 * ACCESS), (
             self.case, "forbidden MMIO write", hex(base + off))
+        other_gates = self.reg[GATES_L] & ~HOST1X
         super().write(cpu, off, size, value, base)
+        self.reg[GATES_L] |= other_gates
         if self.case == "host-stuck":
             self.reg[CAR + 0x10] &= ~HOST1X
 
     def check(self, trace):
         gated = self.case == "host-stuck" or (self.dc and self.case != "host-on")
         assert self.gates == ([0x320, 0x324] if gated else []), self.case
-        assert self.before == self.reg and self.selector == (self.access, self.header, self.pending)
+        expected_regs = self.before.copy()
+        if self.case in CHANGES:
+            addr, bit = CHANGES[self.case]
+            expected_regs[addr] ^= bit
+        assert expected_regs == self.reg and self.selector == (self.access, self.header, self.pending)
         assert self.active == self.original_active and self.shadow == self.original_shadow
         assert not self.commits and self.armed is None
         required = {GPIO + pin.port + i * 0x10 for pin in TRACE_PINS for i in range(4)}
@@ -140,8 +243,10 @@ class Panel(Head):
         if self.dc:
             snapshot = (0x032, 0x036, ACCESS, ACTIVATE, HEADER, 0x402, 0x409, 0x4e4)
             required.update(DC + 4 * word for word in snapshot)
-        if self.dsi:
+        if self.expect_links:
             required.update(base + 4 * word for base in DSI for word in WORDS)
+        else:
+            assert not any(base + 4 * word in self.seen for base in DSI for word in WORDS), self.case
         assert required <= self.seen, (self.case, required - self.seen)
 
         assert len(trace) == 40
@@ -161,11 +266,11 @@ class Panel(Head):
             words(12, [self.initial[0x032], self.initial[0x036], self.access, self.pending, self.header,
                        self.initial[0x402], self.shadow[0x409], self.initial[0x4e4]])
         words(21, self.pins)
-        if self.dsi:
+        if self.expect_links:
             words(25, self.links[0] + self.links[1])
         words(37, [int(self.case in RUNNING)])
         registers(38, [CAR + 0xdc])
-        words(39, [0x0700000a if self.case == "lp-unknown" else 0x0600000a])
+        words(39, [{"lp-unknown": 0x0700000a, "entry-44f2cc2b": 0x000c0600}.get(self.case, 0x0600000a)])
         assert int(trace[6], 16) != int(trace[20], 16)
         expected[6], expected[20] = trace[6], trace[20]
         for i, (actual, wanted) in enumerate(zip(trace, expected)):

@@ -1,8 +1,8 @@
 //! Clock and power ownership during a firmware handoff.
 use super::mmio::Mmio;
-use k0::drivers::{Registers, Timer};
 #[cfg(feature = "display")]
 use k0::drivers::display::tegra::car;
+use k0::drivers::{Registers, Timer};
 
 // t12x/arapbpm.h, offsets relative to the PMC window at 0x7000e400.
 const PWRGATE_STATUS: usize = 0x38;
@@ -109,7 +109,8 @@ impl Clocks {
     ) {
         const HOST_SETTLE_US: u32 = 10;
         let gates = self.car.read(car::GATES_L);
-        if gates == u32::MAX || gates & car::DISP1 == 0
+        if gates == u32::MAX
+            || gates & car::DISP1 == 0
             || self.car.read(car::RESET_L) & (car::HOST1X | car::DISP1) != 0
             || !self.powered(DIS)
         {
@@ -119,8 +120,12 @@ impl Clocks {
         if gated {
             self.car.write(car::SET_L, car::HOST1X);
         }
-        if car::live(&self.car, car::GATES_L, car::RESET_L, car::HOST1X | car::DISP1)
-            && (!gated || timer.delay(HOST_SETTLE_US))
+        if car::live(
+            &self.car,
+            car::GATES_L,
+            car::RESET_L,
+            car::HOST1X | car::DISP1,
+        ) && (!gated || timer.delay(HOST_SETTLE_US))
             && self.powered(DIS)
         {
             // SAFETY: the display domain and its clocks are accessible until return.
