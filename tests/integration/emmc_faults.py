@@ -120,7 +120,8 @@ class FaultCard(Card):
             if case == "cmd-stuck":
                 assert trace[17] == b"--------"
             else:
-                assert int(trace[17], 16) == cmd[-1] == 13
+                # CMD12 waits for DAT inhibit to clear before another CMD13.
+                assert int(trace[17], 16) == cmd[-1] == 12
         if case == "lost-stop":
             assert cmd.index(0, 1) > cmd.index(12)
 
