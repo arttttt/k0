@@ -1,5 +1,20 @@
 use super::Trace;
-use crate::drivers::display::tegra::state::{HeadState, Inputs};
+use crate::drivers::display::tegra::{car, state::{DcState, HeadState, Inputs, Link}};
+use crate::drivers::gpio::tegra::Sample;
+
+/// Optional raw samples in the Mocha diagnostic format. Absence leaves a
+/// blank slot. Logical interpretation belongs to the board.
+pub struct PanelPins {
+    pub reset: Option<Sample>,
+    pub vsp: Option<Sample>,
+    pub vsn: Option<Sample>,
+    pub backlight_io: Option<Sample>,
+}
+
+pub enum Stream {
+    Running,
+    Unknown,
+}
 use crate::drivers::{Registers, Timer, display::tegra::Display};
 
 pub fn inspect<R: Registers, T: Timer>(
@@ -7,7 +22,7 @@ pub fn inspect<R: Registers, T: Timer>(
     active: bool,
     trace: &mut Trace<'_>,
 ) {
-    trace.record_many(12, display.snapshot());
+    trace.dc_state(display.snapshot());
     if active {
         let r = display.show_colors();
         trace.record_many(
@@ -29,35 +44,42 @@ pub fn window<R: Registers, T: Timer>(
 }
 
 impl Trace<'_> {
-    pub fn panel_state(&mut self, inputs: Inputs, head: Option<HeadState>) {
-        self.record_many(
-            7,
-            [
-                inputs.reset_h,
-                inputs.reset_u,
-                inputs.gates_w,
-                inputs.plld,
-                inputs.pad,
-            ],
-        );
-        // Slots 21–24 are part of the panel-state trace format.
-        let pins = inputs.pins.map(|sample| (sample.mux << 8) | sample.gpio);
-        self.record_many(21, [pins.reset, pins.vsp, pins.vsn, pins.backlight_io]);
-        let running = head.as_ref().is_some_and(|h| h.streaming(&inputs));
-        self.record(37, u32::from(running));
-        let [a, b] = inputs.lp_sources.map(|v| ((v >> 29) << 8) | (v & 255));
-        self.record_many(38, [inputs.plld_misc, a | b << 16]);
+    fn dc_state(&mut self, dc: DcState) {
+        self.record_many(12, [
+            dc.scan.command, dc.power, dc.access, dc.activation,
+            dc.header, dc.scan.outputs, dc.scan.size, dc.background,
+        ]);
+    }
+
+    fn link_state(&mut self, slot: usize, link: Link) {
+        self.record_many(slot, [
+            link.power, link.control, link.status, link.ganged, link.start, link.size,
+        ]);
+    }
+
+    pub fn panel_state(&mut self, inputs: Inputs, head: Option<HeadState>, pins: PanelPins, stream: Stream) {
+        self.record_many(7, [
+            inputs.reset_h, inputs.reset_u, inputs.gates_w, inputs.plld.base, inputs.pad,
+        ]);
+        for (index, sample) in [pins.reset, pins.vsp, pins.vsn, pins.backlight_io].into_iter().enumerate() {
+            if let Some(sample) = sample {
+                self.record(21 + index, (sample.mux << 8) | sample.gpio);
+            }
+        }
+        self.record(37, u32::from(matches!(stream, Stream::Running)));
+        let [a, b] = inputs.lp_sources.map(|v| ((v >> car::SOURCE_SHIFT) << 8) | (v & car::LP_DIVISOR));
+        self.record_many(38, [inputs.plld.misc, a | b << 16]);
         if let Some(head) = head {
-            self.record_many(12, head.registers);
-            if let Some([a, b]) = head.links {
-                self.record_many(25, a.0);
-                self.record_many(31, b.0);
+            self.dc_state(head.dc);
+            if let Some(links) = head.links {
+                self.link_state(25, links.a);
+                self.link_state(31, links.b);
             }
         }
     }
 
-    pub fn display_state(&mut self, snapshot: [u32; 8], translation: [u32; 3]) {
-        self.record_many(12, snapshot);
+    pub fn display_state(&mut self, snapshot: DcState, translation: [u32; 3]) {
+        self.dc_state(snapshot);
         self.record_many(21, translation);
     }
 

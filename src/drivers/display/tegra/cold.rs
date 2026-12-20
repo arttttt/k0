@@ -1,19 +1,15 @@
 //! One frame on an exclusively owned, freshly reset Tegra124 head.
 //! The caller owns a DC-visible, contiguous, coherent physical allocation
 //! until STOP and window disable have been confirmed in the active bank.
-use super::{ACCESS, ACTIVATE, ENABLE, HEADER, Mode, OPTIONS, WINDOW_A, active, commit};
+use super::{CMD, POWER, OUT, DSI, ACCESS, ACTIVATE, ENABLE, HEADER, Mode, OPTIONS, WINDOW_A, active, commit};
 use crate::drivers::{Registers, Timer, display::Frame};
 
-const CMD: usize = 4 * 0x032;
-const POWER: usize = 4 * 0x036;
 const STATUS: usize = 4 * 0x037;
 const MASK: usize = 4 * 0x038;
 const EVENTS: usize = 4 * 0x039;
-const OUT: usize = 4 * 0x402;
 const FRAME_END: u32 = 1 << 1;
 const FAULT: u32 = (1 << 8) | (1 << 14);
 const WATCH: u32 = FRAME_END | FAULT;
-const DSI: u32 = 1 << 29;
 const GENERAL_AND_A: u32 = 3;
 
 #[derive(Debug, PartialEq, Eq)]

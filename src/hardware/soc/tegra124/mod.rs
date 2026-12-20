@@ -1,6 +1,15 @@
 //! Clock and power ownership during a firmware handoff.
 use super::mmio::Mmio;
 use k0::drivers::{Registers, Timer};
+#[cfg(feature = "display")]
+use k0::drivers::display::tegra::car;
+
+// t12x/arapbpm.h, offsets relative to the PMC window at 0x7000e400.
+const PWRGATE_STATUS: usize = 0x38;
+#[cfg(feature = "display")]
+const CLAMP_STATUS: usize = 0x2c;
+#[cfg(feature = "display")]
+const DIS: u32 = 1 << 18;
 
 #[cfg(feature = "display")]
 mod panel;
@@ -52,11 +61,12 @@ impl Clocks {
             self.car.read(0x04),
             self.car.read(0x14),
             self.car.read(0x18),
-            self.pmc.read(0x38),
+            self.pmc.read(PWRGATE_STATUS),
             self.car.read(0x164),
         ]
     }
 
+    #[cfg(feature = "storage")]
     fn live(&self, mask: u32) -> bool {
         self.car.read(0x10) & !self.car.read(0x04) & mask == mask
     }
@@ -80,31 +90,45 @@ impl Clocks {
     }
 
     #[cfg(feature = "display")]
+    fn powered(&self, mask: u32) -> bool {
+        let status = self.pmc.read(PWRGATE_STATUS);
+        status != u32::MAX && status & mask == mask && self.pmc.read(CLAMP_STATUS) & mask == 0
+    }
+
+    #[cfg(feature = "display")]
+    fn dsi_clocks_live(&self) -> bool {
+        car::live(&self.car, car::GATES_H, car::RESET_H, car::DSIA)
+            && car::live(&self.car, car::GATES_U, car::RESET_U, car::DSIB)
+    }
+
+    #[cfg(feature = "display")]
     pub fn with_display(
         &mut self,
         timer: &impl Timer,
         run: impl FnOnce(&mut DisplayA, bool, &Self),
     ) {
-        const HOST1X: u32 = 1 << 28;
-        if !self.live(1 << 27)
-            || self.car.read(0x04) & HOST1X != 0
-            || self.pmc.read(0x38) & (1 << 18) == 0
+        const HOST_SETTLE_US: u32 = 10;
+        let gates = self.car.read(car::GATES_L);
+        if gates == u32::MAX || gates & car::DISP1 == 0
+            || self.car.read(car::RESET_L) & (car::HOST1X | car::DISP1) != 0
+            || !self.powered(DIS)
         {
             return;
         }
-        let gated = !self.live(HOST1X);
+        let gated = gates & car::HOST1X == 0;
         if gated {
-            self.car.write(0x320, HOST1X);
+            self.car.write(car::SET_L, car::HOST1X);
         }
-        if !gated || (self.live(HOST1X) && timer.delay(10)) {
-            let dsi = self.car.read(0x14) & !self.car.read(0x08) & (1 << 16) != 0
-                && self.car.read(0x18) & !self.car.read(0x0c) & (1 << 18) != 0;
+        if car::live(&self.car, car::GATES_L, car::RESET_L, car::HOST1X | car::DISP1)
+            && (!gated || timer.delay(HOST_SETTLE_US))
+            && self.powered(DIS)
+        {
             // SAFETY: the display domain and its clocks are accessible until return.
             let mut io = unsafe { DisplayA::take() };
-            run(&mut io, dsi, self);
+            run(&mut io, self.dsi_clocks_live(), self);
         }
         if gated {
-            self.car.write(0x324, HOST1X);
+            self.car.write(car::CLEAR_L, car::HOST1X);
         }
     }
 }

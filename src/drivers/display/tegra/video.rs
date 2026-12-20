@@ -4,27 +4,19 @@
 //! Keep the clocks and supplies active on failure until both hosts are safe.
 use super::{
     Mode,
+    dsi::{self, CONTROL, GANGED, IDLE, POWER, RGB888_FOUR_LANES, SIZE, START, STATUS, VIDEO},
     command::{self, Commands, Link},
 };
 use crate::drivers::{Registers, Timer};
 
 // DSI word offsets.
-const POWER: usize = 0x0b;
 const HOST: usize = 0x0f;
-const CONTROL: usize = 0x10;
 const SOL: usize = 0x11;
 const THRESHOLD: usize = 0x12;
 const TRIGGER: usize = 0x13;
-const STATUS: usize = 0x15;
 const SEQUENCE: usize = 0x23;
 const LENGTH: usize = 0x34;
 const TALLY: usize = 0x46;
-const GANGED: usize = 0x53;
-const START: usize = 0x54;
-const SIZE: usize = 0x55;
-const RGB888: u32 = (3 << 12) | (3 << 4);
-const VIDEO: u32 = RGB888 | (1 << 1);
-const IDLE: u32 = 1 << 10;
 
 // Each enabled 10-bit slot specifies the data type and a length index.
 const fn packet(id: u32, length: u32) -> u32 {
@@ -94,7 +86,7 @@ impl Plan {
             (HOST, 1 << 5),
             (SOL, self.delay),
             (START, start),
-            (SIZE, self.half << 16 | self.half),
+            (SIZE, dsi::half_widths(self.half)),
         ]
         .into_iter()
         .chain((SEQUENCE..).zip(EVENTS))
@@ -102,7 +94,7 @@ impl Plan {
     }
 
     fn stage(&self, io: &impl Registers, link: Link) -> Result<(), Error> {
-        write(io, link, CONTROL, RGB888)?;
+        write(io, link, CONTROL, RGB888_FOUR_LANES)?;
         for (reg, value) in self.registers(link) {
             write(io, link, reg, value)?;
         }
@@ -110,11 +102,11 @@ impl Plan {
     }
 
     fn verify(&self, io: &impl Registers, link: Link) -> Result<(), Error> {
-        if io.read(4 * POWER) != 1
+        if io.read(4 * POWER) != dsi::POWER_ENABLE
             || io.read(4 * CONTROL) != VIDEO
-            || io.read(4 * GANGED) != 1
+            || io.read(4 * GANGED) != dsi::GANGED_ENABLE
             || io.read(4 * TRIGGER) != 0
-            || io.read(4 * STATUS) & 0x31f != 0
+            || io.read(4 * STATUS) & (dsi::FIFO_FAULT | dsi::RX_COUNT) != 0
             || io.read(4 * TALLY) & 0x00ff_ffff != 0
         {
             return Err(Error::State(link));
@@ -148,8 +140,8 @@ pub fn start(
     Commands::new(a, b, timer).map_err(Error::Command)?;
     plan.stage(a, Link::A)?;
     plan.stage(b, Link::B)?;
-    write(a, Link::A, GANGED, 1)?;
-    write(b, Link::B, GANGED, 1)?;
+    write(a, Link::A, GANGED, dsi::GANGED_ENABLE)?;
+    write(b, Link::B, GANGED, dsi::GANGED_ENABLE)?;
     write(a, Link::A, CONTROL, VIDEO)?;
     write(b, Link::B, CONTROL, VIDEO)?;
     plan.verify(a, Link::A)?;
@@ -158,7 +150,7 @@ pub fn start(
 
 fn wait_idle(io: &impl Registers, timer: &impl Timer, link: Link) -> Result<(), Error> {
     if !timer.wait(|| io.read(4 * STATUS) & IDLE != 0)
-        || io.read(4 * STATUS) & 0x71f != IDLE
+        || io.read(4 * STATUS) & (IDLE | dsi::FIFO_FAULT | dsi::RX_COUNT) != IDLE
         || io.read(4 * TRIGGER) != 0
     {
         return Err(Error::Idle(link));
@@ -175,12 +167,12 @@ fn restore_lp(io: &impl Registers, timer: &impl Timer, link: Link) -> Result<(),
     if !timer.delay(300) {
         return Err(Error::Timer(link));
     }
-    write(io, link, POWER, 1)?;
+    write(io, link, POWER, dsi::POWER_ENABLE)?;
     if !timer.delay(5000) {
         return Err(Error::Timer(link));
     }
     io.write(4 * HOST, (1 << 20) | (2 << 12) | 3);
-    write(io, link, CONTROL, 1)?;
+    write(io, link, CONTROL, dsi::HOST_ENABLE)?;
     wait_idle(io, timer, link)
 }
 
@@ -196,8 +188,8 @@ pub fn stop(
     let plan = Plan::new(mode)?;
     plan.verify(a, Link::A)?;
     plan.verify(b, Link::B)?;
-    write(a, Link::A, CONTROL, RGB888)?;
-    write(b, Link::B, CONTROL, RGB888)?;
+    write(a, Link::A, CONTROL, RGB888_FOUR_LANES)?;
+    write(b, Link::B, CONTROL, RGB888_FOUR_LANES)?;
     wait_idle(a, timer, Link::A)?;
     wait_idle(b, timer, Link::B)?;
     write(b, Link::B, GANGED, 0)?;

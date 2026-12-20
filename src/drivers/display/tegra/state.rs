@@ -1,97 +1,102 @@
-//! Read-only evidence about a firmware display. No observation here grants
-//! exclusive ownership of the panel supplies.
-use crate::drivers::{Registers, gpio::tegra::Sample};
-
-/// Named signals keep the board wiring and its sampled state in sync.
-#[derive(Clone, Copy)]
-pub struct PanelSignals<T> {
-    pub reset: T,
-    pub vsp: T,
-    pub vsn: T,
-    pub backlight_io: T,
-}
-
-impl<T> PanelSignals<T> {
-    pub fn map<U>(self, mut read: impl FnMut(T) -> U) -> PanelSignals<U> {
-        PanelSignals {
-            reset: read(self.reset),
-            vsp: read(self.vsp),
-            vsn: read(self.vsn),
-            backlight_io: read(self.backlight_io),
-        }
-    }
-}
+//! Read-only evidence about the controller and DSI hosts.
+//! Wiring, power ownership and trace slot numbers belong to callers.
+use super::{DSI, Host, car::PllD, dsi};
+use crate::drivers::Registers;
 
 pub struct Inputs {
     pub reset_h: u32,
     pub reset_u: u32,
     pub gates_w: u32,
     pub lp_sources: [u32; 2],
-    pub plld: u32,
-    pub plld_misc: u32,
+    pub plld: PllD,
     pub pad: u32,
-    pub pins: PanelSignals<Sample>,
 }
 
 impl Inputs {
-    pub fn links_accessible(&self) -> bool {
-        const LP: u32 = (1 << 19) | (1 << 20);
-        // Reject bypass, missing reference, alternate DSI source and
-        // a missing lock when lock detection is enabled.
-        self.gates_w != u32::MAX
-            && self.gates_w & LP == LP
-            && self.lp_sources.iter().all(|v| matches!(v >> 29, 0 | 2 | 6))
-            && self.plld & 0xe200_0000 == 1 << 30
-            && self.plld_misc & (1 << 30) != 0
-            && (self.plld_misc & (1 << 22) == 0 || self.plld & (1 << 27) != 0)
-            && self.pad != u32::MAX
-            && self.pad & 2 != 0
-    }
-
-    pub fn panel_requested(&self) -> bool {
-        // A running panel can have its backlight turned off.
-        self.pins.reset.output() == Some(true)
-            && self.pins.vsp.output() == Some(true)
-            && self.pins.vsn.output() == Some(true)
+    pub fn dsib_routed(&self) -> bool {
+        const DSIB_MODE: u32 = 1 << 1;
+        self.pad != u32::MAX && self.pad & DSIB_MODE != 0
     }
 }
 
-pub struct Link(pub [u32; 6]);
+pub struct Scan {
+    pub command: u32,
+    pub outputs: u32,
+    pub size: u32,
+}
+
+impl Scan {
+    pub(super) fn matches(&self, mode: u32) -> bool {
+        const COMMAND_MODE: u32 = 3 << 5;
+        const CONTINUOUS: u32 = 1 << 5;
+        self.command & COMMAND_MODE == CONTINUOUS
+            && self.outputs != u32::MAX
+            && self.outputs & DSI != 0
+            && self.size == mode
+    }
+}
+
+pub struct DcState {
+    pub scan: Scan,
+    pub power: u32,
+    pub access: u32,
+    pub activation: u32,
+    pub header: u32,
+    pub background: u32,
+}
+
+pub struct Link {
+    pub power: u32,
+    pub control: u32,
+    pub status: u32,
+    pub ganged: u32,
+    pub start: u32,
+    pub size: u32,
+}
 
 impl Link {
     pub fn read(io: &impl Registers) -> Self {
-        Self([0x0b, 0x10, 0x15, 0x53, 0x54, 0x55].map(|reg| io.read(4 * reg)))
+        Self {
+            power: io.read(4 * dsi::POWER),
+            control: io.read(4 * dsi::CONTROL),
+            status: io.read(4 * dsi::STATUS),
+            ganged: io.read(4 * dsi::GANGED),
+            start: io.read(4 * dsi::START),
+            size: io.read(4 * dsi::SIZE),
+        }
     }
 
     fn video(&self, start: u32, columns: u32) -> bool {
-        let [power, control, status, ganged, offset, size] = self.0;
-        // RGB888, four lanes, DC A, video enabled, host mode disabled.
-        power & 1 != 0
-            && control & 0x3_333f == 0x3032
-            && status & 0x300 == 0
-            && ganged & 1 != 0
-            && offset == start
-            && size == columns << 16 | columns
+        self.power == dsi::POWER_ENABLE
+            && self.control & dsi::VIDEO_FIELDS == dsi::VIDEO
+            && self.status & dsi::FIFO_FAULT == 0
+            && self.ganged == dsi::GANGED_ENABLE
+            && self.start == start
+            && self.size == dsi::half_widths(columns)
     }
 }
 
+pub struct Links {
+    pub a: Link,
+    pub b: Link,
+}
+
 pub struct HeadState {
-    pub registers: [u32; 8],
-    pub continuous: bool,
-    pub links: Option<[Link; 2]>,
+    pub dc: DcState,
+    /// Present only on a matching continuous video mode in both DC banks.
+    pub links: Option<Links>,
 }
 
 impl HeadState {
-    pub fn streaming(&self, inputs: &Inputs) -> bool {
-        let width = self.registers[6] & 0xffff;
-        self.continuous
-            && inputs.panel_requested()
-            && width > 0
-            && width.is_multiple_of(2)
-            && self.registers[0] & 0x60 == 0x20
-            && self.registers[5] & (1 << 29) != 0
-            && self.links.as_ref().is_some_and(|[left, right]| {
-                left.video(0, width / 2) && right.video(width / 2, width / 2)
-            })
+    pub fn streaming(&self, left: Host) -> bool {
+        let Some(links) = &self.links else { return false };
+        let (first, second) = match left {
+            Host::A => (&links.a, &links.b),
+            Host::B => (&links.b, &links.a),
+        };
+        let width = self.dc.scan.size & 0xffff;
+        width > 0 && width.is_multiple_of(2)
+            && first.video(0, width / 2)
+            && second.video(width / 2, width / 2)
     }
 }

@@ -16,6 +16,11 @@ mod release;
 #[cfg(feature = "verify")]
 mod tree;
 
+#[cfg(feature = "display")]
+const RESOLUTION: (u16, u16) = (1536, 2048);
+#[cfg(feature = "display")]
+const LEFT_HOST: k0::drivers::display::tegra::Host = k0::drivers::display::tegra::Host::A;
+
 const MEMORY: MemoryMap = MemoryMap {
     ram_start: 0x8000_0000,
     image_limit: 0x8800_0000,
@@ -53,8 +58,17 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
 
             #[cfg(feature = "display")]
             if _fields.display == DisplayRequest::PanelState {
-                let (power, head) = clocks.panel_state(&timer, pins::PANEL, (1536, 2048));
-                trace.panel_state(power, head);
+                use k0::probe::display::Stream;
+                let (samples, requests) = pins::PANEL.observe(|pin| clocks.sample_pin(pin));
+                let (inputs, head) = clocks.panel_state(&timer, RESOLUTION);
+                let stream = if requests.panel_requested()
+                    && head.as_ref().is_some_and(|h| h.streaming(LEFT_HOST))
+                {
+                    Stream::Running
+                } else {
+                    Stream::Unknown
+                };
+                trace.panel_state(inputs, head, samples, stream);
                 trace.after_display(timer.now());
                 return;
             }
@@ -63,7 +77,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             let mut _ram = _ram;
             #[cfg(feature = "display")]
             clocks.with_display(&timer, |io, dsi, soc| {
-                let display = k0::drivers::display::tegra::Display::new(io, &timer, 1536, 2048);
+                let display = k0::drivers::display::tegra::Display::new(io, &timer, RESOLUTION.0, RESOLUTION.1);
                 match _fields.display {
                     DisplayRequest::Inspect => {
                         k0::probe::display::window(display, soc.display_translation(), &mut trace);

@@ -1,0 +1,33 @@
+//! Tegra124 DSI word indices and fields from t12x/ardsi.h.
+//! RD_DATA is intentionally absent. Reading it consumes FIFO contents.
+pub const POWER: usize = 0x0b;
+pub const CONTROL: usize = 0x10;
+pub const STATUS: usize = 0x15;
+pub const GANGED: usize = 0x53;
+pub const START: usize = 0x54;
+pub const SIZE: usize = 0x55;
+
+pub const POWER_ENABLE: u32 = 1;
+pub const GANGED_ENABLE: u32 = 1;
+pub const HOST_ENABLE: u32 = 1;
+const VIDEO_ENABLE: u32 = 1 << 1;
+const DC_SOURCE: u32 = 1 << 2;
+const VIDEO_DCS: u32 = 1 << 3;
+const LANES: u32 = 3 << 4;
+const TX_TRIGGER: u32 = 3 << 8;
+const DATA_FORMAT: u32 = 3 << 12;
+const VIRTUAL_CHANNEL: u32 = 3 << 16;
+pub const VIDEO_FIELDS: u32 = HOST_ENABLE | VIDEO_ENABLE | DC_SOURCE | VIDEO_DCS
+    | LANES | TX_TRIGGER | DATA_FORMAT | VIRTUAL_CHANNEL;
+pub const RGB888_FOUR_LANES: u32 = (3 << 12) | ((4 - 1) << 4);
+pub const VIDEO: u32 = RGB888_FOUR_LANES | VIDEO_ENABLE;
+
+pub const FIFO_FAULT: u32 = (1 << 9) | (1 << 8);
+#[cfg(feature = "panel")]
+pub const IDLE: u32 = 1 << 10;
+#[cfg(feature = "panel")]
+pub const RX_COUNT: u32 = 0x1f;
+
+pub fn half_widths(columns: u32) -> u32 {
+    (columns << 16) | columns
+}

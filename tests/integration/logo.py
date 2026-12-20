@@ -43,6 +43,7 @@ class Head:
             CAR + 0x14: 0 if case == "dsi-a-off" else 1 << 16,
             CAR + 0x18: 0 if case == "dsi-b-off" else 1 << 18,
             CAR + 0x164: 14, PMC + 0x438: 1 << 18,
+            PMC + 0x42c: 0,  # CLAMP_STATUS
             MC + 0x010: 0xffffffff, MC + 0x228: 0xffffffff,
             MC + 0x240: 1 << 31 if case == "translated" else 0,
         }

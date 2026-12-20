@@ -2,6 +2,13 @@
 use crate::drivers::{Registers, Timer};
 
 pub mod car;
+mod dsi;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Host {
+    A,
+    B,
+}
 
 #[cfg(feature = "panel")]
 pub mod calibration;
@@ -45,6 +52,11 @@ const WINDOW_A: [usize; 16] = [
 ];
 
 // Display register indices are in words.
+const CMD: usize = 4 * 0x032;
+const POWER: usize = 4 * 0x036;
+const OUT: usize = 4 * 0x402;
+const ACTIVE_SIZE: usize = 4 * 0x409;
+const DSI: u32 = 1 << 29;
 const ACCESS: usize = 4 * 0x040;
 const ACTIVATE: usize = 4 * 0x041;
 const HEADER: usize = 4 * 0x042;
@@ -90,18 +102,25 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         }
     }
 
-    pub fn snapshot(&self) -> [u32; 8] {
-        [
-            4 * 0x032,
-            4 * 0x036,
-            ACCESS,
-            ACTIVATE,
-            HEADER,
-            4 * 0x402,
-            4 * 0x409,
-            BACKGROUND,
-        ]
-        .map(|reg| self.io.read(reg))
+    /// Read the bank selected on entry, without changing its selector.
+    pub fn snapshot(&self) -> state::DcState {
+        let dc = &*self.io;
+        state::DcState {
+            scan: state::Scan {
+                command: dc.read(CMD),
+                outputs: dc.read(OUT),
+                size: dc.read(ACTIVE_SIZE),
+            },
+            power: dc.read(POWER),
+            access: dc.read(ACCESS),
+            activation: dc.read(ACTIVATE),
+            header: dc.read(HEADER),
+            background: dc.read(BACKGROUND),
+        }
+    }
+
+    pub fn video_matches(&self, bank: &state::DcState) -> bool {
+        bank.access == 0 && bank.activation == 0 && bank.scan.matches(self.mode) && self.continuous()
     }
 
     /// Read window A without committing any display state.
@@ -121,9 +140,11 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         let dc = &*self.io;
         dc.read(ACCESS) == 0
             && dc.read(ACTIVATE) == 0
-            && active(dc, 4 * 0x032) & 0x60 == 0x20
-            && active(dc, 4 * 0x402) & (1 << 29) != 0
-            && active(dc, 4 * 0x409) == self.mode
+            && state::Scan {
+                command: active(dc, CMD),
+                outputs: active(dc, OUT),
+                size: active(dc, ACTIVE_SIZE),
+            }.matches(self.mode)
     }
 
     pub fn show_colors(&mut self) -> Report {

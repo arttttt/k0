@@ -3,31 +3,23 @@
 //! The owner supplies calibrated, powered, settled hosts with empty TX
 //! FIFOs and keeps their clocks on throughout the borrow. These registers
 //! alone cannot establish calibration, panel power or exclusive ownership.
+pub use super::Host as Link;
+use super::dsi::{self, FIFO_FAULT, HOST_ENABLE, IDLE, RX_COUNT};
 use crate::drivers::{Registers, Timer, display::panel::DisplayCommandSetWriter};
 
 // Tegra DSI register numbers are word offsets.
 const WR_DATA: usize = 4 * 0x0a;
-const POWER: usize = 4 * 0x0b;
+const POWER: usize = 4 * dsi::POWER;
 const HOST_CONTROL: usize = 4 * 0x0f;
-const CONTROL: usize = 4 * 0x10;
+const CONTROL: usize = 4 * dsi::CONTROL;
 const TRIGGER: usize = 4 * 0x13;
-const STATUS: usize = 4 * 0x15;
+const STATUS: usize = 4 * dsi::STATUS;
 const TALLY: usize = 4 * 0x46;
-const GANGED: usize = 4 * 0x53;
+const GANGED: usize = 4 * dsi::GANGED;
 
-const HOST_ENABLE: u32 = 1;
 const CRC_RESET: u32 = 1 << 20;
 const LP_WRITE: u32 = (2 << 12) | (1 << 1) | 1; // Host trigger, CS and ECC.
 const HOST_TRIGGER: u32 = 1 << 1;
-const IDLE: u32 = 1 << 10;
-const FIFO_FAULT: u32 = (1 << 9) | (1 << 8);
-const RX_COUNT: u32 = 0x1f;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Link {
-    A,
-    B,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
@@ -64,7 +56,7 @@ fn idle(io: &impl Registers) -> Result<bool, Step> {
 }
 
 fn ready(io: &impl Registers) -> Result<(), Step> {
-    if io.read(POWER) != 1 {
+    if io.read(POWER) != dsi::POWER_ENABLE {
         return Err(Step::Power);
     }
     // VC0, one LP data lane, host FIFO, no video, BTA or HS transfer.

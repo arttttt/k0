@@ -122,8 +122,13 @@ pub fn audit(car: &impl Registers, pixel_hz: u32) -> Result<Rates, Error> {
     let lane_bits_per_second = (product / div) * HZ_PER_KHZ + (product % div) * HZ_PER_KHZ / div;
     // 24 bits / 8 lanes. Require full payload capacity and allow only
     // the upward rounding to a whole MHz requested by DRM tegra/dsi.c.
-    let need = pixel_hz.checked_mul(BITS_PER_PIXEL_PER_LANE).ok_or(Error::Rate)?;
-    if need == 0 || lane_bits_per_second < need || product > need.div_ceil(HZ_PER_MHZ) * HZ_PER_KHZ * div {
+    let need = pixel_hz
+        .checked_mul(BITS_PER_PIXEL_PER_LANE)
+        .ok_or(Error::Rate)?;
+    if need == 0
+        || lane_bits_per_second < need
+        || product > need.div_ceil(HZ_PER_MHZ) * HZ_PER_KHZ * div
+    {
         return Err(Error::Rate);
     }
     Ok(Rates {
@@ -239,7 +244,10 @@ mod tests {
         *car.reg(OSC) = (5 << 28) | (1 << 26); // 38.4 MHz / 2
         car.set_plld(537, 16, 0);
         assert_eq!(audit(&car, MODE), Err(Error::Rate)); // 644.4 MHz
-        assert_eq!(audit(&car, 214_800_000).unwrap().lane_bits_per_second, 644_400_000);
+        assert_eq!(
+            audit(&car, 214_800_000).unwrap().lane_bits_per_second,
+            644_400_000
+        );
     }
 
     #[test]
@@ -260,7 +268,11 @@ mod tests {
             (P_MISC, P_LOCK_DETECT, Error::LowPower),
             (D_BASE, PLL_CONTROL, Error::Pll),
             (D_BASE, DSIA_SOURCE, Error::Source),
-            (D_MISC, OUTPUT_AND_LOCK_DETECT | DIV_RESET | SLOW_MODE, Error::Pll),
+            (
+                D_MISC,
+                OUTPUT_AND_LOCK_DETECT | DIV_RESET | SLOW_MODE,
+                Error::Pll,
+            ),
             (DISPLAY, SOURCE, Error::Source),
             (GATES_W, BOTH_LP, Error::LowPower),
             (LP_A, LP_FIELDS, Error::LowPower),
