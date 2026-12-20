@@ -1,7 +1,7 @@
 //! Single-attempt partition tail. Only model disks implement StateIo.
 use super::{Binding, Kit, Policy, Record, StateIo, Ticket, crc32, gpt, plan};
 use crate::{
-    config::source::BootSource,
+    config::{request::TrialState, source::BootSource},
     fs,
     loader::release::{
         plan::{Admission, Control},
@@ -15,7 +15,8 @@ const ALIGN_SECTORS: u32 = 4096 / 512;
 const SUPERBLOCK: u32 = 1024 / 512;
 
 pub trait Watchdog {
-    fn ready(&self) -> bool;
+    /// Check both timer availability and support for this exact period.
+    fn ready(&self, period_ms: u32) -> bool;
     /// Success leaves a live watchdog for Linux. Failure guarantees it is off.
     fn arm(&mut self, period_ms: u32) -> bool;
 }
@@ -24,8 +25,22 @@ pub trait Watchdog {
 /// A signed plan alone cannot opt in or choose where to write.
 #[derive(Clone, Copy)]
 pub struct Tail<'a> {
-    pub partition: &'a str,
-    pub watchdog_ms: core::num::NonZeroU32,
+    partition: &'a str,
+    watchdog_ms: core::num::NonZeroU32,
+}
+
+impl<'a> Tail<'a> {
+    pub fn requested(
+        state: Option<TrialState>,
+        partition: &'a str,
+        watchdog_ms: core::num::NonZeroU32,
+    ) -> Option<Self> {
+        let TrialState::AppTailV1 = state?;
+        Some(Self {
+            partition,
+            watchdog_ms,
+        })
+    }
 }
 
 pub struct AppTail<'a, W> {
@@ -169,10 +184,12 @@ impl<'a, D: StateIo, W: Watchdog> Control<D> for AppTail<'a, W> {
             return Ok(unavailable);
         };
         Ok(match token.phase(disk)? {
-            Some(Phase::Fresh) if self.watchdog.ready() => Admission::Pending {
-                token,
-                watchdog_ms: tail.watchdog_ms,
-            },
+            Some(Phase::Fresh) if self.watchdog.ready(tail.watchdog_ms.get()) => {
+                Admission::Pending {
+                    token,
+                    watchdog_ms: tail.watchdog_ms,
+                }
+            }
             Some(Phase::Fresh) => Admission::Skip(Reason::Watchdog),
             Some(Phase::Spent) => Admission::Skip(Reason::Exhausted),
             Some(Phase::Confirmed) => Admission::Ready,
@@ -186,6 +203,12 @@ impl<'a, D: StateIo, W: Watchdog> Control<D> for AppTail<'a, W> {
         token: Self::Token,
         period_ms: u32,
     ) -> Result<Option<Reason>, D::Error> {
+        if self
+            .tail
+            .is_none_or(|t| t.partition != token.partition || t.watchdog_ms.get() != period_ms)
+        {
+            return Ok(Some(Reason::Unavailable));
+        }
         if !token.advance(disk, Phase::Spent)? {
             return Ok(Some(Reason::Commit));
         }
@@ -197,13 +220,14 @@ impl<'a, D: StateIo, W: Watchdog> Control<D> for AppTail<'a, W> {
 /// active signed plan so a ticket cannot confirm a superseded installation.
 pub fn confirm<D: StateIo>(
     disk: &mut D,
-    partition: &str,
+    tail: Tail<'_>,
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     ticket: &[u8],
     running: Kit,
     healthy_before_deadline: bool,
 ) -> Result<bool, D::Error> {
+    let partition = tail.partition;
     if !healthy_before_deadline || source.partition() != partition {
         return Ok(false);
     }

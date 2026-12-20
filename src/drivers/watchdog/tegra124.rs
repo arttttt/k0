@@ -29,6 +29,11 @@ pub fn available(timer5: &impl Registers, wdt0: &impl Registers) -> bool {
     timer5.read(PTV) == 0 && wdt0.read(CFG) == 0 && wdt0.read(STATUS) & ENABLED == 0
 }
 
+/// Validate before committing a durable trial attempt.
+pub fn supports_period(period_ms: u32) -> bool {
+    period_ms.is_multiple_of(MS_PER_SECOND) && (1..=255).contains(&(period_ms / MS_PER_SECOND))
+}
+
 /// Four expirations, each after 'seconds' ticks of the quarter-second timer.
 /// A successful return transfers a running counter, without an extra ping.
 pub fn start(
@@ -40,7 +45,7 @@ pub fn start(
         return Err(Failure::Uncertain);
     }
     let seconds = period_ms / MS_PER_SECOND;
-    if !(1..=255).contains(&seconds) || !period_ms.is_multiple_of(MS_PER_SECOND) {
+    if !supports_period(period_ms) {
         return Err(Failure::Inactive);
     }
     let tick = ENABLE | PERIODIC | RELOAD;
@@ -112,7 +117,9 @@ mod tests {
     fn invalid_period_or_failed_timer_never_starts() {
         let mut timer = Bank::default();
         let mut wdt = Bank::default();
-        for ms in [0, 999, 1500, 256_000] {
+        assert!(supports_period(1000) && supports_period(255_000));
+        for ms in [0, 999, 1500, 12_500, 256_000, 300_000] {
+            assert!(!supports_period(ms));
             assert_eq!(start(&mut timer, &mut wdt, ms), Err(Failure::Inactive));
         }
         timer.drop_config = true;

@@ -140,4 +140,16 @@ def check_plans(tmp, control, key, working, trial):
     normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
                          "valid", None, split=True, full=True)
     plan.unlink()
+    # The same k0 must work with a different GPT, path and signed label.
+    other = root / "boot/next"
+    other.parent.mkdir(exist_ok=True)
+    publish(other, encode(root, key, 5, "OS-B", working.path))
+    request = 'k0,signed-plan; k0,boot-source = "OS-B", "/boot/next"; k0,handoff = <2>;'
+    changed = overlay(unpack(base)[2], request)
+    (pair / "control.img").write_bytes(repack(base, kernel, changed))
+    (pair / "k0.img").write_bytes(repack(base, payload, changed))
+    normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
+                         "valid", None, split=True, full=True, label="OS-B")
+    other.unlink()
+    print("OS-B /boot/next handoff verified without K0BR", flush=True)
     print("Signed plan, manual override and rejected substitutions verified", flush=True)

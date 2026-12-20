@@ -156,6 +156,9 @@ pub fn load<D: ReadBlocks, O>(
 ) -> Result<Option<O>, D::Error> {
     let mut raw = [0; SIZE];
     report.reason(Reason::Plan);
+    if !report.accepts(source.partition()) {
+        return Ok(None);
+    }
     let Some((plan, forced)) = read(disk, source, policy, &mut raw)? else {
         return Ok(None);
     };

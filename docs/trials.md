@@ -21,8 +21,12 @@ boot. Mocha stays read-only even with `k0,trial-state = "app-tail-v1";`.
 
 The model supplies the allowed GPT label and watchdog period together.
 The request and signed plan must both match that label. A second model
-uses `OS-B` and 12 seconds to test admission only. K0BR v1 cannot describe
-this source, so that test stops before writing state or arming a timer.
+uses `OS-B` and 12 seconds. K0BR v1 cannot describe that source. The test
+checks rejection before I/O, then exercises the state protocol directly
+on a synthetic disk, including debit, watchdog start and confirmation.
+The Tegra124 timer accepts whole seconds from 1 through 255. The model
+checks this before admitting a pending attempt. An unsupported period
+leaves both records intact.
 
 Use the [split test inputs](../tools/mocha/README.md#split-kit-model),
 LLVM, LLD and a plain Android v0 RAM control image with a distinct initramfs.

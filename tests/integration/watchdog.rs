@@ -85,8 +85,8 @@ impl<'a> Pair<'a> {
     }
 }
 impl Watchdog for Pair<'_> {
-    fn ready(&self) -> bool {
-        tegra124::available(&self.timer, &self.wdt)
+    fn ready(&self, ms: u32) -> bool {
+        tegra124::supports_period(ms) && tegra124::available(&self.timer, &self.wdt)
     }
 
     fn arm(&mut self, ms: u32) -> bool {

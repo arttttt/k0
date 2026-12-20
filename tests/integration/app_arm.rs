@@ -9,10 +9,11 @@ use k0::{
         request::{Profile, TrialState},
         source::BootSource,
     },
+    formats::k0br::KitSource,
     linux::chosen,
     loader::release::{
         Policy, plan,
-        report::{KitSource, Report},
+        report::Report,
         trial::{
             Kit, StateIo,
             app::{self, AppTail, Tail},
@@ -35,10 +36,8 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 const APP: u32 = 2048;
-const MOCHA_TAIL: Tail<'static> = Tail {
-    partition: "APP",
-    watchdog_ms: core::num::NonZeroU32::new(30_000).unwrap(),
-};
+const MOCHA_LABEL: &str = "APP";
+const MOCHA_PERIOD_MS: u32 = 30_000;
 const LAST: u32 = 0x0747bfff;
 const VOLUME: usize = 64 * 2048;
 const STAGING: usize = 16 * 1024 * 1024;
@@ -51,14 +50,16 @@ const MISSING_OPT_IN: u32 = 6;
 const LATE: u32 = 7;
 const READBACK_FAILED: u32 = 8;
 const OTHER_PORT: u32 = 9;
-const OTHER_TAIL: Tail<'static> = Tail {
-    partition: "OS-B",
-    watchdog_ms: core::num::NonZeroU32::new(12_000).unwrap(),
-};
+const OTHER_CONFIRM: u32 = 10;
+const FRACTIONAL_PERIOD: u32 = 11;
+const EXCESSIVE_PERIOD: u32 = 12;
+const OTHER_LABEL: &str = "OS-B";
+const OTHER_PERIOD_MS: u32 = 12_000;
 
 struct Disk<'a> {
     data: &'a mut [Block; VOLUME + 4],
     op: u32,
+    reads: usize,
     flushed: &'a Cell<bool>,
     readback: &'a Cell<u8>,
 }
@@ -68,6 +69,7 @@ impl ReadBlocks for Disk<'_> {
         LAST + 1
     }
     fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), ()> {
+        self.reads += 1;
         let index = match lba {
             1 => VOLUME,
             2 => VOLUME + 1,
@@ -142,31 +144,27 @@ pub extern "C" fn simulate_trial(
     let mut disk = Disk {
         data,
         op,
+        reads: 0,
         flushed: &Cell::new(false),
         readback: &readback,
     };
-    // A second port exercises the same tail protocol. It has no K0BR v1
-    // mapping, so stop at admission before staging or consuming a ticket.
-    if op == OTHER_PORT {
-        use plan::{Admission, Control};
-        let source = BootSource::new(OTHER_TAIL.partition, "/boot/next", None).unwrap();
-        let mut control = AppTail {
-            tail: Some(MOCHA_TAIL),
-            watchdog: watchdog::Pair::new(op, &readback),
-        };
-        assert!(matches!(
-            control.inspect(&mut disk, &source, &config.signed, &policy),
-            Ok(Admission::Skip(_))
-        ));
-        control.tail = Some(OTHER_TAIL);
-        return match control.inspect(&mut disk, &source, &config.signed, &policy) {
-            Ok(Admission::Pending { watchdog_ms, .. }) => watchdog_ms.get(),
-            Ok(Admission::Skip(_)) => 0,
-            _ => panic!(),
-        };
-    }
-    let source = BootSource::new(MOCHA_TAIL.partition, "/kernels/plan.bin", None).unwrap();
-    if matches!(op, CONFIRM | LATE) {
+    let state = (op != MISSING_OPT_IN).then_some(TrialState::AppTailV1);
+    let other = matches!(op, OTHER_PORT | OTHER_CONFIRM);
+    let (label, path) = if other {
+        (OTHER_LABEL, "/boot/next")
+    } else {
+        (MOCHA_LABEL, "/kernels/plan.bin")
+    };
+    let ms = match op {
+        OTHER_PORT | OTHER_CONFIRM => OTHER_PERIOD_MS,
+        FRACTIONAL_PERIOD => 12_500,
+        EXCESSIVE_PERIOD => 300_000,
+        _ => MOCHA_PERIOD_MS,
+    };
+    let period = core::num::NonZeroU32::new(ms).unwrap();
+    let source = BootSource::new(label, path, None).unwrap();
+    let tail = Tail::requested(state, label, period);
+    if matches!(op, CONFIRM | LATE | OTHER_CONFIRM) {
         let kit = Kit {
             archive: output[41..73].try_into().unwrap(),
             descriptor: output[73..105].try_into().unwrap(),
@@ -174,7 +172,7 @@ pub extern "C" fn simulate_trial(
         return u32::from(
             app::confirm(
                 &mut disk,
-                MOCHA_TAIL.partition,
+                tail.unwrap(),
                 &source,
                 &policy,
                 &output[..41],
@@ -185,11 +183,44 @@ pub extern "C" fn simulate_trial(
         );
     }
     let mut report = Report::new(Profile::Dev, Some(KitSource::EmmcApp));
-    let state = (op != MISSING_OPT_IN).then_some(TrialState::AppTailV1);
     let mut control = AppTail {
-        tail: state.map(|TrialState::AppTailV1| MOCHA_TAIL),
+        tail,
         watchdog: watchdog::Pair::new(op, &readback),
     };
+    if op == OTHER_PORT {
+        use plan::{Admission, Control};
+        // An incompatible report must stop selection before any disk I/O.
+        assert!(
+            plan::load(
+                &mut disk,
+                &source,
+                &policy,
+                &mut report,
+                &mut control,
+                |_, _, _| -> Result<Option<()>, ()> { panic!() }
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(disk.reads, 0);
+        // Exercise the state protocol in isolation. No K0BR v1 is emitted.
+        control.tail = Tail::requested(state, MOCHA_LABEL, period);
+        assert!(matches!(
+            control.inspect(&mut disk, &source, &config.signed, &policy),
+            Ok(Admission::Skip(_))
+        ));
+        control.tail = tail;
+        return match control.inspect(&mut disk, &source, &config.signed, &policy) {
+            Ok(Admission::Pending { token, watchdog_ms }) => {
+                let ms = watchdog_ms.get();
+                assert_eq!(control.commit(&mut disk, token, ms), Ok(None));
+                config.watchdog = control.watchdog.snapshot();
+                ms
+            }
+            Ok(Admission::Skip(_)) => 0,
+            _ => panic!(),
+        };
+    }
     let result = plan::load(
         &mut disk,
         &source,

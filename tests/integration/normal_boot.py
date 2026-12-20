@@ -31,7 +31,7 @@ class BootDisplay(logo.Head):
 
 
 def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
-             result=None, fault_block=None):
+             result=None, fault_block=None, label="APP"):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
@@ -44,7 +44,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     tree = release.chosen_overlay(tmp, tree, initrd, BOOTARGS)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
-    card = release.Card(disk, case == "io", fault_block)
+    card = release.Card(disk, case == "io", fault_block, label=label)
     halted = case == "stuck-restore"
     if not halted:
         cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)

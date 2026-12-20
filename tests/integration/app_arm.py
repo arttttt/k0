@@ -24,7 +24,11 @@ MIB = 1024 * 1024
 SIZE = 64 * MIB
 A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
-BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE, READBACK, OTHER_PORT = range(10)
+(BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE,
+ READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD) = range(13)
+REPORT_BYTES = 128
+WATCHDOG_REGS = struct.Struct("<III")
+OTHER_SECONDS = 12
 
 
 def record(plan, sequence):
@@ -92,13 +96,18 @@ def run(tmp, control):
     plan = encode(root, signer, 2, "APP", working.path, trial.path, limit=1)
     path.write_bytes(plan)
     fresh, spent, confirmed = [record(plan, i) for i in range(3)]
+    alternate = encode(root, signer, 3, "OS-B", working.path, trial.path, limit=1)
+    (root / "boot").mkdir(exist_ok=True)
+    (root / "boot/next").write_bytes(alternate)
     disk = release.make_volume(tmp, sectors=A//512) + bytes(MIB)
     disk[A:A+512] = disk[B:B+512] = fresh
     disk = bytes(disk)
     check_profiles(tmp, control, payload, image, plan, disk, True)
+
     def headers(label):
         tables = release.tables(SIZE//512, label)
         return b"".join(bytes(tables[i]) for i in (1, 2, 0x0747bfff, 0x0747bfdf))
+
     binary, entry = compile_model(tmp, Path(__file__).with_suffix(".rs"))
 
     def start(pair, operation=BOOT, payload=b"", patch=None):
@@ -109,7 +118,7 @@ def run(tmp, control):
         cpu.mem_map(SCRATCH, 16*MIB)
         cpu.mem_write(BASE, binary)
         cpu.mem_write(DISK, disk)
-        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation == OTHER_PORT else "APP"))
+        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation in (OTHER_PORT, OTHER_CONFIRM) else "APP"))
         for offset, data in zip((A, B), pair, strict=True):
             cpu.mem_write(DISK+offset, data)
         if patch:
@@ -117,7 +126,7 @@ def run(tmp, control):
         cpu.mem_protect(DISK, A, UC_PROT_READ)
         cpu.mem_protect(DISK+SIZE, 4096, UC_PROT_READ)
         if operation == OTHER_PORT:
-            cpu.mem_write(CONFIG, key + bytes(128 + 3 * 4) + payload)
+            cpu.mem_write(CONFIG, key + bytes(REPORT_BYTES + WATCHDOG_REGS.size) + payload)
         else:
             cpu.mem_write(CONFIG, key+payload)
         for reg, value in ((UC_ARM_REG_R0, DISK), (UC_ARM_REG_R1, CONFIG), (UC_ARM_REG_R2, SCRATCH),
@@ -128,13 +137,19 @@ def run(tmp, control):
         after = tuple(bytes(cpu.mem_read(DISK+offset, 512)) for offset in (A, B))
         result = bytes(cpu.mem_read(CONFIG+32, 128))
         flag = cpu.reg_read(UC_ARM_REG_R0)
+        registers = WATCHDOG_REGS.unpack(cpu.mem_read(CONFIG+len(key)+REPORT_BYTES, WATCHDOG_REGS.size))
         if operation == OTHER_PORT:
-            assert after == pair and result == bytes(128)
-            return flag
-        if operation in (CONFIRM, LATE):
+            assert result == bytes(REPORT_BYTES)
+            if flag:
+                assert registers == (watchdog.ENABLE | watchdog.PERIODIC | watchdog.RELOAD,
+                                     watchdog.PMC_TO_CAR | (OTHER_SECONDS << 4) | watchdog.TIMER5,
+                                     watchdog.ENABLED)
+            else:
+                assert registers == (0, 0, 0)
+            return flag, after
+        if operation in (CONFIRM, LATE, OTHER_CONFIRM):
             print(f"confirmation accepted={flag}", flush=True)
         else:
-            registers = struct.unpack("<III", cpu.mem_read(CONFIG+32+128, 12))
             if flag:
                 watchdog.check_handoff(registers, struct.unpack_from(">I", result, 84)[0])
             else:
@@ -143,10 +158,15 @@ def run(tmp, control):
             print(f"operation={operation} armed={flag} role={result[6]} reason={result[7]}", flush=True)
         return flag, after, result
 
-    for label, limit, period in (("OS-B", 1, 12000), ("APP", 1, 0), ("OS-B", 2, 0)):
+    for label, limit in (("APP", 1), ("OS-B", 2)):
         signed = encode(root, signer, 3, label, working.path, trial.path, limit=limit)
-        assert start((record(signed, 0),) * 2, OTHER_PORT, signed) == period
-    print("OS-B model accepts its own single-attempt plan and 12 s deadline", flush=True)
+        before = (record(signed, 0),) * 2
+        assert start(before, OTHER_PORT, signed) == (0, before)
+    ready, used, done = [record(alternate, i) for i in range(3)]
+    assert start((ready, ready), OTHER_PORT, alternate) == (OTHER_SECONDS * 1000, (ready, used))
+    identity = sha256(alternate).digest() + alternate[8:16][::-1] + bytes([1]) + alternate[448:512]
+    assert start((ready, used), OTHER_CONFIRM, identity)[:2] == (1, (done, used))
+    print("OS-B model verified debit, 12 s watchdog and confirmation", flush=True)
 
     initial = fresh, fresh
     attempt = fresh, spent
@@ -175,6 +195,8 @@ def run(tmp, control):
     boot(charged, 1, 7)
     boot(promoted, 2)
     boot(initial, 1, 8, NO_WATCHDOG)
+    boot(initial, 1, 8, FRACTIONAL_PERIOD)
+    boot(initial, 1, 8, EXCESSIVE_PERIOD)
     boot(initial, 1, 6, NO_OPT_IN)
     boot(initial, 1, 8, ARM_FAILED, after=attempt)
     boot(initial, 0, 9, FLUSH_FAILED, after=attempt)

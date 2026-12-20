@@ -107,14 +107,14 @@ def tables(sectors=SECTORS, label="APP"):
 class Card:
     """Counted eMMC PIO and single-block SD. Only MMIO accesses cross into Python."""
 
-    def __init__(self, disk, fault, fault_block=None, *, sd=False):
+    def __init__(self, disk, fault, fault_block=None, *, sd=False, label="APP"):
         self.sd = sd
         self.transfer_clock = 0x0407 if sd else 0x0107
         self.disk, self.fault = disk, fault
         self.fault_block = fault_block
         self.sectors, remainder = divmod(len(disk), 512)
         assert not remainder
-        self.blocks = tables(self.sectors)
+        self.blocks = tables(self.sectors, label)
         self.commands, self.clocks, self.resets = [], [], []
         self.reads_by_open = []
         self.remaining = self.count = self.reads = self.lba = 0

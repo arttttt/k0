@@ -1,5 +1,6 @@
 //! K0BR v1. Only authenticated plan fields may identify a requested kit.
 use crate::config::request::{Profile, RESULT_SIZE};
+use crate::formats::k0br::{EMBEDDED_LNX, KitSource};
 use sha2::{Digest, Sha256};
 
 type Hash = [u8; 32];
@@ -28,13 +29,6 @@ pub enum Reason {
     Commit = 9,
 }
 
-/// The port must establish this mapping before requesting a v1 report.
-#[derive(Clone, Copy)]
-#[repr(u8)]
-pub enum KitSource {
-    EmmcApp = 1,
-}
-
 pub struct Report {
     bytes: Bytes,
     source: Option<KitSource>,
@@ -46,6 +40,10 @@ impl Report {
         bytes[7] = Reason::Media as u8;
         bytes[82] = profile as u8;
         Self { bytes, source }
+    }
+
+    pub(super) fn accepts(&self, partition: &str) -> bool {
+        self.source.is_none_or(|s| s.matches(partition))
     }
 
     pub(super) fn requested(&mut self, plan: &[u8; super::plan::SIZE], role: Role, kit: Hash) {
@@ -75,7 +73,6 @@ impl Report {
     }
 
     pub fn embedded(&self, kernel: &[u8]) -> Bytes {
-        const EMBEDDED_LNX: u8 = 2;
         self.encode(EMBEDDED_LNX, Role::Embedded, Sha256::digest(kernel).into())
     }
 
