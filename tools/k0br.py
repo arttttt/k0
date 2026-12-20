@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 PROPERTY = Path("/sys/firmware/devicetree/base/chosen/k0,boot-result")
 # Header, generation, actual and plan hashes, trial fields, requested hash, reserved.
-V1 = struct.Struct(">4s5BQ32s32s4BI32s8s")
+V1 = struct.Struct(">4s4BQ32s32s4BI32s8s")
 APP, LNX = 1, 2
 EMBEDDED, WORKING, TRIAL = range(3)
 ROLES = ("embedded", "working", "trial")
@@ -53,7 +53,8 @@ class Report(NamedTuple):
 
 def decode(data):
     if len(data) != V1.size:
-        raise ValueError(f"expected {V1.size} bytes, got {len(data)}")
+        size = str(len(data)) if len(data) < V1.size else "more"
+        raise ValueError(f"expected {V1.size} bytes, got {size}")
     if not any(data):
         raise ValueError("no report (empty k0,boot-result)")
     magic, version, *fields, reserved = V1.unpack(data)
@@ -70,6 +71,10 @@ def decode(data):
         raise ValueError("unknown profile or reason")
     if (r.source == LNX) != (r.role == EMBEDDED):
         raise ValueError("source and role disagree")
+    if r.limit and r.requested != TRIAL:
+        raise ValueError("attempt limit without a requested trial")
+    if r.role == TRIAL and r.reason:
+        raise ValueError("trial selected with a fallback reason")
     if r.requested == 0:
         if r.source != LNX or r.generation or r.limit or any(r.plan_hash + r.requested_hash):
             raise ValueError("inconsistent empty plan")
@@ -78,7 +83,7 @@ def decode(data):
     if r.reason == 0 and (r.source != APP or r.role != r.requested or r.actual_hash != r.requested_hash):
         raise ValueError("selected kit does not match the request")
     if r.attempt:
-        if (r.reason or r.role != TRIAL or r.attempt > r.limit or not r.watchdog_ms):
+        if r.reason or r.role != TRIAL or r.attempt > r.limit or not r.watchdog_ms:
             raise ValueError("inconsistent pending trial")
     elif r.watchdog_ms:
         raise ValueError("watchdog period without a pending attempt")

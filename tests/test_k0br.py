@@ -97,7 +97,7 @@ class BootReport(unittest.TestCase):
             self.assertNotIn(b"Traceback", missing.stderr)
         good = report(pending=True)
         invalid = [b"", bytes(128), good[:-1], good + b"x"]
-        for offset, value in [(0, 0), (4, 2), (5, 2), (6, 9), (7, 99), (80, 2),
+        for offset, value in [(0, 0), (4, 2), (5, 2), (6, 9), (7, 99), (7, 4), (80, 2),
                               (80, 0), (82, 2), (83, 0), (88, 0), (127, 1)]:
             bad = good.copy()
             bad[offset] = value
