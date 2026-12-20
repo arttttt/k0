@@ -326,7 +326,7 @@ mod tests {
         shadow: RefCell<[u32; 0x810]>,
         frame: Cell<u32>,
         case: Case,
-        stop_stalled: Cell<bool>,
+        stalled_commit: Cell<Option<u32>>,
     }
 
     impl Registers for Dc {
@@ -359,7 +359,7 @@ mod tests {
             }
             if reg == ACTIVATE && value < 256 {
                 assert_eq!(s[reg / 4], value << 8);
-                if s[CMD / 4] == 0 && self.stop_stalled.get() {
+                if s[CMD / 4] == 0 && self.stalled_commit.get() == Some(value) {
                     s[reg / 4] = value;
                     return;
                 }
@@ -388,28 +388,36 @@ mod tests {
 
     #[test]
     fn failed_stop_preserves_frame_fault_through_repeated_cleanup() {
-        for (case, expected) in [(Case::Normal, None), (Case::Underflow, Some(Error::Frame))] {
-            let dc = Dc {
-                active: RefCell::new([0; 0x810]),
-                shadow: RefCell::new([0; 0x810]),
-                frame: Cell::new(0),
-                case,
-                stop_stalled: Cell::new(true),
-            };
-            let timer = Tick(Cell::new(0));
-            let setup = Setup::new(MODE, 1, 512, 256, 0x8400_0000).unwrap();
-            let Err(Failure::Pending(pending)) = run(&dc, &timer, setup, |_| Light::Off) else {
-                panic!("expected stop timeout")
-            };
-            assert_eq!(pending.cause, Error::StopUnconfirmed);
-            assert_eq!(pending.presentation_error, expected);
-            let pending = pending.retry(&timer, || true).err().unwrap();
-            assert_ne!(dc.active.borrow()[OPTIONS / 4], 0);
-            dc.stop_stalled.set(false);
-            dc.shadow.borrow_mut()[ACTIVATE / 4] = 0;
-            assert_eq!(pending.retry(&timer, || true).ok(), Some(expected));
-            assert_eq!(dc.active.borrow()[OPTIONS / 4], 0);
-            assert_eq!(dc.active.borrow()[POWER / 4], 0);
+        const GENERAL: u32 = 1;
+        const ORIGINAL_EVENTS: u32 = 1;
+        for mask in [GENERAL_AND_A, GENERAL] {
+            for (case, expected) in [(Case::Normal, None), (Case::Underflow, Some(Error::Frame))] {
+                let dc = Dc {
+                    active: RefCell::new([0; 0x810]),
+                    shadow: RefCell::new([0; 0x810]),
+                    frame: Cell::new(0),
+                    case,
+                    stalled_commit: Cell::new(Some(mask)),
+                };
+                dc.write(EVENTS, ORIGINAL_EVENTS);
+                let timer = Tick(Cell::new(0));
+                let setup = Setup::new(MODE, 1, 512, 256, 0x8400_0000).unwrap();
+                let Err(Failure::Pending(pending)) = run(&dc, &timer, setup, |_| Light::Off) else {
+                    panic!("expected stop timeout")
+                };
+                assert_eq!(pending.cause, Error::StopUnconfirmed);
+                assert_eq!(pending.presentation_error, expected);
+                let pending = pending.retry(&timer, || true).err().unwrap();
+                assert_eq!(dc.active.borrow()[OPTIONS / 4] != 0, mask == GENERAL_AND_A);
+                assert_ne!(dc.active.borrow()[POWER / 4], 0);
+                dc.stalled_commit.set(None);
+                dc.shadow.borrow_mut()[ACTIVATE / 4] = 0;
+                assert_eq!(pending.retry(&timer, || true).ok(), Some(expected));
+                assert_eq!(dc.active.borrow()[OPTIONS / 4], 0);
+                assert_eq!(dc.active.borrow()[POWER / 4], 0);
+                assert_eq!(dc.read(EVENTS), ORIGINAL_EVENTS);
+                assert_eq!(dc.read(HEADER), 0);
+            }
         }
     }
 
@@ -431,7 +439,7 @@ mod tests {
                 shadow: RefCell::new([0; 0x810]),
                 frame: Cell::new(0),
                 case,
-                stop_stalled: Cell::new(case == Case::StopTimeout),
+                stalled_commit: Cell::new((case == Case::StopTimeout).then_some(GENERAL_AND_A)),
             };
             if case == Occupied {
                 dc.active.borrow_mut()[CMD / 4] = 0x20;

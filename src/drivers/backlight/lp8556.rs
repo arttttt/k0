@@ -416,11 +416,11 @@ mod tests {
         let mut io = Device::new(0x85);
         let timer = Clock::default();
         let light = enable(&mut io, &timer, config(0x85), Pwm::Unknown, || true).unwrap();
-        const LED_FAULT: u8 = 1 << 3;
-        light.bus.sticky_status = LED_FAULT;
+        const LED_OPEN: u8 = 1 << 7; // TI SNVS871M §8.6.1.3, OPEN
+        light.bus.sticky_status = LED_OPEN;
         light.disable().unwrap();
         assert_eq!(io.regs[0], 0);
-        assert_eq!(io.read(0x2c, STATUS), Ok(LED_FAULT));
+        assert_eq!(io.read(0x2c, STATUS), Ok(LED_OPEN));
     }
 
     #[test]
