@@ -45,11 +45,13 @@ fn slot(raw: &[u8]) -> Option<Slot<'_>> {
     })
 }
 struct Plan<'a> {
+    bytes: &'a [u8; SIZE],
     working: Slot<'a>,
     trial: Option<Slot<'a>>,
 }
 
-fn parse<'a>(raw: &'a [u8; SIGNED], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
+fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
+    let raw = bytes.first_chunk::<SIGNED>()?;
     if &raw[..8] != b"K0PLAN\x01\0"
         || raw[8..16] == [0; 8]
         || raw[18..24] != [0; 6]
@@ -75,7 +77,11 @@ fn parse<'a>(raw: &'a [u8; SIGNED], policy: &Policy<'_>, partition: &str) -> Opt
         }
         _ => return None,
     };
-    Some(Plan { working, trial })
+    Some(Plan {
+        bytes,
+        working,
+        trial,
+    })
 }
 
 fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
@@ -104,12 +110,12 @@ pub fn load<D: ReadBlocks, O>(
     let (role, requested) = plan
         .trial
         .map_or((Role::Working, plan.working), |t| (Role::Trial, t));
-    report.requested(&raw, role, requested.record);
+    report.requested(plan.bytes, role, requested.record);
     report.reason(Reason::Normal);
     if let Some(trial) = plan.trial {
         if forced {
             report.reason(Reason::Override);
-        } else if raw[16] == 2 {
+        } else if plan.bytes[16] == 2 {
             report.reason(Reason::Unavailable);
         } else if let Some(target) = check(disk, trial, report.kit(Role::Trial, trial.record))? {
             return Ok(Some(target));
@@ -202,7 +208,7 @@ fn verify<'a>(raw: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Opti
     let key = VerifyingKey::from_bytes(policy.key).ok()?;
     key.verify_strict(body, &Signature::from_slice(sig).ok()?)
         .ok()?;
-    parse(body, policy, partition)
+    parse(raw, policy, partition)
 }
 #[cfg(feature = "trial-model")]
 pub(super) fn automatic(
