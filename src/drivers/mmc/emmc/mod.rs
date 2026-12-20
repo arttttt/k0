@@ -38,23 +38,19 @@ pub(super) fn read(host: &mut impl Host, mut lba: u32, blocks: &mut [Block]) -> 
 pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Error> {
     const STATE: u32 = 0xf << 9;
     const DATA: u32 = 5 << 9;
-    if pending {
-        let status = host.command(Command::Status, RCA, None);
-        if matches!(status,Ok(r1) if r1 & STATE == DATA) {
-            if host
-                .command(Command::Stop, 0, None)
-                .and_then(|_| ready(host))
-                .is_err()
-            {
-                host.restart()?;
-            } else {
-                host.identification_bus()?;
+    let stopped = if pending {
+        host.command(Command::Status, RCA, None).and_then(|r1| {
+            if r1 & STATE == DATA {
+                host.command(Command::Stop, 0, None)?;
+                ready(host)?;
             }
-        } else if status.is_err() {
-            host.restart()?;
-        } else {
-            host.identification_bus()?;
-        }
+            Ok(())
+        })
+    } else {
+        Ok(())
+    };
+    if stopped.is_err() {
+        host.restart()?;
     } else {
         host.identification_bus()?;
     }

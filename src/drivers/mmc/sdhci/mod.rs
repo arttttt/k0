@@ -151,7 +151,7 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
         if !(2..=MAX_BLOCKS).contains(&blocks.len()) {
             return Err(Error::OutOfRange);
         }
-        self.issue(Command::ReadMultiple, lba, blocks)
+        self.issue(Command::ReadMultiple, lba, blocks).map(|_| ())
     }
 }
 
