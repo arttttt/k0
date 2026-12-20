@@ -433,7 +433,7 @@ mod tests {
                 let err = power_on(&mut pins, &model).err().unwrap();
                 assert_eq!(
                     err.failed,
-                    if state == State::Unknown {
+                    if state == State::Unknown || (line == Reset && state == State::SharedHigh) {
                         Fault::Read(line, ())
                     } else {
                         Fault::Unavailable(line)

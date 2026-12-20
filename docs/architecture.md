@@ -80,6 +80,20 @@ borrow. The caller can lend it again after stopping video.
   before the first write. Verify new wiring with a second implementation
   of the same contract in a host test.
 
+The Mocha port borrows the GPIO bank once. `Power::split` lends separate
+panel and backlight controls. Only the latter writes PBB4. The panel
+can check whether the light is off during startup and shutdown. Inside
+the frame-end callback, confirm zero LP8556 brightness and a low enable
+latch before stopping video. The register checks cannot measure light output.
+
+The supply provider owns rise time and readback. The panel driver owns
+the delays between stable inputs. It rejects shared bias rails before
+startup and checks VSN again before releasing VSP. A failed shutdown
+returns `StopError` with the original resource borrow. On a start failure,
+`StartError::rollback` holds the same recovery object if cleanup failed.
+Call `retry()` after resolving the fault. Completed releases stay complete
+and the recovery object cannot issue panel commands.
+
 ### Display diagnostics
 
 1. The [SoC adapter](../src/hardware/soc/tegra124/panel.rs) returns

@@ -130,7 +130,8 @@ kernel `7.3.9-smoke-28aeac512d33` lacked both. During the earlier test
 the firmware logo returned after k0, then the panel appeared gray despite
 Linux reporting an enabled connector. With the newer kernel, the observer
 confirmed visible Linux console text both on direct boot and after the
-k0 logo. The comparison does not isolate a particular patch. A repeat of the old direct boot also showed text, as did the
+k0 logo. The comparison does not isolate a particular patch.
+A repeat of the old direct boot also showed text, as did the
 new snapshot run. The old gray screen has no established cause.
 
 [Command preparation](../src/drivers/display/tegra/clocks.rs) still
@@ -147,8 +148,13 @@ through command mode, video and shutdown. The [DSI preparation tests](../tests/m
 also exercise this model with missing writes and a busy host. The
 [Palmas model](../tests/mocha_panel/supplies.rs) distinguishes a lost
 acknowledgement with working readback from a bus that stays unavailable.
-The second case leaves power unresolved. Separate models check frame
-progress, backlight control and release of frame memory. Completion of
+The [packet model](../tests/mocha_panel/controller.rs) runs the Tegra
+controller with a port-supplied reset callback. After an uncertain write,
+only a fresh read can unlock writes. A failed reset keeps the original
+Palmas owner and pending shutdown. The production reset path still needs
+the port's bus ownership, clock and pinmux guarantees. The integrated
+[backlight test](../tests/mocha_panel/backlight.rs) uses a simulated
+frame callback. DC frame progress and RAM release are tested separately. Completion of
 a host transfer alone cannot confirm that the panel accepted a command.
 
 The firmware does not construct [panel power](../src/board/mocha/panel.rs).
@@ -187,11 +193,20 @@ firmware or k0 prepared the panel. The components follow the existing
 
 The [panel connector](https://www.beyondinfinite.com/lcd/Library/Sharp/LQ079L1SX01.pdf#page=16)
 defines IOVCC, VSP, VSN and reset. The [Mocha adapter](../src/board/mocha/panel.rs)
-preserves the two prerequisites from the board's Linux sequence for
-IOVCC. It checks LDO2 and GPIO4, enables owned sources in that order and
-releases them in reverse. The physical connection of each source still
-needs verification. A board with a stable IOVCC source can provide it
-directly. The driver requires independently switchable VSP and VSN.
+uses one verified IOVCC source. Mocha P2B schematic sheets 8, 10 and 24
+(PDF pages 13, 15 and 29) show these connections to J1101 pin 17.
+
+| Assembly | Electrical path | Control used by k0 |
+| --- | --- | --- |
+| P2B as drawn | U600 E1 → AVDD_LCD_LDO2 → R1103 (0 Ω) → VDD_1V8_LCDIO | LDO2 only. S1100 and R1109 are marked NM. |
+| Alternative, only if verified | SMPS8 → S1100 A2 to A1 → VDD_1V8_LCDIO, R1103 absent | GPIO4 (U600 G9) → EN_VDD_1V8_LCD → S1100 B2. The board must verify the SMPS8 input. |
+
+An unknown assembly, both paths fitted or neither fitted must use
+`IoSource::Unverified`. Check the revision, population, continuity and
+1.7–1.9 V at pin 17 before assigning a profile. No reading of the GPIO4
+latch identifies that population. An existing shared supply must stay
+stable throughout the session. Releasing it leaves IOVCC powered. The
+driver requires independently switchable VSP and VSN.
 
 The board requests 1800 mV on LDO2 and 1200 mV on LDO5. The Palmas
 driver rejects unrepresentable requirements during construction and checks
@@ -225,8 +240,10 @@ revision and actual fixed supplies before testing.
    Set timeouts and D-PHY timing before sending commands. Bound all waits.
 3. **Bring up Sharp.** Follow the [board supplies](https://github.com/arttttt/SmokeMainline/blob/d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5/arch/arm/boot/dts/nvidia/tegra124-xiaomi-mocha.dts#L2635-L2665)
    and [reset sequence](https://github.com/arttttt/SmokeMainline/blob/ff15ba62ea4fe5db61847ea009eeaf02bd1cb820/patches/sharp-panel/0001-drm-panel-sharp-lq079-power-sequence.patch).
-   Hold PH3 low. Enable AVDD (Palmas LDO2, 1.8 V), VDDIO (Palmas GPIO4),
-   wait 12 ms, raise VSP (PI4), wait 12 ms, raise VSN (PS2), wait 20 ms.
+   Hold PH3 low. Enable the verified IOVCC path above. Wait 12 ms,
+   raise VSP (PI4), wait 12 ms, raise VSN (PS2), wait 20 ms. Each delay
+   begins after the provider's rise time and readback. The nonzero rise
+   bounds in the model are synthetic. Measure them on the target.
    Drive PH3 high for 10 ms, low for 10 ms, then high for 32 ms.
 4. **Send commands to both links.** The [Sharp driver](https://github.com/arttttt/SmokeMainline/blob/d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5/drivers/gpu/drm/panel/panel-sharp-lq079l1sx01.c#L72-L86)
    sends sleep out, waits 120 ms, sets brightness to `0xff`, power save
