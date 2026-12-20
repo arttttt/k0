@@ -8,7 +8,18 @@ pub trait ReadBlocks {
     type Error;
 
     fn sectors(&self) -> u32;
+    /// Implementations reject every LBA at or beyond sectors().
     fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), Self::Error>;
+
+    /// Exact contiguous sectors. An error invalidates the entire destination.
+    fn read_blocks(&mut self, mut lba: u32, out: &mut [Block]) -> Result<(), Self::Error> {
+        for block in out {
+            self.read(lba, block)?;
+            // u32::MAX is outside even the largest representable device.
+            lba = lba.saturating_add(1);
+        }
+        Ok(())
+    }
 }
 
 /// Exact byte reads on an object with a fixed size. An error invalidates

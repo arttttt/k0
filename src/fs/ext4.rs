@@ -34,7 +34,7 @@ impl<D: ReadBlocks> Reader<'_, D> {
         Ok(self.buf)
     }
 
-    // Only read within one contiguous, previously checked filesystem block.
+    // The caller clips the request to one validated extent.
     fn copy(
         &mut self,
         start: u32,
@@ -43,8 +43,28 @@ impl<D: ReadBlocks> Reader<'_, D> {
     ) -> Result<(), Error<D::Error>> {
         while !out.is_empty() {
             let from = pos % 512;
+            let lba = start + (pos / 512) as u32;
+            if from == 0 && out.len() >= 512 && self.current != Some(lba) {
+                let count = (out.len() / 512).min(self.left as usize);
+                if count == 0 {
+                    return Err(Error::TooLarge);
+                }
+                if lba >= self.limit || count > (self.limit - lba) as usize {
+                    return Err(Error::Corrupt);
+                }
+                let (whole, rest) = out.split_at_mut(count * 512);
+                let blocks = whole.as_chunks_mut::<512>().0;
+                self.left -= count as u32;
+                self.current = None;
+                self.disk.read_blocks(lba, blocks).map_err(Error::Io)?;
+                *self.buf = blocks[count - 1];
+                self.current = Some(lba + count as u32 - 1);
+                pos += whole.len();
+                out = rest;
+                continue;
+            }
             let n = out.len().min(512 - from);
-            let block = self.sector(start + (pos / 512) as u32)?;
+            let block = self.sector(lba)?;
             out[..n].copy_from_slice(&block[from..from + n]);
             pos += n;
             out = &mut out[n..];
@@ -206,7 +226,7 @@ impl Geometry {
         }
         let mut found = None;
         for i in 0..dir.size / bytes {
-            let start = dir.block(i)? * self.sectors_per_block;
+            let start = dir.extent(i)?.0 * self.sectors_per_block;
             let mut pos = 0;
             while pos < bytes as usize {
                 let mut header = [0; 8];
@@ -241,10 +261,10 @@ struct Node {
 }
 
 impl Node {
-    fn block<E>(&self, mut index: u32) -> Result<u32, Error<E>> {
+    fn extent<E>(&self, mut index: u32) -> Result<(u32, u32), Error<E>> {
         for &(start, len) in &self.runs {
             if index < len {
-                return Ok(start + index);
+                return Ok((start + index, len - index));
             }
             index -= len;
         }
@@ -271,9 +291,10 @@ impl<D: ReadBlocks> ReadAt for File<'_, D> {
         }
         let bytes = self.sectors_per_block * 512;
         while !out.is_empty() {
-            let start = self.node.block(offset / bytes)? * self.sectors_per_block;
+            let (block, remaining) = self.node.extent(offset / bytes)?;
+            let start = block * self.sectors_per_block;
             let pos = offset % bytes;
-            let n = out.len().min((bytes - pos) as usize);
+            let n = out.len().min((remaining * bytes - pos) as usize);
             self.io.copy(start, pos as usize, &mut out[..n])?;
             offset += n as u32;
             out = &mut out[n..];
@@ -315,4 +336,61 @@ pub(super) fn open<'a, D: ReadBlocks>(
         node,
         sectors_per_block: fs.sectors_per_block,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    #[derive(Default)]
+    struct Runs(Vec<(u32, usize)>);
+    impl ReadBlocks for Runs {
+        type Error = ();
+        fn sectors(&self) -> u32 {
+            128
+        }
+        fn read(&mut self, lba: u32, block: &mut Block) -> Result<(), ()> {
+            self.read_blocks(lba, core::slice::from_mut(block))
+        }
+        fn read_blocks(&mut self, lba: u32, blocks: &mut [Block]) -> Result<(), ()> {
+            self.0.push((lba, blocks.len()));
+            for (i, block) in blocks.iter_mut().enumerate() {
+                block.fill((lba as usize + i) as u8);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn runs_stop_at_extent_edges_and_charge_the_sector_budget() {
+        let mut disk = Runs::default();
+        let mut file = File {
+            io: Reader {
+                disk: &mut disk,
+                buf: &mut [0; 512],
+                current: None,
+                left: 10,
+                limit: 64,
+            },
+            node: Node {
+                directory: false,
+                size: 10 * 512,
+                runs: [(6, 3), (30, 2), (0, 0), (0, 0)],
+            },
+            sectors_per_block: 2,
+        };
+        let mut data = [0; 10 * 512];
+        file.read_at(1, &mut data[1..10 * 512 - 1]).unwrap();
+        file.read_at(10 * 512 - 1, &mut data[10 * 512 - 1..])
+            .unwrap();
+        assert_eq!(file.read_at(0, &mut data[..1]), Err(Error::TooLarge));
+        assert_eq!(disk.0, [(12, 1), (13, 5), (60, 3), (63, 1)]);
+        for (i, byte) in data.iter().enumerate().skip(1) {
+            assert_eq!(
+                usize::from(*byte),
+                i / 512 + if i < 6 * 512 { 12 } else { 54 }
+            );
+        }
+    }
 }
