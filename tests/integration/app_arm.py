@@ -75,7 +75,11 @@ def run(tmp, args):
         after = tuple(bytes(cpu.mem_read(DISK+offset, 512)) for offset in (A, B))
         result = bytes(cpu.mem_read(CONFIG+32, 128))
         flag = cpu.reg_read(UC_ARM_REG_R0)
-        print(f"operation={operation} flag={flag} role={result[6]} reason={result[7]}", flush=True)
+        if operation in (CONFIRM, LATE):
+            print(f"confirmation accepted={flag}", flush=True)
+        else:
+            assert result[:5] == b"K0BR\x01"
+            print(f"operation={operation} armed={flag} role={result[6]} reason={result[7]}", flush=True)
         return flag, after, result
 
     initial = fresh, fresh

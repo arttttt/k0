@@ -25,6 +25,8 @@ def run(tmp, args):
         disk = release.make_volume(tmp, sectors=131072)
         for dev in (False, True):
             props = REQUEST + ('k0,profile = "dev";' if dev else "")
+            if dev:
+                props += 'k0,trial-state = "app-tail-v1";'
             chosen = overlay(tree, props)
             (tmp / "control.img").write_bytes(repack(base, kernel, chosen))
             (tmp / "k0.img").write_bytes(repack(base, payload, chosen))

@@ -549,3 +549,64 @@ fn signed_plan_excludes_per_kit_and_diagnostic_overrides() {
     fields[0] = (SOURCE, b"APP\0/os/kernel.zip\0boot.img\0");
     assert!(parse(&mut tree(&fields)).is_err());
 }
+
+#[test]
+fn signed_result_needs_an_exclusive_zeroed_field_and_embedded_fallback() {
+    use k0::config::request::{Profile, RESULT_SIZE, TrialState};
+    let fields = [
+        (SOURCE, b"APP\0/kernels/plan.bin\0".as_slice()),
+        ("k0,handoff", &[0, 0, 0, 2]),
+        ("k0,signed-plan", &[]),
+        ("k0,profile", b"dev\0"),
+        ("k0,boot-result", &[0; RESULT_SIZE]),
+        ("k0,trial-state", b"app-tail-v1\0"),
+    ];
+    let mut blob = tree(&fields);
+    let before = blob.clone();
+    if cfg!(all(feature = "split", feature = "handoff")) {
+        let inputs = parse(&mut blob).unwrap();
+        let request = inputs.verification.unwrap();
+        assert_eq!(request.profile, Profile::Dev);
+        assert_eq!(request.trial_state, Some(TrialState::AppTailV1));
+        assert_eq!(inputs.boot_result.unwrap(), &[0; RESULT_SIZE]);
+        assert_eq!(blob, before);
+    } else {
+        assert!(parse(&mut blob).is_err());
+    }
+    let invalid = |props: &[(&str, &[u8])]| {
+        let mut blob = tree(props);
+        let before = blob.clone();
+        assert!(parse(&mut blob).is_err());
+        assert_eq!(blob, before);
+    };
+    for extra in [
+        fields[3],
+        fields[4],
+        fields[5],
+        ("k0,on-failure", b"bootloader\0"),
+        ("k0,boot-device", b"sd\0"),
+    ] {
+        let mut props = fields.to_vec();
+        props.push(extra);
+        invalid(&props);
+    }
+    for (index, data) in [
+        (0, b"UDA\0/kernels/plan.bin\0".as_slice()),
+        (3, b"dev"),
+        (3, b"Dev\0"),
+        (4, &[1; RESULT_SIZE]),
+        (4, &[0; RESULT_SIZE - 1]),
+        (4, &[0; RESULT_SIZE + 1]),
+        (5, b"automatic\0"),
+    ] {
+        let mut props = fields;
+        props[index].1 = data;
+        invalid(&props);
+    }
+    let mut props = fields.to_vec();
+    props.remove(4);
+    invalid(&props);
+    for field in &fields[3..] {
+        invalid(&[*field]);
+    }
+}

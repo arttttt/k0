@@ -142,7 +142,7 @@ impl<D: StateIo, W: Watchdog> Control<D> for AppTail<W> {
             Some(Phase::Fresh) if self.0.ready() => Admission::Pending(token),
             Some(Phase::Fresh) => Admission::Skip(Reason::Watchdog),
             Some(Phase::Spent) => Admission::Skip(Reason::Exhausted),
-            Some(Phase::Confirmed) => Admission::Confirmed,
+            Some(Phase::Confirmed) => Admission::Ready,
             None => unavailable,
         })
     }

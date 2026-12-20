@@ -114,6 +114,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
                               release.PLATFORM, full=full, result=result)
     mode = "marked" if marked else "read-only DTB"
+    if result is not None and not direct:
+        mode = "embedded with K0BR"
     print(f"{case}: PC {pc:#x}, {reads} CMD17, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
     return card.app_blocks
 

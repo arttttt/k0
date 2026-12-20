@@ -95,7 +95,7 @@ fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
 
 pub enum Admission<T> {
     Skip(Reason),
-    Confirmed,
+    Ready,
     Pending(T),
 }
 
@@ -166,7 +166,7 @@ pub fn load<D: ReadBlocks, O>(
         let admission = if forced {
             Admission::Skip(Reason::Override)
         } else if plan.bytes[16] == 1 {
-            Admission::Confirmed
+            Admission::Ready
         } else if state == Some(TrialState::AppTailV1)
             && source.partition() == "APP"
             && plan.bytes[17] == 1
@@ -175,37 +175,32 @@ pub fn load<D: ReadBlocks, O>(
         } else {
             Admission::Skip(Reason::Unavailable)
         };
-        let reason = match admission {
-            Admission::Skip(reason) => reason,
-            Admission::Confirmed => {
+        // A pending ticket exists only in the staged tree. Failure drops
+        // the checked entry, so it cannot reach Linux via a fallback.
+        match admission {
+            Admission::Skip(reason) => report.reason(reason),
+            Admission::Ready => {
                 if let Some(target) = check(disk, trial, report.kit(Role::Trial, trial.record))? {
                     return Ok(Some(target));
                 }
-                Reason::InvalidTrial
+                report.reason(Reason::InvalidTrial);
             }
             Admission::Pending(token) => {
-                // Never spend a ticket for an unbootable kit. The report lives
-                // only in the staged tree until both debit and arm succeed.
-                match report.pending(trial.record, WATCHDOG_MS) {
-                    None => Reason::Unavailable,
-                    Some(bytes) => {
-                        if let Some(target) = check(disk, trial, Some(bytes))? {
-                            report.reason(Reason::Commit);
-                            match control.commit(disk, token, WATCHDOG_MS)? {
-                                None => {
-                                    report.reason(Reason::Normal);
-                                    return Ok(Some(target));
-                                }
-                                Some(reason) => reason,
-                            }
-                        } else {
-                            Reason::InvalidTrial
+                if let Some(bytes) = report.pending(trial.record, WATCHDOG_MS) {
+                    report.reason(Reason::InvalidTrial);
+                    if let Some(target) = check(disk, trial, Some(bytes))? {
+                        report.reason(Reason::Commit);
+                        let fallback = control.commit(disk, token, WATCHDOG_MS)?;
+                        report.reason(fallback.unwrap_or(Reason::Normal));
+                        if fallback.is_none() {
+                            return Ok(Some(target));
                         }
                     }
+                } else {
+                    report.reason(Reason::Unavailable);
                 }
             }
-        };
-        report.reason(reason);
+        }
     }
     let working = check(
         disk,

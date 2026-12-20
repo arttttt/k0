@@ -18,7 +18,7 @@ from boot_plan import encode, publish
 def boot_result(plan, role, reason, embedded, dev=False):
     """Independent oracle for all 128 bytes, including zero padding."""
     out = bytearray(128)
-    struct.pack_into(">4s5B", out, 0, b"K0BR", 1, 1 if role else 2, role, reason, 0)
+    struct.pack_into(">4s4B", out, 0, b"K0BR", 1, 1 if role else 2, role, reason)
     out[82] = int(dev)
     if plan:
         out[8:16] = plan[8:16][::-1]
@@ -125,5 +125,19 @@ def check_plans(tmp, control, key, working, trial):
     boot(working, "both-invalid", reason=5)
     other.write_bytes(saved_working)
     tree_file.write_bytes(valid)
+    # Both files and signatures are authentic. The trial command violates
+    # the board profile, so the complete working kit must replace it.
+    body = bytearray(saved[:448])
+    body[148:276] = b"console=ttyS0".ljust(128, b"\0")
+    desc.write_bytes(body + sign(key, body))
+    publish(plan, encode(root, key, 4, "APP", working.path, trial.path))
+    boot(working, reason=4)
+    desc.write_bytes(saved)
+    publish(plan, first)
+    legacy = overlay(unpack(base)[2], REQUEST.split("k0,boot-result")[0])
+    (pair / "control.img").write_bytes(repack(base, kernel, legacy))
+    (pair / "k0.img").write_bytes(repack(base, payload, legacy))
+    normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
+                         "valid", None, split=True, full=True)
     plan.unlink()
     print("Signed plan, manual override and rejected substitutions verified", flush=True)
