@@ -86,7 +86,14 @@ can check whether the light is off during startup and shutdown. Inside
 the frame-end callback, confirm zero LP8556 brightness and a low enable
 latch before stopping video. The register checks cannot measure light output.
 
-The supply provider owns rise time and readback. The panel driver owns
+Keep the [Mocha light session](../src/board/mocha/backlight.rs) and
+its original bus until the callback confirms darkness. On `Light::Unknown`,
+inspect `Session::failure`, preserve scanout and call `retry_off()` after
+resolving the fault. PBB4 low alone cannot confirm a previous brightness
+request was cleared. The power owner retains the pending phase across
+borrows and refuses panel shutdown until cleanup succeeds.
+
+The supply provider owns rise time, discharge time and readback. The panel driver owns
 the delays between stable inputs. It rejects shared bias rails before
 startup and checks VSN again before releasing VSP. A failed shutdown
 returns `StopError` with the original resource borrow. On a start failure,

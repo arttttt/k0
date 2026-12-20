@@ -243,7 +243,7 @@ revision and actual fixed supplies before testing.
    Hold PH3 low. Enable the verified IOVCC path above. Wait 12 ms,
    raise VSP (PI4), wait 12 ms, raise VSN (PS2), wait 20 ms. Each delay
    begins after the provider's rise time and readback. The nonzero rise
-   bounds in the model are synthetic. Measure them on the target.
+   and discharge bounds in the model are synthetic. Measure them on the target.
    Drive PH3 high for 10 ms, low for 10 ms, then high for 32 ms.
 4. **Send commands to both links.** The [Sharp driver](https://github.com/arttttt/SmokeMainline/blob/d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5/drivers/gpu/drm/panel/panel-sharp-lq079l1sx01.c#L72-L86)
    sends sleep out, waits 120 ms, sets brightness to `0xff`, power save
@@ -264,7 +264,9 @@ revision and actual fixed supplies before testing.
    `0x1f` and board configuration bytes. Check [register readback](https://github.com/arttttt/SmokeMainline/blob/ff15ba62ea4fe5db61847ea009eeaf02bd1cb820/patches/lp855x-backlight/0001-backlight-lp855x-register-readback.patch)
    and confirm a visible pattern on both halves. With control `0x83`
    and PWM_DIRECT clear, [brightness depends on both PWM and the register](https://www.ti.com/lit/ds/symlink/lp8556.pdf#page=15).
-   The [driver](../src/drivers/backlight/lp8556.rs) requires evidence
+   The [board session](../src/board/mocha/backlight.rs) accepts a fresh
+   frame-end event, raises PBB4 and waits 2 ms before I²C. The
+   [driver](../src/drivers/backlight/lp8556.rs) requires evidence
    of a high PWM input and a completed frame before lighting the panel.
    It writes only the brightness register and leaves EPROM untouched.
 
@@ -288,6 +290,13 @@ still needs hardware validation. Compare the fixed rail descriptions
 ### Failure and handoff
 
 For the first independent startup, shut the display down before Linux.
+If brightness might have changed, read it again before attempting zero.
+A pending shutdown keeps its original I²C session. Before the first
+brightness write, recovery may verify a dark device but cannot adopt a
+lit one. After a confirmed zero, retry only the remaining enable-gate
+operation. If the controller faulted before transfer or during a packet,
+the exclusive port restores the controller before a fresh read. A write
+alone cannot trigger recovery.
 The [Sharp power-off table](https://www.beyondinfinite.com/lcd/Library/Sharp/LQ079L1SX01.pdf#page=22)
 turns off backlight and display, waits at least 100 ms before sleep in,
 then waits at least 150 ms before stopping video. It distinguishes LP
@@ -297,7 +306,10 @@ and route, waits for both hosts to become idle and returns them to LP.
 It sends display off (`0x28`), waits 100 ms, sends sleep in (`0x10`)
 and waits 150 ms. Verify this order on the panel. Confirm DC has stopped
 fetching before releasing RAM. Assert reset, then disable VSN, VSP and I/O in order with
-10 ms before each step. Preserve shared regulators. On partial failure
+10 ms before each step. Wait for the provider's discharge bound and
+check the output again before starting the next 10 ms interval. If a
+wait fails, repeat it even if the latch is already low. Preserve shared
+regulators. On partial failure
 unwind only completed steps. Never release frame RAM on a timeout with
 unknown fetch state.
 
