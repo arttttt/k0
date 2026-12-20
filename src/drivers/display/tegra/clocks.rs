@@ -2,7 +2,20 @@
 //! The caller holds a stable tree, DIS/SOR power and the calibration
 //! reference, and must establish a fresh reset and exclusive pad access.
 //! Gate and reset readback alone cannot establish those conditions.
+use super::car::{self, PllD};
 use crate::drivers::Registers;
+
+const OSC_CTRL: usize = 0x50;
+const PLLP_BASE: usize = 0xa0;
+const PLLP_MISC: usize = 0xac;
+const DISP1_SOURCE: usize = 0x138;
+const PLLD_OUT0: u32 = 2;
+const LP_DIVIDER: u32 = 10;
+const PLLP_HZ: u32 = 408_000_000;
+const BITS_PER_PIXEL_PER_LANE: u32 = 24 / (2 * 4); // RGB888, two four-lane links.
+const DDR_EDGES: u32 = 2;
+const HZ_PER_KHZ: u32 = 1_000;
+const HZ_PER_MHZ: u32 = 1_000_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -16,7 +29,7 @@ pub enum Error {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rates {
-    pub lane_hz: u32,
+    pub lane_bits_per_second: u32,
     pub parent_hz: u32,
     pub pixel_hz: u32,
     pub lp_hz: u32,
@@ -27,7 +40,10 @@ pub struct Rates {
 // OSC_CTRL encodings in t12x/arclk_rst.h. Restrict PLL_REF to inputs
 // supported by the fixed 408 MHz PLLP table in Linux clk-tegra124.c.
 fn reference_khz(osc: u32) -> Result<u32, Error> {
-    let khz = match osc >> 28 {
+    const OSC_FREQ_SHIFT: u32 = 28;
+    const REF_DIV_SHIFT: u32 = 26;
+    const REF_DIV_MASK: u32 = 3;
+    let khz = match osc >> OSC_FREQ_SHIFT {
         0 => 13_000,
         1 => 16_800,
         4 => 19_200,
@@ -37,10 +53,26 @@ fn reference_khz(osc: u32) -> Result<u32, Error> {
         12 => 26_000,
         _ => return Err(Error::Reference),
     };
-    match khz >> ((osc >> 26) & 3) {
+    match khz >> ((osc >> REF_DIV_SHIFT) & REF_DIV_MASK) {
         v @ (12_000 | 13_000 | 16_800 | 19_200 | 26_000) => Ok(v),
         _ => Err(Error::Reference),
     }
+}
+
+fn lp_ready(io: &impl Registers) -> bool {
+    const OVERRIDE: u32 = 1 << 28;
+    const LOCK_ENABLE: u32 = 1 << 18;
+    const SOURCE_MASK: u32 = 7 << car::SOURCE_SHIFT;
+    const PLLP_OUT0: u32 = 0;
+    let pllp = io.read(PLLP_BASE);
+    pllp & (car::BYPASS | car::ENABLE | car::REF_DISABLE | OVERRIDE | car::LOCK)
+        == car::ENABLE | car::LOCK
+        && car::enabled(io, PLLP_MISC, LOCK_ENABLE)
+        && car::enabled(io, car::GATES_W, car::DSIA_LP | car::DSIB_LP)
+        && [car::LP_SOURCE_A, car::LP_SOURCE_B].into_iter().all(|reg| {
+            io.read(reg) & (SOURCE_MASK | car::LP_DIVISOR)
+                == (PLLP_OUT0 << car::SOURCE_SHIFT) | LP_DIVIDER
+        })
 }
 
 /// Check the requested mode against the supplied tree before LP commands.
@@ -48,50 +80,37 @@ fn reference_khz(osc: u32) -> Result<u32, Error> {
 /// than 1 Hz. Oscillator error and jitter require independent validation.
 /// DC may still be unprogrammed. The pixel rate assumes the returned shift.
 pub fn audit(car: &impl Registers, pixel_hz: u32) -> Result<Rates, Error> {
-    let enabled = |reg, mask| {
-        let value = car.read(reg);
-        value != u32::MAX && value & mask == mask
-    };
-    // HOST1X and DISP1, DSIA and MIPI_CAL, DSIB. LP has gates only.
-    for (reset, mask) in [
-        (0x04, (1 << 28) | (1 << 27)),
-        (0x08, (1 << 16) | (1 << 24)),
-        (0x0c, 1 << 18),
+    for (gates, reset, mask) in [
+        (car::GATES_L, car::RESET_L, car::HOST1X | car::DISP1),
+        (car::GATES_H, car::RESET_H, car::DSIA | car::MIPI_CAL),
+        (car::GATES_U, car::RESET_U, car::DSIB),
     ] {
-        if car.read(reset) & mask != 0 || !enabled(reset + 0xc, mask) {
+        if !car::live(car, gates, reset, mask) {
             return Err(Error::Domain);
         }
     }
-    let reference = reference_khz(car.read(0x50))?;
-    // Enabled, locked, reference present, no bypass. Both links and
-    // DISP1 must use PLLD_OUT0. Require lock detection and divider running.
-    const RUNNING: u32 = (1 << 30) | (1 << 27);
-    let base = car.read(0xd0);
-    let misc = car.read(0xdc);
-    if base & 0xe800_0000 != RUNNING || misc & 0x40c0_0000 != 0x4040_0000 {
+    let reference = reference_khz(car.read(OSC_CTRL))?;
+    let pll = PllD::read(car);
+    if !pll.running() {
         return Err(Error::Pll);
     }
-    if base & (1 << 25) != 0 || car.read(0x138) >> 29 != 2 {
+    if !pll.feeds_dsi() || car.read(DISP1_SOURCE) >> car::SOURCE_SHIFT != PLLD_OUT0 {
         return Err(Error::Source);
     }
-    // Linux initializes DSIALP and DSIBLP to PLLP * 2 / (10 + 2).
-    // Only the fixed, non-overridden PLLP configuration is supported.
-    const LP: u32 = (1 << 19) | (1 << 20);
-    if car.read(0xa0) & 0xf800_0000 != RUNNING
-        || !enabled(0xac, 1 << 18)
-        || !enabled(0x364, LP)
-        || [0x620, 0x624]
-            .iter()
-            .any(|&r| car.read(r) & 0xe000_00ff != 10)
-    {
+    if !lp_ready(car) {
         return Err(Error::LowPower);
     }
 
     // Linux pll_d_params bounds the comparison frequency and VCO.
     // kHz keeps even the largest 11-bit N product within u32.
-    let m = base & 31;
-    let n = (base >> 8) & 0x7ff;
-    let p = (base >> 20) & 7;
+    const DIV_M: u32 = 0x1f;
+    const DIV_N_SHIFT: u32 = 8;
+    const DIV_N: u32 = 0x7ff;
+    const DIV_P_SHIFT: u32 = 20;
+    const DIV_P: u32 = 7;
+    let m = pll.base & DIV_M;
+    let n = (pll.base >> DIV_N_SHIFT) & DIV_N;
+    let p = (pll.base >> DIV_P_SHIFT) & DIV_P;
     let product = reference * n;
     if m == 0
         || !(1000 * m..=6000 * m).contains(&reference)
@@ -100,19 +119,19 @@ pub fn audit(car: &impl Registers, pixel_hz: u32) -> Result<Rates, Error> {
         return Err(Error::Pll);
     }
     let div = m << p;
-    let lane_hz = (product / div) * 1000 + (product % div) * 1000 / div;
+    let lane_bits_per_second = (product / div) * HZ_PER_KHZ + (product % div) * HZ_PER_KHZ / div;
     // 24 bits / 8 lanes. Require full payload capacity and allow only
     // the upward rounding to a whole MHz requested by DRM tegra/dsi.c.
-    let need = pixel_hz.checked_mul(3).ok_or(Error::Rate)?;
-    if need == 0 || lane_hz < need || product > need.div_ceil(1_000_000) * 1000 * div {
+    let need = pixel_hz.checked_mul(BITS_PER_PIXEL_PER_LANE).ok_or(Error::Rate)?;
+    if need == 0 || lane_bits_per_second < need || product > need.div_ceil(HZ_PER_MHZ) * HZ_PER_KHZ * div {
         return Err(Error::Rate);
     }
     Ok(Rates {
-        lane_hz,
-        parent_hz: lane_hz / 2,
-        pixel_hz: lane_hz / 3,
-        lp_hz: 68_000_000,
-        shift: 1,
+        lane_bits_per_second,
+        parent_hz: lane_bits_per_second / DDR_EDGES,
+        pixel_hz: lane_bits_per_second / BITS_PER_PIXEL_PER_LANE,
+        lp_hz: PLLP_HZ * 2 / (LP_DIVIDER + 2),
+        shift: (BITS_PER_PIXEL_PER_LANE - 2) as u8, // divider = 2 / (shift + 2)
     })
 }
 
@@ -120,13 +139,54 @@ pub fn audit(car: &impl Registers, pixel_hz: u32) -> Result<Rates, Error> {
 mod tests {
     use super::*;
 
+    // Independent CAR fixture from t12x/arclk_rst.h. Check the actual
+    // addresses and field positions even if production constants change.
     const MODE: u32 = 214_824_000;
+    const RESET_L: usize = 0x04;
+    const RESET_H: usize = 0x08;
+    const RESET_U: usize = 0x0c;
+    const GATES_L: usize = 0x10;
+    const GATES_H: usize = 0x14;
+    const GATES_U: usize = 0x18;
+    const OSC: usize = 0x50;
+    const P_BASE: usize = 0xa0;
+    const P_MISC: usize = 0xac;
+    const D_BASE: usize = 0xd0;
+    const D_MISC: usize = 0xdc;
+    const DISPLAY: usize = 0x138;
+    const GATES_W: usize = 0x364;
+    const LP_A: usize = 0x620;
+    const LP_B: usize = 0x624;
+    const WORD: usize = size_of::<u32>();
+    const WORDS: usize = LP_B / WORD + 1;
+    const HOST_AND_DC: u32 = (1 << 28) | (1 << 27);
+    const DSI_AND_CAL: u32 = (1 << 16) | (1 << 24);
+    const DSIB: u32 = 1 << 18;
+    const BOTH_LP: u32 = (1 << 19) | (1 << 20);
+    const ENABLED_LOCKED: u32 = (1 << 30) | (1 << 27);
+    const OUTPUT_AND_LOCK_DETECT: u32 = (1 << 30) | (1 << 22);
+    const P_LOCK_DETECT: u32 = 1 << 18;
+    const SLOW_MODE: u32 = 1 << 31;
+    const DIV_RESET: u32 = 1 << 23;
+    const LP_68_MHZ: u32 = 10;
+    const OSC_12_MHZ: u32 = 8 << 28;
 
-    struct Car([u32; 0x628 / 4]);
+    struct Car([u32; WORDS]);
+
+    impl Car {
+        fn reg(&mut self, offset: usize) -> &mut u32 {
+            &mut self.0[offset / WORD]
+        }
+
+        fn set_plld(&mut self, n: u32, m: u32, p: u32) {
+            *self.reg(D_BASE) = ENABLED_LOCKED | (n << 8) | m | (p << 20);
+        }
+    }
 
     impl Registers for Car {
         fn read(&self, offset: usize) -> u32 {
-            self.0[offset / 4]
+            assert!(offset.is_multiple_of(WORD));
+            self.0[offset / WORD]
         }
 
         fn write(&self, _: usize, _: u32) {
@@ -135,23 +195,19 @@ mod tests {
     }
 
     fn ready() -> Car {
-        let mut car = Car([0; 0x628 / 4]);
-        for (reg, value) in [
-            (0x10, 0x1800_0000),
-            (0x14, 0x0101_0000),
-            (0x18, 1 << 18),
-            (0x50, 8 << 28),
-            (0xa0, 0x4800_0000),
-            (0xac, 1 << 18),
-            (0xd0, 0x4800_0000 | (645 << 8) | 12),
-            (0xdc, 0x4040_0000),
-            (0x138, 2 << 29),
-            (0x364, 3 << 19),
-            (0x620, 10),
-            (0x624, 10),
-        ] {
-            car.0[reg / 4] = value;
-        }
+        let mut car = Car([0; WORDS]);
+        *car.reg(GATES_L) = HOST_AND_DC;
+        *car.reg(GATES_H) = DSI_AND_CAL;
+        *car.reg(GATES_U) = DSIB;
+        *car.reg(OSC) = OSC_12_MHZ;
+        *car.reg(P_BASE) = ENABLED_LOCKED;
+        *car.reg(P_MISC) = P_LOCK_DETECT;
+        car.set_plld(645, 12, 0);
+        *car.reg(D_MISC) = OUTPUT_AND_LOCK_DETECT;
+        *car.reg(DISPLAY) = 2 << 29; // PLLD_OUT0
+        *car.reg(GATES_W) = BOTH_LP;
+        *car.reg(LP_A) = LP_68_MHZ;
+        *car.reg(LP_B) = LP_68_MHZ;
         car
     }
 
@@ -159,18 +215,18 @@ mod tests {
     fn derive_rates_from_plld_and_pll_ref() {
         let mut car = ready();
         let rates = Rates {
-            lane_hz: 645_000_000,
+            lane_bits_per_second: 645_000_000,
             parent_hz: 322_500_000,
             pixel_hz: 215_000_000,
             lp_hz: 68_000_000,
             shift: 1,
         };
         assert_eq!(audit(&car, MODE), Ok(rates));
-        car.0[0x50 / 4] = (9 << 28) | (2 << 26); // 48 MHz / 4
+        *car.reg(OSC) = (9 << 28) | (2 << 26); // 48 MHz / 4
         assert_eq!(audit(&car, MODE), Ok(rates));
-        car.0[0xd0 / 4] = 0x4800_0000 | (376 << 8) | 7;
-        assert_eq!(audit(&car, MODE).unwrap().lane_hz, 644_571_428);
-        car.0[0xd0 / 4] |= 1 << 20;
+        car.set_plld(376, 7, 0);
+        assert_eq!(audit(&car, MODE).unwrap().lane_bits_per_second, 644_571_428);
+        car.set_plld(376, 7, 1);
         assert_eq!(audit(&car, MODE), Err(Error::Rate));
     }
 
@@ -180,49 +236,60 @@ mod tests {
         for request in [0, 214_000_000, 215_000_001, u32::MAX] {
             assert_eq!(audit(&car, request), Err(Error::Rate));
         }
-        car.0[0x50 / 4] = (5 << 28) | (1 << 26); // 38.4 MHz / 2
-        car.0[0xd0 / 4] = 0x4800_0000 | (537 << 8) | 16;
+        *car.reg(OSC) = (5 << 28) | (1 << 26); // 38.4 MHz / 2
+        car.set_plld(537, 16, 0);
         assert_eq!(audit(&car, MODE), Err(Error::Rate)); // 644.4 MHz
-        assert_eq!(audit(&car, 214_800_000).unwrap().lane_hz, 644_400_000);
+        assert_eq!(audit(&car, 214_800_000).unwrap().lane_bits_per_second, 644_400_000);
     }
 
     #[test]
     fn require_every_gate_reset_source_and_lock() {
-        for (reg, mask) in [
-            (0x04, 0x1800_0000u32),
-            (0x08, 0x0101_0000),
-            (0x0c, 1 << 18),
-            (0x10, 0x1800_0000),
-            (0x14, 0x0101_0000),
-            (0x18, 1 << 18),
-            (0xa0, 0xf800_0000),
-            (0xac, 1 << 18),
-            (0xd0, 0xea00_0000),
-            (0xdc, 0x40c0_0000),
-            (0x138, 7 << 29),
-            (0x364, 3 << 19),
-            (0x620, 0xe000_00ff),
-            (0x624, 0xe000_00ff),
+        const PLL_CONTROL: u32 = ENABLED_LOCKED | (1 << 31) | (1 << 29);
+        const PLLP_OVERRIDE: u32 = 1 << 28;
+        const DSIA_SOURCE: u32 = 1 << 25;
+        const SOURCE: u32 = 7 << 29;
+        const LP_FIELDS: u32 = SOURCE | 0xff;
+        for (reg, mask, error) in [
+            (RESET_L, HOST_AND_DC, Error::Domain),
+            (RESET_H, DSI_AND_CAL, Error::Domain),
+            (RESET_U, DSIB, Error::Domain),
+            (GATES_L, HOST_AND_DC, Error::Domain),
+            (GATES_H, DSI_AND_CAL, Error::Domain),
+            (GATES_U, DSIB, Error::Domain),
+            (P_BASE, PLL_CONTROL | PLLP_OVERRIDE, Error::LowPower),
+            (P_MISC, P_LOCK_DETECT, Error::LowPower),
+            (D_BASE, PLL_CONTROL, Error::Pll),
+            (D_BASE, DSIA_SOURCE, Error::Source),
+            (D_MISC, OUTPUT_AND_LOCK_DETECT | DIV_RESET | SLOW_MODE, Error::Pll),
+            (DISPLAY, SOURCE, Error::Source),
+            (GATES_W, BOTH_LP, Error::LowPower),
+            (LP_A, LP_FIELDS, Error::LowPower),
+            (LP_B, LP_FIELDS, Error::LowPower),
         ] {
-            for bit in 0..32 {
-                if mask & (1u32 << bit) != 0 {
+            for bit in 0..u32::BITS {
+                if mask & (1 << bit) != 0 {
                     let mut car = ready();
-                    car.0[reg / 4] ^= 1 << bit;
-                    assert!(audit(&car, MODE).is_err(), "{reg:x} bit {bit}");
+                    *car.reg(reg) ^= 1 << bit;
+                    assert_eq!(audit(&car, MODE).unwrap_err(), error, "{reg:x} bit {bit}");
                 }
             }
         }
-        for (reg, value) in [
-            (0x50, 3 << 28),
-            (0x50, (8 << 28) | (3 << 26)),
-            (0xd0, 0x4800_0000 | (645 << 8)),
-            (0xd0, 0x4800_0000 | 12),
-            (0xd0, 0x4800_0000 | (1290 << 8) | 12 | (1 << 20)),
-            (0x364, u32::MAX),
-        ] {
-            let mut car = ready();
-            car.0[reg / 4] = value;
-            assert!(audit(&car, MODE).is_err());
+        let mut car = ready();
+        *car.reg(GATES_W) = u32::MAX;
+        assert_eq!(audit(&car, MODE), Err(Error::LowPower));
+    }
+
+    #[test]
+    fn reject_unknown_reference_and_invalid_dividers() {
+        let mut car = ready();
+        for osc in [3 << 28, OSC_12_MHZ | (3 << 26)] {
+            *car.reg(OSC) = osc;
+            assert_eq!(audit(&car, MODE), Err(Error::Reference));
+        }
+        *car.reg(OSC) = OSC_12_MHZ;
+        for (n, m, p) in [(645, 0, 0), (0, 12, 0), (1290, 12, 1)] {
+            car.set_plld(n, m, p);
+            assert_eq!(audit(&car, MODE), Err(Error::Pll));
         }
     }
 }

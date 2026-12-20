@@ -1,6 +1,8 @@
 //! Tegra display controller and optional DSI host protocols.
 use crate::drivers::{Registers, Timer};
 
+pub mod car;
+
 #[cfg(feature = "panel")]
 pub mod calibration;
 #[cfg(feature = "panel")]
