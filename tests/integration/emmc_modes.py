@@ -73,6 +73,14 @@ class FastCard(release.Card):
         struct.pack_into("<I", self.reg, offset, value)
 
     def setup_car(self, cpu, base):
+        # Mocha 1.8 V drive group, SDMMC4 clock, command and eight data pins.
+        misc, mux = 0x70000000, 0x70003000
+        drive_gma, clock = 0x900, 0x258
+        input_enable, pull_up = 1 << 5, 2 << 2
+        cpu.mem_map(misc, 4096)
+        cpu.mem_map(mux, 4096)
+        cpu.mem_write(misc + drive_gma, struct.pack("<I", 0x00204044))
+        cpu.mem_write(mux + clock, struct.pack("<10I", input_enable, *([input_enable | pull_up] * 9)))
         cpu.mem_write(base + PLLP_BASE, struct.pack("<I", 0x48000000))
         cpu.mem_write(base + PLLP_MISC, struct.pack("<I", 1 << 18))
         self.source = lambda: int.from_bytes(cpu.mem_read(base + SOURCE, 4), "little")

@@ -112,7 +112,11 @@ impl Clocks {
         &mut self,
         host: Sdmmc,
         timer: &Counter,
-        run: impl FnOnce(&mut k0::drivers::mmc::tegra::Sdmmc4<'_, Sdmmc4, Car, Counter>, bool) -> O,
+        run: impl FnOnce(
+            &mut k0::drivers::mmc::tegra::Sdmmc4<'_, Sdmmc4, Car, Counter>,
+            bool,
+            Option<k0::drivers::mmc::tegra::Signals>,
+        ) -> O,
     ) -> Option<O> {
         if host.gate() == gates::SDMMC4_GATE
             && gates::live(&self.car, gates::GATES_L, gates::RESET_L, 1 << host.gate())
@@ -121,6 +125,17 @@ impl Clocks {
             // additionally require the 51 MHz source assumed by the divider.
             let mut io = unsafe { Sdmmc4::take() };
             let ready = self.car.read(gates::SDMMC4_SOURCE) == gates::SDMMC_PLLP_51MHZ;
+            let signals = (ready && gates::PllP::read(&self.car).fixed_rate()).then(|| {
+                // SAFETY: always-on APB_MISC and pinmux. Read only the
+                // SDMMC4 group, dropping both windows before borrowing CAR.
+                let (misc, mux) = unsafe {
+                    (
+                        Mmio::<0x7000_0000, 0x1000>::take(),
+                        Mmio::<0x7000_3000, 0x1000>::take(),
+                    )
+                };
+                k0::drivers::mmc::tegra::Signals::read(&misc, &mux)
+            });
             let mut port = k0::drivers::mmc::tegra::Sdmmc4::new(
                 &mut io,
                 &mut self.car,
@@ -128,7 +143,7 @@ impl Clocks {
                 host.width,
                 host.wiring,
             );
-            Some(run(&mut port, ready))
+            Some(run(&mut port, ready, signals))
         } else {
             None
         }
