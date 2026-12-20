@@ -21,7 +21,7 @@ def run(tmp, control):
     base = control.read_bytes()
     kernel, _, tree = unpack(base)
     (tmp / "zImage").write_bytes(kernel)
-    key, working, _ = prepare_kits(tmp, tmp, modules="handoff split logo")
+    key, working, trial = prepare_kits(tmp, tmp, modules="handoff split logo")
     binary = tmp / "out/mocha/k0.bin"
     raw = tmp / "reference.rgba"
     subprocess.run([sys.executable, "-B", ROOT / "tools/logo.py", ROOT / "assets/k0.svg",
@@ -52,11 +52,27 @@ def run(tmp, control):
         normal_boot.exercise(tmp, pair, working.image, disk, case, frame, split=True,
                              full=True, result=v2_result(boot_result(signed, role, reason, kernel)))
 
+    # No plan. Losing DC access must stop Linux but never suppress a requested reset.
+    normal_boot.exercise(tmp, pair, working.image, disk, "bad-plan", frame, split=True,
+                         full=True, display_case="lost-clock")
+    request = REQUEST.split("k0,boot-result")[0] + 'k0,on-failure = "bootloader";'
+    recovery_pair = pair_at("reset", overlay(tree, request))
+    for display in ("live", "lost-clock"):
+        normal_boot.exercise(tmp, recovery_pair, working.image, disk, "recovery", frame,
+                             split=True, full=True, display_case=display)
+
+    both = encode(root, key, 2, "APP", working.path, trial.path)
+    path.write_bytes(both)
+    (trial.folder(tmp) / "board.dtb").unlink()
+    normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
+                         "valid", frame, split=True, full=True,
+                         result=v2_result(boot_result(both, 1, 4, kernel)))
+
     # Installed images still request the original APP filenames and a v1 report.
     pair = pair_at("installed", overlay(tree, REQUEST.replace("boot-plan.bin", "plan.bin")))
     old = working.folder(tmp) / "kit.bin"
     old.write_bytes(old.with_name("kernel-manifest.bin").read_bytes())
-    installed = encode(root, key, 2, "APP", working.path, legacy=True)
+    installed = encode(root, key, 3, "APP", working.path, legacy=True)
     path.with_name("plan.bin").write_bytes(installed)
     disk = release.make_volume(tmp, sectors=131072)
     for display in ("live", "inactive"):

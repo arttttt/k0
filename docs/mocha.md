@@ -58,7 +58,8 @@ diagnostics and a standalone logo each skip storage. An explicit verified
 handoff can request a logo first. The frame occupies the last 2.125 MiB
 of staging RAM while storage uses the remaining space. After closing the
 card, k0 disables window A and checks that the controller has stopped
-reading the frame before handing RAM to Linux. A disabled head can skip
+reading the frame before handing RAM to Linux. A requested fastboot reset
+after storage failure never enters Linux and skips that display step. A disabled head can skip
 presentation safely.
 [Panel diagnostics](../src/hardware/soc/tegra124/panel.rs) read the
 [Mocha pins](../src/board/mocha/pins.rs) and both DSI banks when the

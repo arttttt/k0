@@ -65,7 +65,9 @@ Windows B and C stay disabled.
    access and checks that A still shows its frame. It submits the
    original geometry and address with A **disabled** in one update.
    The active and assembly banks must confirm the change before k0 can
-   enter either kernel or request recovery.
+   enter either kernel. A requested bootloader reset after storage
+   failure takes precedence over disable. That path never hands RAM to
+   Linux, even if the reset fails.
 
 A refusal before programming leaves the original frame untouched. If
 presentation times out, k0 attempts to restore the previous window.

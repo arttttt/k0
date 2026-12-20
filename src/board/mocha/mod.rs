@@ -157,14 +157,16 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     }
                     Destination::Embedded
                 })();
+                #[cfg(feature = "handoff")]
+                if recovery && matches!(destination, Destination::Embedded) {
+                    // A reset never lends staging to Linux. Display access may
+                    // already be lost and cannot be a prerequisite for recovery.
+                    clocks.request_bootloader();
+                    return Err(Error::Recovery);
+                }
                 #[cfg(feature = "logo")]
                 if let Some(live) = held {
                     display::retire(&mut clocks, &timer, live)?;
-                }
-                #[cfg(feature = "handoff")]
-                if recovery && matches!(destination, Destination::Embedded) {
-                    clocks.request_bootloader();
-                    return Err(Error::Recovery);
                 }
                 #[cfg(feature = "split")]
                 if let (Destination::Embedded, Some(out)) = (&destination, output) {

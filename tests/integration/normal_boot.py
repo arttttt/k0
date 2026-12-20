@@ -16,6 +16,7 @@ from unicorn.arm_const import (
 
 import logo
 from probe_image import sections
+import recovery
 import release
 from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, USB_INITRD
 
@@ -27,8 +28,18 @@ class BootDisplay(logo.Head):
         super().__init__(case, frame)
         self.final = self.initial | {(logo.A, 0x700): 0}
 
-    # Use the card's finer timer tick outside a DC commit.
+        self.reset = []
+        self.reg.update({recovery.PMC: 0, recovery.PMC + 0x50: 0})
 
+    def write(self, cpu, off, size, value, base):
+        if base == logo.PMC:
+            assert size == 4 and base + off in (recovery.PMC, recovery.PMC + 0x50)
+            self.reset.append((base + off, value))
+            self.reg[base + off] = value
+            return
+        super().write(cpu, off, size, value, base)
+
+    # Use the card's finer timer tick outside a DC commit.
     def read(self, cpu, off, size, base):
         if base == logo.TIMER and (self.shown or self.case == "inactive") and not self.pending:
             self.now += 5
@@ -58,6 +69,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
             assert head.active == head.logo
             if not card.commands:
                 assert head.now - head.shown < 100_000
+                if display_case == "lost-clock":
+                    head.reg[logo.CAR + 0x10] &= ~logo.DISP1
         card.write(cpu, off, size, value, data)
 
     cpu.mmio_map(0x700b0000, 4096, card.read, None, write, None)
@@ -111,6 +124,19 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         assert incoming == tree
     assert cpu.mem_read(embedded, len(kernel)) == kernel
     pc = cpu.reg_read(UC_ARM_REG_PC)
+    if frame is not None and (display_case == "lost-clock" or case == "recovery"):
+        assert head.capture == frame and cpu.mem_read(logo.ADDRESS, len(frame)) == frame
+        assert head.active == head.shadow == head.logo and len(head.commits) == 1
+        assert pc == stop and card.commands
+        if case == "recovery":
+            assert cpu.reg_read(UC_ARM_REG_R0) == 7
+            assert head.reset == [(recovery.PMC + 0x50, recovery.BOOTLOADER), (recovery.PMC, 16)]
+        else:
+            assert cpu.reg_read(UC_ARM_REG_R0) == 6 and not head.reset
+        print(f"{case}: {display_case}, no Linux entry, recovery={bool(head.reset)}")
+        return
+    if frame is not None:
+        assert not head.reset
     if frame is not None and display_case == "inactive":
         assert not head.commits and head.capture is None and head.active == head.initial
         assert head.shadow == head.initial and card.commands
