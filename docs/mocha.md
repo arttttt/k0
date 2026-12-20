@@ -346,6 +346,12 @@ A transfer error and the cleanup result are reported independently.
 Trace word 21 describes the last session, including the SDR session
 after a retry. It is 1 on success, 0 on ordinary failure and 2 when
 reset, card recovery or controller restoration could not be confirmed.
+When storage owns the diagnostic slots, word 16 identifies the first
+unrecovered step. Code 1 means the command/data line reset failed,
+2 means reselecting or checking the card failed, and 3 means the host
+could not restore its bus, PHY or controller state. Word 17 records the
+last command during recovery. A register readback can fail without a
+new command. Words 22–24 retain the original command, IRQ and response.
 
 After an eMMC error, mode change or counted read, the host recovers any
 interrupted transfer. For an orderly HS200 exit it first reduces the

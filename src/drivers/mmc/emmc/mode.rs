@@ -129,11 +129,10 @@ pub trait EmmcHost: Host {
     fn rate(&self, ceiling: u32) -> Option<u32>;
     fn width(&mut self, width: Width) -> Result<(), Error>;
     fn clock(&mut self, setting: Setting) -> Result<(), Error>;
+    /// Recover the host command and data paths after a lost response.
+    fn reset_transport(&mut self) -> Result<(), Error>;
     /// Restore the identification clock and one data line before a new CMD0.
-    fn restart(&mut self) -> Result<(), Error>;
-    fn identification_bus(&mut self) -> Result<(), Error> {
-        self.restart()
-    }
+    fn identification_bus(&mut self) -> Result<(), Error>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

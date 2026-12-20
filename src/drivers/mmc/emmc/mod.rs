@@ -59,11 +59,9 @@ pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Cleanup> {
     // A host-side restore must succeed before the card can be addressed.
     // The same timeout can occur in either phase, so classify it here.
     if synchronized.is_err() {
-        host.restart()
-    } else {
-        host.identification_bus()
+        host.reset_transport().map_err(|_| Cleanup::Reset)?;
     }
-    .map_err(|_| Cleanup::Controller)?;
+    host.identification_bus().map_err(|_| Cleanup::Controller)?;
     select(host).map_err(|_| Cleanup::Card)?;
     // Verify the bus independently of which area the card exposes.
     identification_ext(host)
@@ -330,7 +328,8 @@ impl Identity {
                 }
                 // A failed switch can leave the host and card on different
                 // widths. Never try the next mode in that state.
-                host.restart()?;
+                host.reset_transport()?;
+                host.identification_bus()?;
                 if initialize(host)? != self {
                     return Err(Error::Card);
                 }
@@ -403,6 +402,7 @@ mod tests {
         hs: bool,
         bad_lane: Option<Width>,
         stuck: bool,
+        reset_stuck: bool,
         resets: usize,
         read_failure: Option<Error>,
         sending: bool,
@@ -508,8 +508,14 @@ mod tests {
         fn rate(&self, hz: u32) -> Option<u32> {
             Some(hz)
         }
-        fn restart(&mut self) -> Result<(), Error> {
+        fn reset_transport(&mut self) -> Result<(), Error> {
             self.resets += 1;
+            if self.reset_stuck {
+                return Err(Error::Timeout);
+            }
+            Ok(())
+        }
+        fn identification_bus(&mut self) -> Result<(), Error> {
             if self.stuck {
                 return Err(Error::Timeout);
             }
@@ -631,7 +637,20 @@ mod tests {
                 ]
             );
             assert_eq!(h.commands.contains(&Command::Idle), !stuck);
+            assert_eq!(h.resets, 0);
         }
+    }
+
+    #[test]
+    fn lost_stop_and_failed_transport_reset_prevent_reselection() {
+        let mut h = Card {
+            sending: true,
+            lost_stop: true,
+            reset_stuck: true,
+            ..Card::default()
+        };
+        assert_eq!(restore(&mut h, true), Err(Cleanup::Reset));
+        assert_eq!(h.commands, [Command::Status, Command::Stop]);
     }
 
     #[test]

@@ -178,10 +178,10 @@ impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
         Ok(())
     }
 
-    fn restart(&mut self) -> Result<(), Error> {
+    fn reset_transport(&mut self) -> Result<(), Error> {
         self.reset_lines()?;
         self.io.write(super::IRQ, u32::MAX);
-        self.identification_bus()
+        Ok(())
     }
 
     fn identification_bus(&mut self) -> Result<(), Error> {
