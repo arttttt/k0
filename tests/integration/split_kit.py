@@ -47,7 +47,7 @@ def install_trial(tmp, key, working, trial):
 def prepare_kits(tmp, build_dir):
     archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
     manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
-    key = build(tmp, build_dir / "zImage", "handoff split display fast-emmc")
+    key = build(tmp, build_dir / "zImage", "handoff split")
     folder = tmp / "root" / release.KIT.lstrip("/")
     pack(folder, archive, manifest, key)
     original = json.loads(json.loads(manifest)["payload"])

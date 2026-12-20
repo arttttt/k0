@@ -105,7 +105,7 @@ def tables(sectors=SECTORS):
 
 
 class Card:
-    """Single-block PIO. Only MMIO accesses cross into Python."""
+    """Counted eMMC PIO and single-block SD. Only MMIO accesses cross into Python."""
 
     def __init__(self, disk, fault, fault_block=None, *, sd=False):
         self.sd = sd
@@ -116,12 +116,16 @@ class Card:
         self.blocks = tables(self.sectors)
         self.commands, self.clocks, self.resets = [], [], []
         self.reads_by_open = []
+        self.remaining = self.count = self.reads = self.lba = 0
+        self.width = self.high_speed = self.wire_ticks = 0
+        self.bus = set()
         self.fifo = ()
         self.irq = 0
         self.now = 0xfffffc00
         self.reg = bytearray(512)
         struct.pack_into("<II", self.reg, 0x28, 0xf20, 0xe0103)
         struct.pack_into("<I", self.reg, 0x3c, 4 << 16)
+        struct.pack_into("<I", self.reg, 0x40, (1 << 21) | (1 << 18))
 
     @property
     def opens(self):
@@ -148,7 +152,10 @@ class Card:
             self.index += 1
             if self.index == 128:
                 self.fifo = ()
-                self.irq |= 2
+                if self.remaining:
+                    self.next_block()
+                else:
+                    self.irq |= 2
             return value
         if off == 0x24:
             return 0x01fb00f0 | (0x800 if self.fifo else 0)
@@ -164,6 +171,8 @@ class Card:
             return
         if off == 0x2f:
             self.resets.append(value)
+            self.fifo = ()
+            self.remaining = 0
             return
         if off == 0x2c:
             assert size == 2
@@ -180,8 +189,20 @@ class Card:
         cmd = value >> 24
         self.commands.append(cmd)
         assert not self.irq and not self.fifo
-        assert self.word(0x28) & 0x3e == 0 and self.word(0x3c) >> 16 == 0
-        assert self.word(0x2c) & 0xffff == (0x0407 if cmd == 17 else 0x4007)
+        assert self.word(0x3c) >> 16 == 0 and self.word(0x28) & 4 == 0
+        arg = self.word(8)
+        clock = self.word(0x2c) & 0xffff
+        if cmd == 0:
+            self.width = self.high_speed = 0
+        if cmd in (0, 1, 2, 3, 6, 7, 9):
+            assert clock == 0x4007
+        if cmd in (8, 17, 18):
+            assert self.word(0x28) & 0x22 == self.width
+        if cmd in (17, 18):
+            self.bus.add((self.width, self.high_speed, clock))
+            assert clock == (0x0407 if self.sd else 0x0107)
+        if self.count:
+            assert cmd == 18
         struct.pack_into("<I", self.reg, 0x10, 0xc0ff8080 if cmd == 1 else 0x900)
         if cmd == 9:
             struct.pack_into("<II", self.reg, 0x18, 0x32123400, 0x00901200)
@@ -193,14 +214,49 @@ class Card:
                 struct.pack_into("<III", self.reg, 0x14, ((0x0747c000 // 1024) - 1) << 8, 0x32123400, 0x00401200)
             if cmd != 17:
                 return
-        if cmd not in (8, 17):
+        if cmd == 6:
+            assert arg in (0x03b70100, 0x03b70200, 0x03b90100)
+            if arg == 0x03b90100:
+                self.high_speed = 1
+            else:
+                self.width = {0x03b70100: 2, 0x03b70200: 32}[arg]
+            self.irq |= 2
             return
-        assert value & 0xffff == 0x10 and self.word(4) == 0x10200
-        lba = self.word(8)
-        if cmd == 8:
+        if cmd == 23:
+            assert not self.sd and 2 <= arg <= 128 and value & 0xffff == 0
+            self.count = arg
+            return
+        if cmd == 12:
+            assert value & 0xc00000 == 0xc00000 and not self.sd
+            self.irq |= 2
+            return
+        assert cmd in (0, 1, 2, 3, 7, 8, 9, 13, 17, 18)
+        if cmd not in (8, 17, 18):
+            return
+        multi = cmd == 18
+        assert multi == bool(self.count)
+        assert value & 0xffff == (0x32 if multi else 0x10)
+        self.remaining, self.count = self.count or 1, 0
+        assert self.word(4) == (self.remaining << 16) | 512
+        self.lba = arg
+        if cmd != 8:
+            self.reads += self.remaining
+        self.next_block()
+
+    def next_block(self):
+        lba = self.lba
+        self.remaining -= 1
+        self.lba += 1
+        # Payload clocks only. CPU and PHY latencies are not modelled.
+        divider = 2 * (self.word(0x2c) >> 8 & 255)
+        lanes = {0: 1, 2: 4, 32: 8}[self.width]
+        ticks = 4096 * divider // lanes
+        self.wire_ticks += ticks
+        self.now = (self.now + ticks // 51) & 0xffffffff
+        if self.commands[-1] == 8:
             assert lba == 0
             block = bytearray(512)
-            block[192] = 7
+            block[192], block[196], block[185] = 7, 3, self.high_speed
             struct.pack_into("<I", block, 212, 0x0747c000)
         elif lba in self.blocks:
             block = self.blocks[lba]
@@ -221,10 +277,24 @@ class Card:
         self.irq |= 32
 
     def check(self, trace=None):
-        reads = self.commands.count(17) if trace is None else int(trace[32], 16)
-        prefix = [0, 8, 55, 41, 2, 3, 9, 7, 13] if self.sd else [0, 1, 2, 3, 9, 7, 13, 8]
-        assert self.commands == prefix + [17] * reads
-        assert self.clocks == [0, 0x4001, 0x4005, 0, 0x0401, 0x0405, 0, 0x0101]
+        reads = self.reads
+        if trace is not None:
+            assert int(trace[32], 16) == reads
+        init = [0, 1, 2, 3, 9, 7, 13, 8]
+        if self.sd:
+            assert self.commands == [0, 8, 55, 41, 2, 3, 9, 7, 13] + [17] * reads
+            assert self.clocks == [0, 0x4001, 0x4005, 0, 0x0401, 0x0405, 0, 0x0101]
+        else:
+            assert self.commands[:14] == init + [6, 13, 8, 6, 13, 8]
+            assert self.commands[-8:] == init and not self.width and not self.high_speed
+            assert self.bus == {(32, 1, 0x0107)}
+            assert self.commands.count(23) == self.commands.count(18)
+            for i, cmd in enumerate(self.commands):
+                if cmd == 18:
+                    assert self.commands[i-1] == 23 and self.commands[i+1] in (12, 13)
+            assert self.commands.count(12) == int(self.fault and self.commands[-10] == 12)
+            identify = [0, 0x4001, 0x4005]
+            assert self.clocks == identify + [0, 0x0101, 0x0105] + identify + [0, 0x0101]
         assert self.resets == ([6] if self.fault else [])
         assert not self.irq and not self.fifo
         assert self.word(0x28) == 0xf20 and self.word(0x3c) == 4 << 16
@@ -235,7 +305,7 @@ class Card:
         assert int(trace[21], 16) == int(not self.fault)
         assert [int(t, 16) for t in trace[30:32]] == [0x32, 1]
         if self.fault:
-            assert trace[22:24] == [b"00000011", b"00608021"]
+            assert int(trace[22], 16) in (17, 18) and trace[23] == b"00608021"
         return reads
 
 
@@ -416,7 +486,7 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
             assert cpu.mem_read(address, length) == fill * length, (case, hex(address))
     depth = int(trace[33], 16)
     assert 0 < depth <= STACK - 64
-    print(f"{case}: PC {pc:#x}, {reads} CMD17, stack watermark {depth}/{STACK}", flush=True)
+    print(f"{case}: PC {pc:#x}, {reads} sectors, {card.commands.count(17)} CMD17, {card.commands.count(18)} CMD18, {card.wire_ticks/51e6:.4f}s data, stack watermark {depth}/{STACK}", flush=True)
     return card.reads_by_open if split else card.app_blocks
 
 

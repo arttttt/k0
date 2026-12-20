@@ -116,7 +116,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     mode = "marked" if marked else "read-only DTB"
     if result is not None and not direct:
         mode = "embedded with K0BR"
-    print(f"{case}: PC {pc:#x}, {reads} CMD17, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
+    print(f"{case}: PC {pc:#x}, {reads} sectors, {card.commands.count(17)} CMD17, {card.commands.count(18)} CMD18, {card.wire_ticks/51e6:.4f}s data, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
     return card.app_blocks
 
 

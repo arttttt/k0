@@ -22,7 +22,7 @@ import release
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(tmp, zimage, modules="handoff display fast-emmc"):
+def build(tmp, zimage, modules="handoff display"):
     """Keep the one-off signing identity and every build artifact under tmp."""
     key = tmp / "test.pem"
     subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
