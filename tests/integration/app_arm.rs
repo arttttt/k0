@@ -9,7 +9,7 @@ use k0::{
         request::{Profile, TrialState},
         source::BootSource,
     },
-    formats::k0br::{Medium, V1_SIZE},
+    formats::k0br::{Medium, V1_SIZE, V2_SIZE},
     linux::chosen,
     loader::release::{
         Policy, plan,
@@ -54,6 +54,7 @@ const OTHER_CONFIRM: u32 = 10;
 const FRACTIONAL_PERIOD: u32 = 11;
 const EXCESSIVE_PERIOD: u32 = 12;
 const NO_REPORT: u32 = 13;
+const V2_BOOT: u32 = 14;
 const OTHER_LABEL: &str = "OS-B";
 const OTHER_PERIOD_MS: u32 = 12_000;
 
@@ -121,7 +122,7 @@ impl StateIo for Disk<'_> {
 
 #[repr(C)]
 pub struct Exchange {
-    data: [u8; 160],
+    data: [u8; 32 + V2_SIZE],
     watchdog: [u32; 3],
     signed: [u8; plan::SIZE],
 }
@@ -187,7 +188,8 @@ pub extern "C" fn simulate_trial(
         Report::disabled(Profile::Dev)
     } else {
         let legacy = BootSource::new(MOCHA_LABEL, "/kernels/boot-plan.bin", None).unwrap();
-        Report::for_source(Profile::Dev, V1_SIZE, Medium::Emmc, &legacy).unwrap()
+        let size = if op == V2_BOOT { V2_SIZE } else { V1_SIZE };
+        Report::for_source(Profile::Dev, size, Medium::Emmc, &legacy).unwrap()
     };
     let mut control = AppTail {
         tail,
@@ -287,7 +289,7 @@ pub extern "C" fn simulate_trial(
             report.embedded(b"model")
         }
     };
-    output.copy_from_slice(&bytes);
+    output[..bytes.len()].copy_from_slice(&bytes);
     config.watchdog = control.watchdog.snapshot();
     config.watchdog[2]
 }

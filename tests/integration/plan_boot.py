@@ -31,6 +31,13 @@ def boot_result(plan, role, reason, embedded, dev=False):
     return bytes(out)
 
 
+def v2_result(report, label="APP", medium=1):
+    raw = bytearray(report)
+    raw[4] = 2
+    raw.extend(struct.pack(">BB36s10x", medium, len(label), label.encode("ascii")))
+    return bytes(raw)
+
+
 REQUEST = ('k0,signed-plan; k0,boot-source = "APP", "/kernels/boot-plan.bin"; k0,handoff = <2>;'
            + 'k0,boot-result = [' + '00 ' * 128 + '];')
 
@@ -61,7 +68,13 @@ def check_plans(tmp, control, key, working, trial):
                 raise AssertionError("fault ignored")
         assert plan.read_bytes() == first
 
-    def boot(chosen, case="valid", dirty=False, reason=0, fault=None):
+    wide = tmp / "v2"
+    wide.mkdir()
+    wide_tree = overlay(unpack(base)[2], REQUEST.replace("00 " * 128, "00 " * 176))
+    (wide / "control.img").write_bytes(repack(base, kernel, wide_tree))
+    (wide / "k0.img").write_bytes(repack(base, payload, wide_tree))
+
+    def boot(chosen, case="valid", dirty=False, reason=0, fault=None, check_wide=False):
         disk = release.make_volume(tmp, sectors=131072)
         if dirty:
             # needs_recovery in s_feature_incompat
@@ -73,6 +86,9 @@ def check_plans(tmp, control, key, working, trial):
         block = min(extents(tmp, trial.path + fault)) if fault else None
         reads = normal_boot.exercise(tmp, pair, chosen.image, disk, case, None,
                                      split=True, full=True, result=result, fault_block=block)
+        if check_wide:
+            normal_boot.exercise(tmp, wide, chosen.image, disk, case, None,
+                                 split=True, full=True, result=v2_result(result), fault_block=block)
         if reason in (4, 5):
             return
         other = working if chosen is trial else trial
@@ -110,12 +126,12 @@ def check_plans(tmp, control, key, working, trial):
     saved = desc.read_bytes()
     saved_working = (working.folder(tmp) / "kernel-manifest.bin").read_bytes()
     desc.write_bytes(saved_working)
-    boot(working, reason=4)
+    boot(working, reason=4, check_wide=True)
     marker.write_bytes(b"working\n")
     boot(working, reason=1)
     desc.write_bytes(saved)
     marker.unlink()
-    boot(trial, "io", reason=3, fault="/board.dtb")
+    boot(trial, "io", reason=3, fault="/board.dtb", check_wide=True)
     tree_file = original / "board.dtb"
     valid = tree_file.read_bytes()
     tree_file.write_bytes(valid[:-1] + bytes([valid[-1] ^ 1]))
@@ -157,9 +173,7 @@ def check_plans(tmp, control, key, working, trial):
     (pair / "k0.img").write_bytes(repack(base, payload, changed))
 
     def check_v2(signed, role, reason):
-        expected = bytearray(boot_result(signed, role, reason, kernel))
-        expected[4] = 2
-        expected.extend(bytes([1, 4]) + b"OS-B" + bytes(42))
+        expected = v2_result(boot_result(signed, role, reason, kernel), "OS-B")
         normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
                              "valid" if role else "bad-manifest", None, split=True, full=True,
                              label="OS-B", result=bytes(expected))
@@ -179,6 +193,27 @@ def check_plans(tmp, control, key, working, trial):
     previous.rename(current)
     check_v2(old_plan, 0, 5)
     other.unlink()
+
+    # Installed APP layout. A stale manifest beside the selected one must be ignored.
+    previous.write_bytes(saved_working)
+    current.write_bytes(saved)
+    installed = encode(root, key, 7, "APP", working.path, legacy=True)
+    old_path = plan.with_name("plan.bin")
+    publish(old_path, installed)
+    old_tree = overlay(unpack(base)[2], REQUEST.replace("boot-plan.bin", "plan.bin"))
+    (pair / "control.img").write_bytes(repack(base, kernel, old_tree))
+    (pair / "k0.img").write_bytes(repack(base, payload, old_tree))
+    normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
+                         "valid", None, split=True, full=True,
+                         result=boot_result(installed, 1, 0, kernel))
+    current.write_bytes(saved_working)
+    previous.write_bytes(saved)
+    publish(plan, first)
+    normal_boot.exercise(tmp, wide, working.image, release.make_volume(tmp, sectors=131072),
+                         "valid", None, split=True, full=True,
+                         result=v2_result(boot_result(first, 1, 0, kernel)))
+    old_path.unlink()
+    previous.unlink()
     print("K0BR v2, embedded fallback and both signed manifest layouts verified", flush=True)
     print("OS-B /boot/next handoff verified without K0BR", flush=True)
     print("Signed plan, manual override and rejected substitutions verified", flush=True)

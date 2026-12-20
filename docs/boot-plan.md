@@ -125,7 +125,8 @@ Do not set `k0,on-failure` with a report.
 | 128 zero bytes (32 cells) | K0BR v1 for eMMC APP only |
 
 Upgrade k0 and OS readers **before** switching to 176 bytes. Older
-firmware rejects this request. A new k0 continues to emit v1 for
+firmware stops in `wfi` on this request, before it can start even the
+embedded Linux image. A new k0 continues to emit v1 for
 existing 128-byte images. Wrong sizes, nonzero bytes and duplicate
 properties are errors. There is no implicit downgrade.
 
@@ -166,7 +167,8 @@ the request and cannot authorize a write or establish a valid plan.
 
 Without a trusted selection the generation, plan hash, limit, requested
 role and requested hash are zero. A transport failure terminates selection. A failed trial state commit
-retains reason 9 on a transport error during commit. Reason 2 requires
+retains reason 9 if transport fails during commit or while subsequently
+reading the working kit. Reason 2 requires
 no authenticated plan, reason 5 requires an authenticated plan, and
 reasons 6 through 9 require a trial with a nonzero attempt limit.
 

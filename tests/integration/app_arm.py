@@ -13,7 +13,7 @@ from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_A
 import normal_boot
 import watchdog
 from pack_split import field, public_key
-from plan_boot import REQUEST, boot_result, encode
+from plan_boot import REQUEST, boot_result, encode, v2_result
 from probe_image import unpack
 from ram_pair import overlay, repack
 from split_kit import prepare_kits, signed_record
@@ -25,8 +25,8 @@ SIZE = 64 * MIB
 A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
 (BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE,
- READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT) = range(14)
-REPORT_BYTES = 128
+ READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT, V2_BOOT) = range(15)
+REPORT_BYTES = 176
 WATCHDOG_REGS = struct.Struct("<III")
 OTHER_SECONDS = 12
 
@@ -135,7 +135,7 @@ def run(tmp, control):
         cpu.emu_start(entry, END, timeout=120_000_000)
         assert cpu.reg_read(UC_ARM_REG_PC) == END
         after = tuple(bytes(cpu.mem_read(DISK+offset, 512)) for offset in (A, B))
-        result = bytes(cpu.mem_read(CONFIG+32, 128))
+        result = bytes(cpu.mem_read(CONFIG+32, REPORT_BYTES if operation in (V2_BOOT, OTHER_PORT) else 128))
         flag = cpu.reg_read(UC_ARM_REG_R0)
         registers = WATCHDOG_REGS.unpack(cpu.mem_read(CONFIG+len(key)+REPORT_BYTES, WATCHDOG_REGS.size))
         if operation == OTHER_PORT:
@@ -157,7 +157,7 @@ def run(tmp, control):
                 watchdog.check_handoff(registers, struct.unpack_from(">I", result, 84)[0])
             else:
                 assert registers == ((watchdog.ENABLE if operation == NO_WATCHDOG else 0), 0, 0)
-            assert result[:5] == b"K0BR\x01"
+            assert result[:5] == b"K0BR" + bytes([2 if operation == V2_BOOT else 1])
             print(f"operation={operation} armed={flag} role={result[6]} reason={result[7]}", flush=True)
         return flag, after, result
 
@@ -184,10 +184,13 @@ def run(tmp, control):
         if pending:
             expected[80] = 1
             struct.pack_into(">I", expected, 84, 30000)
+        if operation == V2_BOOT:
+            expected = v2_result(expected)
         assert result == expected, (result.hex(), expected.hex())
         assert flag == int(pending) and stored == (after or before)
         return result, stored
 
+    boot(initial, 2, operation=V2_BOOT, after=attempt, pending=True)
     result, charged = boot(initial, 2, after=attempt, pending=True)
     identity = result[48:80]+result[8:16]+result[80:81]+plan[448:480]+result[16:48]
     ok, promoted, _ = start(charged, CONFIRM, identity)

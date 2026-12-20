@@ -439,8 +439,9 @@ can pair the selected kernel with the temporary initramfs.
 
 A verification request without an archive member takes the optional
 [split reader](../src/loader/release/split.rs). It requires a pinned
-[the kernel manifest](kit-layouts.md#kernel-manifest-v1) beside `zImage`.
-The signed [plan version](boot-plan.md#files-and-compatibility) selects its basename.
+[kernel manifest](kit-layouts.md#kernel-manifest-v1) beside `zImage`.
+A direct request specifies the path in `k0,manifest`. For signed plans the
+[plan version](boot-plan.md#files-and-compatibility) selects the basename.
 The trusted request must provide both digests. The reader compares the
 SHA-256 of all 512 bytes with the selected record digest, verifies the
 signature over the first 448 bytes and checks the signed ZIP digest
