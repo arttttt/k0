@@ -1,8 +1,13 @@
-# k0
+<p align="center">
+  <img src="docs/images/k0.svg" alt="k0 logo" width="128" height="128">
+</p>
 
-A small, modular bootloader that starts Linux directly. k0 uses
-freestanding Rust with no allocator or intermediate Linux instance.
-The default build has no external Rust dependencies.
+<h1 align="center">k0</h1>
+
+<p align="center">
+  A small, modular bootloader that starts <strong>Linux</strong> directly<br>
+  Freestanding Rust &nbsp;·&nbsp; No allocator &nbsp;·&nbsp; No intermediate kernel
+</p>
 
 k0 supports the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
 loads k0, a standalone zImage, an initramfs and a device tree into RAM.
@@ -30,6 +35,7 @@ your image builder.
 
 ## Build
 
+The default build has no external Rust dependencies.
 Use GNU Make, stable Rust with Cargo (tested with Rust 1.100.1) and
 `llvm-objcopy` and Python 3 for the build record. Rust supplies the linker.
 

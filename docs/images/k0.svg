@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="80 -48 352 352">
+  <title>k0</title>
+  <style>
+    .letter { fill: #1f2328 }
+    .zero { fill: #00846e }
+    @media (prefers-color-scheme: dark) {
+      .letter { fill: #ffffff }
+      .zero { fill: #74f4d4 }
+    }
+  </style>
+  <mask id="cut" maskUnits="userSpaceOnUse" x="263" y="33" width="148" height="190">
+    <rect x="263" y="33" width="148" height="190" fill="white"/>
+    <path fill="#000000" d="M245 207L420 39L430 49L255 217Z"/>
+  </mask>
+  <path class="letter" d="M107 35H124Q130 35 130 41V144Q130 148 133 145L196 79Q200 75 205 75H227Q234 75 229 81L175 137Q172 140 175 143L231 215Q235 221 228 221H205Q201 221 197 216L154 160Q152 158 150 160L133 178Q130 181 130 185V215Q130 221 124 221H107Q101 221 101 215V41Q101 35 107 35Z"/>
+  <path class="zero" mask="url(#cut)" fill-rule="evenodd" d="M323 33H351C394 33 411 54 411 96V160C411 202 394 223 351 223H323C280 223 263 202 263 160V96C263 54 280 33 323 33ZM325 60C300 60 292 69 292 97V159C292 187 300 196 325 196H349C374 196 382 187 382 159V97C382 69 374 60 349 60Z"/>
+</svg>
