@@ -83,6 +83,7 @@ pub struct FastBus {
     pub width: Width,
     pub hz: u32,
     pub vcc: Supply,
+    pub max_power_class: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,12 +120,17 @@ pub trait EmmcHost: Host {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switch {
+    Power(PowerClass),
     Width(Width),
     HighSpeed,
     DdrFour,
     DdrEight,
     Hs200,
 }
+
+/// Only the low nibble of volatile EXT_CSD POWER_CLASS may be changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerClass(pub(super) u8);
 
 impl Switch {
     // Limit CMD6 to volatile bus settings. No partition or persistent changes.
@@ -133,6 +139,7 @@ impl Switch {
         const BUS_WIDTH: u32 = 183;
         const HS_TIMING: u32 = 185;
         let (index, value) = match self {
+            Self::Power(class) => (super::POWER_CLASS as u32, u32::from(class.0)),
             Self::Width(width) => (
                 BUS_WIDTH,
                 match width {
@@ -160,6 +167,7 @@ impl Setting {
         self,
         host: &mut impl EmmcHost,
         card: super::Identity,
+        class: PowerClass,
     ) -> Result<(), Error> {
         if self.width != Width::One {
             Switch::Width(self.width).apply(host, card.switch_ms)?;
@@ -167,6 +175,13 @@ impl Setting {
             // BUS_WIDTH itself is write-only. Verify the data lanes before
             // changing timing, while still running at identification speed.
             if super::Identity::read(host, card.legacy_hz, Timing::Legacy)? != card {
+                return Err(Error::Card);
+            }
+        }
+        if class.0 != 0 {
+            Switch::Power(class).apply(host, card.switch_ms)?;
+            let ext = super::read_ext(host, Timing::Legacy)?;
+            if ext[super::POWER_CLASS] != class.0 {
                 return Err(Error::Card);
             }
         }

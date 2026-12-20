@@ -111,7 +111,8 @@ impl Clocks {
     pub fn with_sdmmc<O>(
         &mut self,
         host: Sdmmc,
-        run: impl FnOnce(&mut Sdmmc4, bool) -> O,
+        timer: &Counter,
+        run: impl FnOnce(&mut k0::drivers::mmc::tegra::Sdmmc4<'_, Sdmmc4, Car, Counter>, bool) -> O,
     ) -> Option<O> {
         if host.gate() == gates::SDMMC4_GATE
             && gates::live(&self.car, gates::GATES_L, gates::RESET_L, 1 << host.gate())
@@ -119,10 +120,15 @@ impl Clocks {
             // SAFETY: SDMMC4 is clocked and out of reset. Active reads
             // additionally require the 51 MHz source assumed by the divider.
             let mut io = unsafe { Sdmmc4::take() };
-            Some(run(
+            let ready = self.car.read(gates::SDMMC4_SOURCE) == gates::SDMMC_PLLP_51MHZ;
+            let mut port = k0::drivers::mmc::tegra::Sdmmc4::new(
                 &mut io,
-                self.car.read(gates::SDMMC4_SOURCE) == gates::SDMMC_PLLP_51MHZ,
-            ))
+                &mut self.car,
+                timer,
+                host.width,
+                host.wiring,
+            );
+            Some(run(&mut port, ready))
         } else {
             None
         }

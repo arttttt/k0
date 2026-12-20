@@ -10,6 +10,7 @@ const RCA: u32 = 1 << 16;
 const EXT_CSD_REV: usize = 192;
 const DEVICE_TYPE: usize = 196;
 const HS_TIMING: usize = 185;
+const POWER_CLASS: usize = 187;
 const PARTITION_CONFIG: usize = 179;
 const DATA_SECTOR_SIZE: usize = 61;
 const SEC_COUNT: usize = 212;
@@ -62,7 +63,11 @@ pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Error> {
     }
     select(host)?;
     // Verify the bus independently of which area the card exposes.
-    read_ext(host, Timing::Legacy).map(|_| ())
+    let ext = read_ext(host, Timing::Legacy)?;
+    if ext[POWER_CLASS] != 0 {
+        return Err(Error::Card);
+    }
+    Ok(())
 }
 
 pub(super) fn ready(host: &mut impl Host) -> Result<(), Error> {
@@ -127,6 +132,9 @@ impl Identity {
         const DEFAULT_SWITCH_MS: u16 = 500;
         const HC_ERASE_GRP_SIZE: usize = 224;
         let ext = read_ext(host, timing)?;
+        if timing == Timing::Legacy && ext[POWER_CLASS] != 0 {
+            return Err(Error::Card);
+        }
         if ext[PARTITION_CONFIG] & 7 != 0 || ext[DATA_SECTOR_SIZE] != 0 {
             return Err(Error::UnsupportedArea);
         }
@@ -199,23 +207,24 @@ impl Identity {
         required & mask == 0
     }
 
-    // Never request an unbudgeted current increase. The power class
+    // Use the card’s requested class only within the port budget. The power class
     // table is indexed by the NAND supply (VCC), not the I/O rail.
-    fn fast_power(self, bus: FastBus, timing: Timing, width: Width) -> bool {
+    fn fast_power(self, bus: FastBus, timing: Timing, width: Width) -> Option<PowerClass> {
         let classes = match timing {
             Timing::Hs200 => self.hs200_power,
             Timing::Ddr52 => self.ddr_power,
-            _ => return false,
+            _ => return None,
         };
         let byte = match bus.vcc {
             Supply::Low => classes[0],
             Supply::High => classes[1],
         };
-        match width {
-            Width::Four => byte & 0x0f == 0,
-            Width::Eight => byte & 0xf0 == 0,
-            Width::One => false,
-        }
+        let required = match width {
+            Width::Four => byte & 0x0f,
+            Width::Eight => byte >> 4,
+            Width::One => return None,
+        };
+        (required <= bus.max_power_class).then_some(PowerClass(required))
     }
 
     fn configure(self, host: &mut impl EmmcHost, modes: &[Mode]) -> Result<Setting, Error> {
@@ -247,11 +256,14 @@ impl Identity {
                 (hz, limits.width, None)
             };
             for width in mode.widths.into_iter().flatten() {
-                let powered = match bus {
+                let class = match bus {
                     Some(b) => self.fast_power(b, mode.timing, width),
-                    None => self.power_allowed(width, hz),
+                    None => self.power_allowed(width, hz).then_some(PowerClass(0)),
                 };
-                if width > wired || !powered {
+                let Some(class) = class else {
+                    continue;
+                };
+                if width > wired {
                     continue;
                 }
                 let candidate = Setting {
@@ -259,7 +271,7 @@ impl Identity {
                     timing: mode.timing,
                     hz,
                 };
-                let result = candidate.apply(host, self).and_then(|_| {
+                let result = candidate.apply(host, self, class).and_then(|_| {
                     let check = Self::read(host, self.legacy_hz, candidate.timing)?;
                     if check != self {
                         return Err(Error::Card);

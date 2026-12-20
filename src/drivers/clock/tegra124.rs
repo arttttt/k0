@@ -24,9 +24,71 @@ pub const SDMMC4_GATE: u32 = 15;
 pub const SDMMC4_SOURCE: usize = 0x164;
 pub const SDMMC3_SOURCE: usize = 0x1bc;
 pub const SDMMC_SOURCE_HZ: u32 = 51_000_000;
-const PLLP_OUT0_HZ: u32 = 408_000_000;
+pub const PLLP_OUT0_HZ: u32 = 408_000_000;
 /// Source selector zero is PLLP_OUT0. The divider encodes 2 * ratio - 2.
 pub const SDMMC_PLLP_51MHZ: u32 = 2 * (PLLP_OUT0_HZ / SDMMC_SOURCE_HZ - 1);
+
+// Shared PLLD_BASE and PLLP_BASE fields.
+pub(crate) const BYPASS: u32 = 1 << 31;
+pub(crate) const ENABLE: u32 = 1 << 30;
+pub(crate) const REF_DISABLE: u32 = 1 << 29;
+pub(crate) const LOCK: u32 = 1 << 27;
+
+#[derive(Clone, Copy)]
+pub enum PllPFault {
+    Unreadable,
+    Bypass,
+    Disabled,
+    Reference,
+    Detection,
+    Unlocked,
+}
+
+pub struct PllP {
+    base: u32,
+    misc: u32,
+}
+
+impl PllP {
+    pub fn read(car: &impl Registers) -> Self {
+        const PLLP_BASE: usize = 0xa0;
+        const PLLP_MISC: usize = 0xac;
+        Self {
+            base: car.read(PLLP_BASE),
+            misc: car.read(PLLP_MISC),
+        }
+    }
+
+    pub fn check(&self) -> Result<(), PllPFault> {
+        const LOCK_ENABLE: u32 = 1 << 18;
+        if self.base == u32::MAX || self.misc == u32::MAX {
+            return Err(PllPFault::Unreadable);
+        }
+        if self.base & BYPASS != 0 {
+            return Err(PllPFault::Bypass);
+        }
+        if self.base & ENABLE == 0 {
+            return Err(PllPFault::Disabled);
+        }
+        if self.base & REF_DISABLE != 0 {
+            return Err(PllPFault::Reference);
+        }
+        if self.misc & LOCK_ENABLE == 0 {
+            return Err(PllPFault::Detection);
+        }
+        if self.base & LOCK == 0 {
+            return Err(PllPFault::Unlocked);
+        }
+        Ok(())
+    }
+
+    /// The LP rate calculation assumes the fixed table. HOST1X register
+    /// access only requires a running clock, regardless of divider ownership.
+    pub fn fixed_rate(&self) -> bool {
+        const OVERRIDE: u32 = 1 << 28;
+        self.check().is_ok() && self.base & OVERRIDE == 0
+    }
+}
 
 #[cfg(test)]
 mod tests {

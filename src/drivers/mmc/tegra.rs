@@ -1,6 +1,8 @@
 //! Tegra124 SDHCI configuration. The port verifies the active CAR source.
+mod sdmmc4;
 use super::{emmc::Width, sdhci::Slot};
 use crate::drivers::{Registers, clock::tegra124::SDMMC_SOURCE_HZ};
+pub use sdmmc4::{Sdmmc4, Wiring};
 const VENDOR_CLOCK: usize = 0x100;
 const TAP: u32 = 0xff << 16;
 const TRIM: u32 = 0x1f << 24;

@@ -22,6 +22,13 @@
         reset-names = "sdhci";
         bus-width = <8>;
         non-removable;
-        max-frequency = <25500000>;
+        // Fixed VCCQ on SMPS8. No rail changes during handoff.
+        mmc-hs200-1_8v;
+        mmc-ddr-1_8v;
+        max-frequency = <136000000>;
+        k0,sdr-max-hz = <25500000>;
+        k0,ddr-max-hz = <51000000>;
+        k0,calibration-offsets = <0x0202>;
+        k0,max-power-class = <13>;
     };
 };

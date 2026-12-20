@@ -138,7 +138,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         && (inputs.verification.is_some() || !inputs.display.standalone())
                     {
                         return clocks
-                            .with_sdmmc(emmc, |io, ready| {
+                            .with_sdmmc(emmc, &timer, |io, ready| {
                                 let slot = card::emmc_slot(io, &emmc);
                                 let controller =
                                     k0::drivers::mmc::sdhci::Controller::new(io, &timer, slot);

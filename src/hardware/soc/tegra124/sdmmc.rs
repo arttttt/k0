@@ -1,6 +1,7 @@
 //! Resolve the supported Tegra124 eMMC wiring from the firmware tree.
 //! A register tuple can only select a known window. It never becomes a pointer.
 use super::{CAR_BASE, CAR_SIZE};
+use k0::drivers::mmc::tegra::Wiring;
 use k0::drivers::{clock::tegra124 as gates, mmc::emmc::Width};
 use k0::linux::{Node, visit_nodes};
 
@@ -21,6 +22,10 @@ pub struct Sdmmc {
     gate: u32,
     pub width: Width,
     pub max_hz: Option<u32>,
+    pub(super) wiring: Wiring,
+    fixed_supply: bool,
+    allows_hs200: bool,
+    allows_ddr: bool,
 }
 
 fn enabled(status: Option<&[u8]>) -> bool {
@@ -44,6 +49,21 @@ impl Sdmmc {
 
     fn constrained_by(mut self, running: Self) -> Self {
         self.width = self.width.min(running.width);
+        if !running.fixed_supply {
+            self.wiring = Wiring::default();
+        } else {
+            let maximum = running.max_hz.unwrap_or(u32::MAX);
+            self.wiring.hs200_hz = if running.allows_hs200 {
+                self.wiring.hs200_hz.min(maximum)
+            } else {
+                0
+            };
+            self.wiring.ddr_hz = if running.allows_ddr {
+                self.wiring.ddr_hz.min(maximum)
+            } else {
+                0
+            };
+        }
         self.max_hz = match (self.max_hz, running.max_hz) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -199,12 +219,80 @@ impl Sdmmc {
             }
             Some(())
         })?;
+        let [hs, ddr, no_18, io, device] = host.properties([
+            b"mmc-hs200-1_8v",
+            b"mmc-ddr-1_8v",
+            b"no-1-8-v",
+            b"vqmmc-supply",
+            b"vmmc-supply",
+        ])?;
+        let allows_hs200 = hs == Some(&[][..]) && no_18.is_none();
+        let allows_ddr = ddr == Some(&[][..]) && no_18.is_none();
+        let fixed_supply = !removable
+            && (allows_hs200 || allows_ddr)
+            && fixed_rail(tree, io, 1_800_000)
+            && fixed_rail(tree, device, 3_300_000);
+        let mut wiring = Wiring::default();
+        let mut sdr = max_hz;
+        // Only the built-in tree's wiring is retained by constrained_by().
+        if let [Some(slow), Some(limit), Some(offsets), Some(class)] = host.properties([
+            b"k0,sdr-max-hz",
+            b"k0,ddr-max-hz",
+            b"k0,calibration-offsets",
+            b"k0,max-power-class",
+        ])? {
+            let cell = |v: &[u8]| Some(u32::from_be_bytes(v.try_into().ok()?));
+            let max = max_hz?;
+            sdr = Some(cell(slow)?.min(max));
+            wiring.hs200_hz = if allows_hs200 { max } else { 0 };
+            wiring.ddr_hz = if allows_ddr { cell(limit)?.min(max) } else { 0 };
+            wiring.calibration_offsets = cell(offsets)?.try_into().ok()?;
+            wiring.power_class = cell(class)?.try_into().ok()?;
+            if wiring.power_class > 15 {
+                return None;
+            }
+        }
         Some(Self {
             gate,
             width,
-            max_hz,
+            max_hz: sdr,
+            wiring,
+            fixed_supply,
+            allows_hs200,
+            allows_ddr,
         })
     }
+}
+
+// A supply reference must have exactly one enabled, fixed, always-on provider.
+// This checks the firmware description, not a physical voltage measurement.
+fn fixed_rail(tree: &[u8], handle: Option<&[u8]>, microvolts: u32) -> bool {
+    let Some(handle) = handle else {
+        return false;
+    };
+    if handle.len() != 4 || handle == [0; 4] || handle == [0xff; 4] {
+        return false;
+    }
+    let mut found = false;
+    let voltage = microvolts.to_be_bytes();
+    visit_nodes(tree, |node| {
+        let [id] = node.properties([b"phandle"])?;
+        if id == Some(handle) {
+            let [status, min, max, on] = node.properties([
+                b"status",
+                b"regulator-min-microvolt",
+                b"regulator-max-microvolt",
+                b"regulator-always-on",
+            ])?;
+            if found || !enabled(status) || min? != voltage || max? != voltage || !on?.is_empty() {
+                return None;
+            }
+            found = true;
+        }
+        Some(())
+    })
+    .is_some()
+        && found
 }
 
 fn car_handle(node: Node<'_>) -> Option<&[u8]> {
