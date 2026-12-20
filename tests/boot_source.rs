@@ -318,3 +318,107 @@ fn standalone_display_requests_require_their_own_trace() {
     let mut invalid = tree(&[MARKER, trace, ("k0,display", &5u32.to_be_bytes())]);
     assert!(parse(&mut invalid).is_err());
 }
+
+#[test]
+fn firmware_tree_without_diagnostics_is_read_only() {
+    for mut blob in [tree(&[]), tree(&[("bootargs", b"quiet\0")])] {
+        let original = blob.clone();
+        let inputs = parse(&mut blob).unwrap();
+        assert!(inputs.verification.is_none());
+        assert!(inputs.probe.marker.is_none());
+        assert!(inputs.probe.trace.is_none());
+        assert_eq!(blob, original);
+    }
+}
+
+#[test]
+fn incomplete_diagnostics_never_become_normal_boot_requests() {
+    let source = (SOURCE, b"APP\0/kernel.zip\0boot.img\0".as_slice());
+    let manifest = ("k0,manifest", b"/latest.json\0".as_slice());
+    let handoff = ("k0,handoff", [0, 0, 0, 1].as_slice());
+    let report = ("k0,verify", [0; 40].as_slice());
+    let trace = ("k0,trace", [0; 361].as_slice());
+    for mut blob in [
+        tree(&[("k0,entry-map", &[0; 20])]),
+        tree(&[("k0,sector", &[0; 512])]),
+        tree(&[trace]),
+        tree(&[source, manifest]),
+        tree(&[source, handoff]),
+        tree(&[manifest, handoff]),
+        tree(&[source, manifest, handoff, report]),
+        tree(&[source, manifest, handoff, trace]),
+        tree(&[source, manifest, handoff, MARKER]),
+        tree(&[source, manifest, handoff, MARKER, trace]),
+        tree(&[source, manifest, handoff, MARKER, report]),
+        tree(&[
+            source,
+            manifest,
+            handoff,
+            MARKER,
+            trace,
+            report,
+            ("k0,stage", &[0; 120]),
+        ]),
+        tree(&[MARKER, trace, trace]),
+        tree(&[MARKER, ("k0,trace", &[0; 360])]),
+        tree(&[MARKER, ("k0,trace", &[1; 361])]),
+    ] {
+        let before = blob.clone();
+        assert!(parse(&mut blob).is_err());
+        assert_eq!(blob, before);
+    }
+}
+
+#[test]
+fn unmarked_release_still_requires_explicit_handoff_and_compiled_features() {
+    let request = [
+        (SOURCE, b"APP\0/kernel.zip\0boot.img\0".as_slice()),
+        ("k0,manifest", b"/latest.json\0"),
+        ("k0,handoff", &[0, 0, 0, 1]),
+        ("bootargs", b"quiet"),
+    ];
+    for display in [0u32, 1, 2, 3, 4] {
+        let mut properties = request.to_vec();
+        let code = display.to_be_bytes();
+        if display != 0 {
+            properties.push(("k0,display", &code));
+        }
+        let mut blob = tree(&properties);
+        let before = blob.clone();
+        let result = parse(&mut blob);
+        if cfg!(feature = "handoff") && (display == 0 || (display == 3 && cfg!(feature = "logo"))) {
+            let inputs = result.unwrap();
+            let request = inputs.verification.unwrap();
+            assert!(request.handoff);
+            assert_eq!(request.bootargs, Some("quiet"));
+            assert!(inputs.probe.marker.is_none());
+            assert!(inputs.probe.trace.is_none());
+            assert!(inputs.probe.verification.is_none());
+        } else {
+            assert!(result.is_err());
+        }
+        assert_eq!(blob, before);
+    }
+}
+
+#[test]
+fn unmarked_split_still_needs_both_pins() {
+    let request = [
+        (SOURCE, b"APP\0/stable/zImage\0".as_slice()),
+        ("k0,manifest", b"/stable/kit.bin\0"),
+        ("k0,handoff", &[0, 0, 0, 1]),
+    ];
+    let archive = ("k0,archive-sha256", [1; 32].as_slice());
+    let kit = ("k0,kit-sha256", [2; 32].as_slice());
+    for pins in [&[][..], &[archive], &[kit], &[archive, kit]] {
+        let mut properties = request.to_vec();
+        properties.extend_from_slice(pins);
+        let mut blob = tree(&properties);
+        let before = blob.clone();
+        assert_eq!(
+            parse(&mut blob).is_ok(),
+            cfg!(all(feature = "split", feature = "handoff")) && pins.len() == 2
+        );
+        assert_eq!(blob, before);
+    }
+}

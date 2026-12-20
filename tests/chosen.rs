@@ -136,3 +136,28 @@ fn validates_callers_strings_and_initrd() {
         assert_eq!(blob, before);
     }
 }
+
+#[test]
+fn ordinary_release_has_only_linux_properties() {
+    let expected = tree(
+        1,
+        &[
+            ("bootargs", b"quiet\0"),
+            ("linux,initrd-start", &0x8100_0000u32.to_be_bytes()),
+            ("linux,initrd-end", &0x8112_3456u32.to_be_bytes()),
+        ],
+    );
+    let mut blob = tree(1, &[]);
+    blob.resize(expected.len(), 0);
+    for name in [c"", c"bootargs", c"linux,initrd-end", c"bad/name"] {
+        let original = blob.clone();
+        assert_eq!(
+            prepare(&mut blob, "quiet", 1..2, Some((name, "x"))),
+            Err(Error::String)
+        );
+        assert_eq!(blob, original);
+    }
+    let size = prepare(&mut blob, "quiet", 0x8100_0000..0x8112_3456, None).unwrap();
+    assert_eq!(size, expected.len());
+    assert_eq!(blob, expected);
+}
