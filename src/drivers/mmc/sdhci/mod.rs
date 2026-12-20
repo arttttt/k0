@@ -80,7 +80,7 @@ pub struct Status {
     pub csd_speed: u8,
     pub setting: Option<emmc::Setting>,
     pub rejected: Option<(emmc::Timing, emmc::Rejection)>,
-    pub read_error: bool,
+    read_error: bool,
     pub multiple: u32,
     pub cleanup_command: u32,
     /// The transfer clock was enabled after identification.
@@ -344,6 +344,8 @@ pub enum Cleanup {
 pub struct SessionError {
     pub cause: Error,
     pub cleanup: Option<Cleanup>,
+    /// Failed data path, independent of whether diagnostics were requested.
+    pub failed_read: Option<emmc::Timing>,
 }
 
 impl From<Error> for SessionError {
@@ -351,6 +353,7 @@ impl From<Error> for SessionError {
         Self {
             cause,
             cleanup: None,
+            failed_read: None,
         }
     }
 }
@@ -417,6 +420,10 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         match (result, cleanup) {
             (Ok(out), None) => Ok(out),
             (res, cleanup) => Err(SessionError {
+                failed_read: original
+                    .setting
+                    .filter(|_| original.read_error)
+                    .map(|s| s.timing),
                 cause: res.err().unwrap_or(Error::Controller),
                 cleanup,
             }),
@@ -443,16 +450,29 @@ pub struct Controller<'a, R, T> {
     io: &'a mut R,
     timer: &'a T,
     slot: Slot,
+    started: Option<u32>,
 }
 
 impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
     pub fn new(io: &'a mut R, timer: &'a T, slot: Slot) -> Self {
-        Self { io, timer, slot }
+        Self {
+            io,
+            timer,
+            slot,
+            started: None,
+        }
     }
 
     /// A new session is possible only after the previous loan has ended.
     pub fn lend(&mut self) -> Controller<'_, R, T> {
-        Controller::new(self.io, self.timer, self.slot)
+        // The entire job shares one deadline, including an SDR retry.
+        let start = *self.started.get_or_insert_with(|| self.timer.now());
+        Controller {
+            io: self.io,
+            timer: self.timer,
+            slot: self.slot,
+            started: Some(start),
+        }
     }
 
     /// Lend the controller for exactly one host session.
@@ -475,6 +495,12 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         }
         if !active {
             return Err(Error::NotReady.into());
+        }
+        if self
+            .started
+            .is_some_and(|start| self.timer.now().wrapping_sub(start) >= SESSION_US - CLEANUP_US)
+        {
+            return Err(Error::Timeout.into());
         }
         let timing = observer.as_ref().map(|_| self.timing());
         let mut status = Status::default();
@@ -536,7 +562,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
             control,
             clock: clock as u16,
             timing,
-            start: timer.now(),
+            start: self.started.unwrap_or_else(|| timer.now()),
             sd_transfer: false,
             advanced: false,
             source: self.slot.source_hz,
@@ -692,6 +718,7 @@ mod tests {
                     result,
                     Err(SessionError {
                         cause,
+                        failed_read: None,
                         cleanup: if stuck {
                             Some(Cleanup::Reset)
                         } else {

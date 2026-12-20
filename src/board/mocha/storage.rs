@@ -32,10 +32,10 @@ pub(super) fn run<R: Port, T: Timer>(
         };
         let mut controller = controller;
         let mut ram = _ram;
-        let mut observation = Measurements::default();
+        let mut observation = trace.as_ref().map(|_| Measurements::default());
         #[cfg(feature = "split")]
         let baseline = report.clone();
-        let mut attempt = |modes, measurements: &mut Measurements| {
+        let mut attempt = |modes, measurements: &mut Option<Measurements>| {
             let job = Job {
                 request: &request,
                 marker: fields.marker,
@@ -48,7 +48,7 @@ pub(super) fn run<R: Port, T: Timer>(
                 controller: controller.lend(),
                 modes,
                 ready,
-                observer: Some(measurements),
+                observer: measurements.as_mut(),
             };
             #[cfg(feature = "split")]
             report.clone_from(&baseline);
@@ -62,16 +62,14 @@ pub(super) fn run<R: Port, T: Timer>(
         let mut result = attempt(MODES, &mut observation);
         // Retry the entire authenticated read once. Never mix ranges across
         // sessions, retry a signature error, or reuse an unconfirmed controller.
-        if matches!(result, Err(Failure::Fetch))
-            && let Some(timing) = observation.retry_sdr()
-        {
-            observation = Measurements::default();
+        if let Err(Failure::Read(timing)) = result {
+            observation = trace.as_ref().map(|_| Measurements::default());
             result = attempt(super::card::SDR, &mut observation);
-            if let Some(t) = &mut observation.host.transfer {
+            if let Some(t) = observation.as_mut().and_then(|m| m.host.transfer.as_mut()) {
                 t.status.rejected = Some((timing, k0::drivers::mmc::emmc::Rejection::Read));
             }
         }
-        if let Some(mut trace) = trace {
+        if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
             trace.storage(observation.host, observation.sectors);
             match &result {
@@ -86,7 +84,9 @@ pub(super) fn run<R: Port, T: Timer>(
                         );
                     }
                 }
-                Err(Failure::Fetch) => trace.release_progress(ReleaseStep::Requested),
+                Err(Failure::Fetch | Failure::Read(_)) => {
+                    trace.release_progress(ReleaseStep::Requested)
+                }
                 Err(Failure::Verify) => trace.release_progress(ReleaseStep::Downloaded),
                 Err(Failure::PrepareTree) => trace.release_progress(ReleaseStep::Verified),
             }

@@ -35,8 +35,18 @@ pub(super) struct Checked {
 
 pub(super) enum Failure {
     Fetch,
+    Read(k0::drivers::mmc::emmc::Timing),
     Verify,
     PrepareTree,
+}
+
+impl From<k0::drivers::mmc::sdhci::SessionError> for Failure {
+    fn from(error: k0::drivers::mmc::sdhci::SessionError) -> Self {
+        match (error.failed_read, error.cleanup) {
+            (Some(timing), None) if timing.advanced() => Self::Read(timing),
+            _ => Self::Fetch,
+        }
+    }
 }
 
 pub(super) struct Job<'a, 'b> {
@@ -115,10 +125,7 @@ impl Job<'_, '_> {
                         },
                     )
                 })
-                .map_err(|_| {
-                    report.transport_error();
-                    Failure::Fetch
-                })?;
+                .inspect_err(|_| report.transport_error())?;
             return checked.ok_or(Failure::Fetch);
         }
         let prepared = if self.source.member().is_none() {
@@ -141,8 +148,7 @@ impl Job<'_, '_> {
                             &mut record,
                             |sizes| reserve(self.ram, self.initrd.clone(), sizes),
                         )
-                    })
-                    .map_err(|_| Failure::Fetch)?
+                    })?
                     .ok_or(Failure::Fetch)?;
                 start = timer.now();
                 downloaded
@@ -155,8 +161,7 @@ impl Job<'_, '_> {
                     fetch(disk, self.source, self.request.manifest, policy, |size| {
                         self.ram.archive(size)
                     })
-                })
-                .map_err(|_| Failure::Fetch)?
+                })?
                 .ok_or(Failure::Fetch)?;
             start = timer.now();
             downloaded

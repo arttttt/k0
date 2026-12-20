@@ -41,18 +41,6 @@ pub(super) struct Measurements {
     pub sectors: u32,
 }
 
-#[cfg(feature = "verify")]
-impl Measurements {
-    pub fn retry_sdr(&self) -> Option<k0::drivers::mmc::emmc::Timing> {
-        let transfer = self.host.transfer.as_ref()?;
-        let timing = transfer.status.setting?.timing;
-        (timing.advanced()
-            && transfer.status.read_error
-            && transfer.result.as_ref().err()?.cleanup.is_none())
-        .then_some(timing)
-    }
-}
-
 pub(super) struct Card<'io, 'out, R, T> {
     pub controller: Controller<'io, R, T>,
     pub ready: bool,
