@@ -789,8 +789,10 @@ display trace reuses the storage slots.
 | 38 | PLLD miscellaneous control |
 | 39 | LP clock source and divisor for A in the low half and B in the high half. Each half packs the source into bits 10–8 and the divisor into bits 7–0. |
 
-Slot 39 also reports the first reason for skipping inspection in bits
-31–27. Mask each packed LP value with `0x7ff` before decoding it.
+Slot 39 also stores the entry DISP1 source selector in bits 13–11
+and the first reason for skipping inspection in bits 31–27.
+Standalone logo and window inspection record the same reason codes
+in slot 7 if the head is inaccessible. Mask each packed LP value with `0x7ff` before decoding it.
 
 | Code | Reason |
 | --- | --- |

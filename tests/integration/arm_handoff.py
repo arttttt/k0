@@ -61,6 +61,9 @@ def main(directory):
     if b"k0,display\0" in tree:
         strings = struct.unpack_from(">I", tree, 12)[0]
         key = tree.index(b"k0,display\0", strings) - strings
+        if any(struct.pack(">IIII", 3, 4, key, request) in tree for request in (2, 3)):
+            # Standalone window and logo probes report a gated head in slot 7.
+            snapshot = snapshot[:7 * 9] + b"00000001 " + snapshot[8 * 9:]
         if struct.pack(">IIII", 3, 4, key, 4) in tree:
             # The zeroed CAR leaves DISP1 gated (skip code 1, bits 31:27).
             snapshot = (b"00000000 " * 12 + b"-------- " * 8 + b"00000000 " * 5

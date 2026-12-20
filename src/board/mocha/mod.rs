@@ -87,7 +87,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             #[cfg(feature = "logo")]
             let mut _ram = _ram;
             #[cfg(feature = "display")]
-            let _ = clocks.with_display(&timer, |io, dsi, soc| {
+            if let Err(reason) = clocks.with_display(&timer, |io, dsi, soc| {
                 let display = Display::new(io, &timer, RESOLUTION);
                 match _fields.display {
                     DisplayRequest::Inspect => {
@@ -103,7 +103,9 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         k0::probe::display::inspect(display, colors, &mut trace);
                     }
                 }
-            });
+            }) && _fields.display.standalone() {
+                trace.display_skipped(reason);
+            }
 
             trace.after_display(timer.now());
             #[cfg(all(feature = "display", feature = "storage"))]

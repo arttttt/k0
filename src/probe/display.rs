@@ -55,7 +55,29 @@ const LINK_B: usize = 31;
 const STREAM_STATE: usize = 37;
 const LINK_CLOCKS: usize = 38;
 
+fn skip_code(reason: Option<&Skip>) -> u32 {
+    match reason {
+            None => 0u32,
+            Some(Skip::HeadClock) => 1,
+            Some(Skip::Power) => 2,
+            Some(Skip::Isolation) => 3,
+            Some(Skip::Source) => 4,
+            Some(Skip::Pll) => 5,
+            Some(Skip::HostClock) => 6,
+            Some(Skip::HostDelay) => 7,
+            Some(Skip::LinkClock) => 8,
+            Some(Skip::Routing) => 9,
+            Some(Skip::EntryBank) => 10,
+            Some(Skip::ActiveBank) => 11,
+    }
+}
+
 impl Trace<'_> {
+    /// Standalone inspect and logo requests leave the storage slots unused.
+    pub fn display_skipped(&mut self, reason: Skip) {
+        self.record(PANEL_CLOCKS, skip_code(Some(&reason)));
+    }
+
     fn dc_state(&mut self, dc: DcState) {
         self.record_many(
             DC_BANK,
@@ -119,24 +141,12 @@ impl Trace<'_> {
             Err(skip) => Some(skip),
             Ok(head) => head.links.as_ref().err(),
         };
-        let reason = match reason {
-            None => 0u32,
-            Some(Skip::HeadClock) => 1,
-            Some(Skip::Power) => 2,
-            Some(Skip::Isolation) => 3,
-            Some(Skip::Source) => 4,
-            Some(Skip::Pll) => 5,
-            Some(Skip::HostClock) => 6,
-            Some(Skip::HostDelay) => 7,
-            Some(Skip::LinkClock) => 8,
-            Some(Skip::Routing) => 9,
-            Some(Skip::EntryBank) => 10,
-            Some(Skip::ActiveBank) => 11,
-        };
+        const DISP1_SHIFT: u32 = 11;
+        let source = inputs.display_source << DISP1_SHIFT;
         const SKIP_SHIFT: u32 = 27;
         self.record_many(
             LINK_CLOCKS,
-            [inputs.plld.misc, a | b << 16 | reason << SKIP_SHIFT],
+            [inputs.plld.misc, a | source | b << 16 | skip_code(reason) << SKIP_SHIFT],
         );
         if let Ok(head) = head {
             self.dc_state(head.dc);
@@ -178,6 +188,7 @@ mod tests {
             reset_h: 0,
             reset_u: 0,
             gates_w: 0,
+            display_source: 0,
             lp_sources: [0; 2],
             plld: PllD { base: 0, misc: 0 },
             pad: 0,

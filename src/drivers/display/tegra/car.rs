@@ -24,10 +24,14 @@ pub const LP_SOURCE_B: usize = 0x624;
 pub const SOURCE_SHIFT: u32 = 29;
 pub const LP_DIVISOR: u32 = 0xff;
 
-pub fn display_uses_plld(car: &impl Registers) -> bool {
+pub fn display_source(car: &impl Registers) -> u32 {
     const DISP1_SOURCE: usize = 0x138;
+    car.read(DISP1_SOURCE) >> SOURCE_SHIFT
+}
+
+pub fn display_uses_plld(car: &impl Registers) -> bool {
     const PLLD_OUT0: u32 = 2;
-    car.read(DISP1_SOURCE) >> SOURCE_SHIFT == PLLD_OUT0
+    display_source(car) == PLLD_OUT0
 }
 
 pub fn enabled(car: &impl Registers, reg: usize, mask: u32) -> bool {

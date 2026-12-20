@@ -7,6 +7,7 @@ pub struct Inputs {
     pub reset_h: u32,
     pub reset_u: u32,
     pub gates_w: u32,
+    pub display_source: u32,
     pub lp_sources: [u32; 2],
     pub plld: PllD,
     pub pad: u32,

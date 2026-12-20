@@ -34,6 +34,7 @@ impl Clocks {
             reset_h: self.car.read(car::RESET_H),
             reset_u: self.car.read(car::RESET_U),
             gates_w: self.car.read(car::GATES_W),
+            display_source: car::display_source(&self.car),
             lp_sources: [car::LP_SOURCE_A, car::LP_SOURCE_B].map(|reg| self.car.read(reg)),
             plld: PllD::read(&self.car),
             pad: misc.read(MIPI_PAD_CTRL),

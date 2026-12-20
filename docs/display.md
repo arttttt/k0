@@ -21,7 +21,10 @@ k0 never dereferences the old address or writes into the old image.
 | Line stride register | `0x0c001800` | `0x00000800` | `0x0c001800` |
 
 1. [SoC access](../src/hardware/soc/tegra124/mod.rs) checks the display
-   domain, isolation clamps, gates and resets. It temporarily ungates HOST1X if necessary.
+   domain, isolation clamps, gates and resets. The supported firmware
+   profile requires DISP1 from locked PLLD_OUT0 and the DSI clock output
+   enabled before the first DC read. Other clock trees skip presentation.
+   It temporarily ungates HOST1X if necessary.
    The logo requires the two DSI clocks on and both hosts out of reset.
    This path does not probe the DSI hosts or send panel commands.
 2. [Scanout](../src/drivers/display/tegra/scanout.rs) checks continuous

@@ -44,7 +44,7 @@ class Head:
             CAR + 0x18: 0 if case == "dsi-b-off" else 1 << 18,
             CAR + 0x164: 14, PMC + 0x438: 1 << 18,
             PMC + 0x42c: 0,  # CLAMP_STATUS
-            CAR + 0x138: 2 << 29,  # DISP1 from PLLD_OUT0
+            CAR + 0x138: 0 if case == "other-parent" else 2 << 29,  # DISP1 from PLLD_OUT0
             CAR + 0xd0: 0x4802840c, CAR + 0xdc: 0x40400910,  # locked PLLD
             MC + 0x010: 0xffffffff, MC + 0x228: 0xffffffff,
             MC + 0x240: 1 << 31 if case == "translated" else 0,
@@ -133,6 +133,10 @@ class Head:
             self.shadow[self.key(reg)] = value
 
     def check(self, trace):
+        if self.case == "other-parent":
+            assert not self.gates and not self.commits and self.capture is None
+            assert trace[7] == b"00000004" and trace[12:20] == [b"--------"] * 8
+            return
         assert self.gates == ([] if self.case == "host-on" else [0x320, 0x324]), self.case
         assert (self.access, self.header) == (0, C) and self.shadow == self.original_shadow
         assert self.active == (self.logo if self.case == "stuck-restore" else self.initial)
@@ -217,7 +221,7 @@ def main(args):
         tree = chosen_overlay(Path(work), tree, initrd, BOOTARGS)
     _, _, props = node(tree, b"chosen")
     assert struct.unpack_from(">I", tree, props[b"k0,display"] + 8)[0] == 3
-    for case in ("live", "host-on", "inactive", "mode", "translated", "pending-window",
+    for case in ("live", "host-on", "other-parent", "inactive", "mode", "translated", "pending-window",
                  "second", "address", "format", "no-initrd", "dcache",
                  "dsi-a-off", "dsi-b-off", "dsi-a-reset",
                  "dsi-b-reset", "busy", *TIMEOUTS):

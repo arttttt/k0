@@ -125,7 +125,7 @@ impl Clocks {
         timer: &impl Timer,
         run: impl FnOnce(&mut DisplayA, bool, &Self) -> T,
     ) -> Result<T, Skip> {
-        const HOST_SETTLE_US: u32 = 10;
+        const HOST1X_SETTLE_US: u32 = 10;
         let gates = self.car.read(car::GATES_L);
         if gates == u32::MAX
             || gates & car::DISP1 == 0
@@ -149,7 +149,7 @@ impl Clocks {
             ) {
                 return Err(Skip::HostClock);
             }
-            if gated && !timer.delay(HOST_SETTLE_US) {
+            if gated && !timer.delay(HOST1X_SETTLE_US) {
                 return Err(Skip::HostDelay);
             }
             self.check_power(DIS)?;

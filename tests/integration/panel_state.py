@@ -320,7 +320,8 @@ class Panel(Head):
         registers(38, [CAR + 0xdc])
         lp = {"lp-unknown": 0x0700000a, "entry-44f2cc2b": 0x000c0600}.get(self.case, 0x0600000a)
         reason = next((code for code, cases in SKIP.items() if self.case in cases), 0)
-        words(39, [lp | reason << 27])
+        source = self.before[DC_SOURCE] >> 29
+        words(39, [lp | source << 11 | reason << 27])
         assert int(trace[6], 16) != int(trace[20], 16)
         expected[6], expected[20] = trace[6], trace[20]
         for i, (actual, wanted) in enumerate(zip(trace, expected)):
