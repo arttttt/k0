@@ -12,7 +12,8 @@ k0,on-failure = "bootloader";
 ```
 
 The last property selects [stock fastboot](mocha.md#stock-fastboot-recovery).
-Omitting it keeps the embedded fallback for a RAM test. Do not mix the
+Omitting it keeps embedded Linux as the fallback. See the
+[SmokeMainline handoff](smoke-handoff.md) for reporting and profiles. Do not mix the
 plan with manifest, version, probe or digest properties. The storage
 layer detects the filesystem. The reader never searches other partitions.
 
@@ -44,9 +45,14 @@ or creates `/kernels/plan.bin.working` on APP from recovery. Put
 presence favors working. Remove it only to resume a signed manual trial.
 Anyone who can remove this marker can reselect the signed trial. Publish
 a working-only plan when this is undesirable. The working override skips
-the trial files. Manual mode never reads mutable attempt records. Invalid plans, missing
-kits, verification failures and media errors take the configured recovery
-path. No second kit is read on a failed storage session.
+the trial files. Manual mode never reads mutable attempt records.
+
+If trial is absent, invalid or incompatible, k0 verifies working from
+the same authenticated plan in the current session. A bad working kit,
+an invalid plan or a transport error leads to the configured recovery.
+No second kit is read on a failed storage session. A manual trial that
+hangs after entry remains selected until the operator changes the plan
+or sets the override.
 
 ## Wire format
 

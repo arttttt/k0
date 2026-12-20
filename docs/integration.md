@@ -1,5 +1,8 @@
 # Integrating k0
 
+For signed APP kits, dev/public profiles and an emergency Linux in LNX,
+use the [SmokeMainline handoff guide](smoke-handoff.md).
+
 This guide covers the Xiaomi Mi Pad (`mocha`, ARMv7-A) with
 early firmware that has initialized RAM. The deliverable is a Python ZIP
 application containing k0. Start with the minimal profile to verify that

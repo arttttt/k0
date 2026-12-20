@@ -335,10 +335,14 @@ does not know role names.
 
 With a [signed plan](boot-plan.md) the port instead supplies the plan path
 and public key. The plan reader authenticates both roles and resolves the
-working override before opening one kit. The resulting directory, pins
-and kernel version enter the same split reader. Automatic mode selects
-working until the board supports [durable trials](trials.md).
-A failure never triggers a search for a different kit.
+working override. Each eligible role supplies its directory, pins and
+kernel version to the same split reader. A rejected trial can yield only
+to the working role in that verified plan. A transport failure ends
+the session. The board supplies a read-only trial policy on Mocha.
+The [ARM state model](smoke-handoff.md) composes the loader with a
+durable store and watchdog through `plan::Control`. Only the checked
+target can reach the entry code. The optional K0BR record describes
+the Linux that actually receives control.
 
 The [request parser](../src/config/request.rs) distinguishes three modes.
 Inspection edits a copy of the kit DTB and returns to the embedded kernel.
@@ -387,7 +391,11 @@ disjoint destinations. The command line borrows the same record until
 the tree edit finishes. The record cannot choose physical addresses.
 
 The reader owns the grants through all file reads and hash checks.
-The controller session ends before hashing. Only the signed lengths
+Direct requests close the controller before hashing. A signed plan keeps
+one PIO session open through verification and tree editing to allow a
+working fallback. A short exclusive borrow of staging RAM ends before
+the next slot can reuse it. Cleanup failure discards the checked target.
+Only the signed lengths
 participate in SHA-256, leaving the DTB edit allowance outside the hash.
 A failed read, timeout or mismatch clears all three grants, including
 the allowance. This path never retries through the archive reader.

@@ -24,6 +24,7 @@ your image builder.
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
 - [Display ownership, hardware results and panel startup](docs/display.md)
 - [Signed boot plans and recovery](docs/boot-plan.md)
+- [SmokeMainline profiles, Linux boot report and trial protocol](docs/smoke-handoff.md)
 - [Automatic trial policy and failure model](docs/trials.md)
 - [Kernel kit format, measurements and migration](docs/kit-layouts.md)
 - [Build paired test images and verify on Mocha](tools/mocha/README.md)

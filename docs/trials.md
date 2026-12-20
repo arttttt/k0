@@ -3,9 +3,16 @@
 ## Selection on Mocha
 
 A [signed plan](boot-plan.md) can select a split kit on disk. A working
-override takes precedence over a manual trial. Mode 2 always chooses
+override takes precedence over either trial mode. Mode 2 always chooses
 working on Mocha. The board has no writer for automatic trial state.
-Failures use the embedded path or the requested stock recovery.
+An unusable trial falls back to the signed working kit in the same
+healthy session. If working fails, k0 uses the embedded path or stock
+recovery. A storage transport error ends selection immediately.
+
+The [SmokeMainline protocol](smoke-handoff.md) uses K0TRY v2 in the
+reserved APP tail on the ARM model. It includes a K0BR v1 report for
+Linux. The earlier K0STATE model below uses a separate partition and
+K0TRY v1. The two formats have distinct layouts and update rules.
 
 ### Host-selected RAM images
 
@@ -31,7 +38,7 @@ bytes **and** the 64-byte signature. For split kits, k0 compares the
 trusted ZIP digest to the value in the signed descriptor. It reads the
 three files directly without opening the ZIP.
 
-## Automatic trials on a synthetic disk
+## Earlier K0STATE experiment on a synthetic disk
 
 The [policy model](../tests/trial.rs) exercises decisions and deadlines.
 The [loader implementation](../src/loader/release/trial/mod.rs) uses a

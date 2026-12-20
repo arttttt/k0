@@ -193,9 +193,11 @@ USB control (`k0,handoff = <1>`) preserves the temporary initramfs at
 `0x82000000` and limits its end to `0x83400000`. Full kit handoff
 (`k0,handoff = <2>`) uses the verified initramfs at its staged address.
 The firmware initramfs remains available for the embedded fallback.
-The release tree receives bootargs and both initrd bounds in
-its empty chosen node. Only a diagnostic boot adds a fourth property,
-the updated `k0,probe` marker.
+The release tree receives bootargs and both initrd bounds. Public kits
+require an empty chosen node. The [dev profile](smoke-handoff.md)
+preserves exactly the agreed UART stdout path. A diagnostic boot adds
+the updated `k0,probe` marker. A signed plan can opt into a binary
+`k0,boot-result` for whichever Linux receives control.
 The [argument policy](../src/board/mocha/args.rs) checks the known release
 command line and imports only the firmware memory limit, LP0 vector and
 device serial number.
