@@ -44,10 +44,10 @@ def install_trial(tmp, key, working, trial):
     (folder / "kernel-manifest.bin").write_bytes(signed_record(tmp, key, header))
 
 
-def prepare_kits(tmp, build_dir):
+def prepare_kits(tmp, build_dir, modules="handoff split"):
     archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
     manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
-    key = build(tmp, build_dir / "zImage", "handoff split")
+    key = build(tmp, build_dir / "zImage", modules)
     folder = tmp / "root" / release.KIT.lstrip("/")
     pack(folder, archive, manifest, key)
     original = json.loads(json.loads(manifest)["payload"])

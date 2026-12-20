@@ -48,8 +48,13 @@ pub(super) fn run<'a>(
         let display = Display::new(io, timer, RESOLUTION);
         #[cfg(feature = "logo")]
         if request == DisplayRequest::Logo && dsi {
-            let observer = if release { None } else { trace.as_deref_mut() };
-            return super::logo::show(display, soc.display_translation(), _ram, held, observer);
+            use super::logo::{Mode, show};
+            let mode = if release {
+                Mode::Boot(held)
+            } else {
+                Mode::Probe(trace.as_deref_mut().ok_or(Error::Tree)?)
+            };
+            return show(display, soc.display_translation(), _ram, mode);
         }
         if !release && let Some(t) = trace.as_deref_mut() {
             if request == DisplayRequest::Inspect {

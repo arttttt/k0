@@ -33,6 +33,8 @@ def build(tmp, zimage, modules="handoff display"):
 
     for name in ("src", "tools"):
         shutil.copytree(ROOT / name, tmp / name)
+    if "logo" in modules.split():
+        shutil.copytree(ROOT / "assets", tmp / "assets")
     (tmp / ".cargo").mkdir()
     for name in ("Makefile", "Cargo.toml", "Cargo.lock", "build.rs", ".cargo/config.toml"):
         shutil.copyfile(ROOT / name, tmp / name)

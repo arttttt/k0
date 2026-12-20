@@ -68,6 +68,7 @@ class Head:
         if case == "pending-window":
             self.shadow[A, 0x800] += 4096
         self.original_shadow = self.shadow.copy()
+        self.final = self.initial
         self.logo = self.initial | {(A, 0x704): POSITION, (A, 0x705): SIZE,
                                     (A, 0x706): (1088 << 16) | 2048,
                                     (A, 0x70a): 2048, (A, 0x800): ADDRESS}
@@ -81,9 +82,10 @@ class Head:
             self.capture = bytes(cpu.mem_read(self.active[A, 0x800], LENGTH))
             assert self.capture == self.raw
         else:
-            assert self.active == self.initial
+            assert self.active == self.final
             if self.shown is not None:
-                assert self.now - self.shown >= 3_000_000
+                if self.final == self.initial:
+                    assert self.now - self.shown >= 3_000_000
                 assert cpu.mem_read(ADDRESS, LENGTH) == self.capture
 
     def key(self, reg):
@@ -129,7 +131,7 @@ class Head:
                 self.pending = 0
                 return
             assert value == 3 and self.armed == self.shadow
-            assert self.armed == (self.initial if self.commits else self.logo), self.case
+            assert self.armed == (self.final if self.commits else self.logo), self.case
             if self.pending:
                 raise AssertionError("ACT_REQ without a fresh update")
             self.pending = value

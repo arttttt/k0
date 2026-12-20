@@ -23,14 +23,18 @@ const HEIGHT: u16 = SCREEN_HEIGHT - BOTTOM_MARGIN - TOP;
 const BLACK: u32 = u32::from_ne_bytes([0, 0, 0, 255]);
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rle"));
 
+pub(super) enum Mode<'call, 'trace, 'ram> {
+    Probe(&'call mut Trace<'trace>),
+    Boot(&'call mut Option<Scanout<'ram>>),
+}
+
 pub(super) fn show<'a, R: Registers, T: Timer>(
     mut display: Display<'_, R, T>,
     translation: [u32; 3],
     ram: &mut EntryMemory<'a>,
-    held: &mut Option<Scanout<'a>>,
-    mut trace: Option<&mut Trace<'_>>,
+    mut mode: Mode<'_, '_, 'a>,
 ) -> Result<u32, Error> {
-    if let Some(t) = trace.as_deref_mut() {
+    if let Mode::Probe(t) = &mut mode {
         t.display_state(display.snapshot(), translation);
     }
     // Global MC fields can read as all ones on this entry. Require the
@@ -55,16 +59,18 @@ pub(super) fn show<'a, R: Registers, T: Timer>(
         Frame::compose(WIDTH, HEIGHT, &bands, BLACK, surface)
     });
     if let Some(live) = live {
-        if trace.is_some() {
-            display.probe(live, &mut report);
-        } else {
-            *held = Some(live);
+        match mode {
+            Mode::Probe(_) => display.probe(live, &mut report),
+            Mode::Boot(held) => {
+                *held = Some(live);
+                return Ok(report.stage);
+            }
         }
     }
-    if let Some(t) = trace {
+    if let Mode::Probe(t) = mode {
         t.presentation(&report);
     }
-    if report.stage != 0 && held.is_none() && !report.restored {
+    if report.stage != 0 && !report.restored {
         return Err(Error::Scanout);
     }
     Ok(report.stage)
