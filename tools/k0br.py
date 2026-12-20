@@ -78,7 +78,7 @@ def decode(data):
         raise ValueError("unknown profile or reason")
     if (r.source == EMBEDDED_IMAGE) != (r.role == EMBEDDED):
         raise ValueError("source and role disagree")
-    if r.reason == 2 and r.requested or r.reason == 5 and not r.requested:
+    if (r.reason == 2 and r.requested) or (r.reason == 5 and not r.requested):
         raise ValueError("reason disagrees with plan availability")
     if r.reason in (6, 7, 8, 9) and not r.limit:
         raise ValueError("automatic trial reason without a limit")

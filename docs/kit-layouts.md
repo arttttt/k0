@@ -20,7 +20,7 @@ describe the conditions for the wider bus.
 | Signed input | CMD17 | Bytes held in payload buffers | Stack watermark |
 | --- | ---: | ---: | ---: |
 | `latest.json` + `kernel.zip` | 21,018 | 20,573,162 | 12,816 |
-| `kit.bin` + three files | 19,234 | 9,830,016 | 12,816 |
+| `kernel-manifest.bin` + three files | 19,234 | 9,830,016 | 12,816 |
 
 The section buffers hold 7,944,712 bytes of zImage, 1,784,193 of initramfs,
 84,727 of DTB and 16,384 for edits. ZIP also needs a 10,743,146-byte copy.
@@ -74,7 +74,7 @@ must describe the entire kernel file. No current input needs an importer
 for concatenated images or a kernel built with
 [ARM_APPENDED_DTB](https://github.com/torvalds/linux/blob/master/arch/arm/Kconfig).
 
-## Experimental kit.bin v1
+## Kernel manifest v1
 
 The [reader](../src/loader/release/split.rs) requires an exact 512-byte file.
 Offsets are decimal bytes. Integers are little-endian u32. Text fields

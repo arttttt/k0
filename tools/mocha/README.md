@@ -700,7 +700,7 @@ For separate files add `--split` and use the two-digest tables described
 below. The version is a single NUL-terminated ASCII string of 1–63
 characters. It starts with a letter or digit and also permits dots,
 underscores and hyphens. The selected archive digest is mandatory.
-The version must match the signed `latest.json` payload or `kit.bin`
+The version must match the signed `latest.json` payload or `kernel-manifest.bin`
 field exactly. The release producer is responsible for matching the
 kernel and modules to this version. k0 never installs modules.
 
@@ -775,7 +775,7 @@ to use the original two-field tables and reject the extra field.
 | TOML key | Trusted input in `/chosen` | SHA-256 covers |
 | --- | --- | --- |
 | `sha256` | `k0,archive-sha256` | Original ZIP |
-| `kit_sha256` | `k0,kit-sha256` | All 512 bytes of the signed `kit.bin` |
+| `kit_sha256` | `k0,kit-sha256` | All 512 bytes of the signed `kernel-manifest.bin` |
 
 Both properties contain 32 raw bytes. Use trusted host inputs for both
 digests. Repackage older split requests that only contain a ZIP digest.
@@ -784,7 +784,8 @@ request whose disk record fails verification falls back to the embedded
 kernel.
 
 The working example uses `APP` and `/kernels/kernel-1/zImage` with no
-member. The manifest is `/kernels/kernel-1/kit.bin`. A successful report
+member. The manifest is `/kernels/kernel-1/kernel-manifest.bin`.
+For old layouts, add `--legacy-manifest` to `--split` to request `kit.bin`. A successful report
 still contains the original ZIP digest. USB control stops in the model
 at zImage entry. Full kit handoff also checks decompression as above.
 

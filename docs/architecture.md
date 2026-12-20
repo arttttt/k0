@@ -36,8 +36,8 @@ library
   drivers/power     → drivers::Timer
   drivers/pmic      → drivers::Timer, drivers/i2c
   drivers/backlight → drivers::Timer, drivers/i2c
-  linux             → boot
-  config::request   → boot, linux, config::source, fs::valid_path (ext4)
+  linux             → boot, formats::k0br
+  config::request   → boot, linux, formats::k0br, config::source, fs::valid_path (ext4)
   loader::stage     → boot::buffers, storage, config::source, fs, formats::{zip, android}, linux
   loader::release   → boot::buffers, loader::stage, config::source, storage, fs, sha2,
                       formats::{zip, android}, loader::release::manifest
@@ -397,7 +397,7 @@ The [ARM state model](trials.md#app-tail-model) composes the loader with a
 durable store and watchdog through `plan::Control`. The control decides
 whether to admit an automatic trial. A pending attempt carries the same
 nonzero period into the report and the watchdog commit. The port checks
-whether the requested medium and partition have a K0BR v1 source code
+whether the requested K0BR version can represent the medium and partition
 before acquiring peripherals. Only the checked target can reach the entry code.
 The optional [boot report](boot-plan.md#boot-report) identifies the Linux that receives control.
 
@@ -439,7 +439,8 @@ can pair the selected kernel with the temporary initramfs.
 
 A verification request without an archive member takes the optional
 [split reader](../src/loader/release/split.rs). It requires a pinned
-[`kit.bin`](kit-layouts.md#experimental-kitbin-v1) beside `zImage`.
+[the kernel manifest](kit-layouts.md#kernel-manifest-v1) beside `zImage`.
+The signed [plan version](boot-plan.md#files-and-compatibility) selects its basename.
 The trusted request must provide both digests. The reader compares the
 SHA-256 of all 512 bytes with the selected record digest, verifies the
 signature over the first 448 bytes and checks the signed ZIP digest

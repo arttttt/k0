@@ -21,7 +21,7 @@ boot. Mocha stays read-only even with `k0,trial-state = "app-tail-v1";`.
 
 The model supplies the allowed GPT label and watchdog period together.
 The request and signed plan must both match that label. A second model
-uses `OS-B` and 12 seconds. K0BR v1 cannot describe that source. The test
+uses `OS-B` and 12 seconds. The legacy K0BR v1 request cannot describe that source. The test
 checks rejection before I/O, then exercises the state protocol directly
 on a synthetic disk, including debit, watchdog start and confirmation.
 The Tegra124 timer accepts whole seconds from 1 through 255. The model
@@ -74,11 +74,11 @@ Both roles in `kits.toml` use the same format and distinct directories.
 | Format | `sha256` | `kit_sha256` |
 | --- | --- | --- |
 | ZIP | SHA-256 of the entire original `kernel.zip` | Omitted |
-| Split | SHA-256 of the ZIP used to produce this kit | SHA-256 of all 512 bytes of the signed `kit.bin` |
+| Split | SHA-256 of the ZIP used to produce this kit | SHA-256 of all 512 bytes of the signed `kernel-manifest.bin` |
 
 The ZIP digests must differ between `working` and `trial`. Two descriptions
 of one ZIP cannot stand in for two releases. Split roles also require
-distinct descriptor digests. The [descriptor](kit-layouts.md#experimental-kitbin-v1)
+distinct descriptor digests. The [descriptor](kit-layouts.md#kernel-manifest-v1)
 signature covers the first 448 bytes. The descriptor digest covers those
 bytes **and** the 64-byte signature. For split kits, k0 compares the
 trusted ZIP digest to the value in the signed descriptor. It reads the

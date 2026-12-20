@@ -153,7 +153,7 @@ signed-plan layout uses these properties inside `/chosen`.
 
 ```dts
 k0,boot-device = "emmc";
-k0,boot-source = "APP", "/kernels/plan.bin";
+k0,boot-source = "APP", "/kernels/boot-plan.bin";
 k0,signed-plan;
 k0,handoff = <2>;
 ```
@@ -168,7 +168,7 @@ boot with no request never looks for a plan.
 | First sector and length | Matching entry in the checked [GPT](../src/storage/gpt.rs) |
 | Expected GPT label and directories for both roles | [Signed plan](boot-plan.md#wire-format) |
 | Local working override | Plan path with `.working` appended |
-| Files within each directory | The split format requires `kit.bin`, `zImage`, `initramfs.cpio.gz` and `board.dtb` |
+| Files within each directory | New plans use `kernel-manifest.bin`, `zImage`, `initramfs.cpio.gz` and `board.dtb` |
 | Embedded fallback | Kernel in the loaded payload, initramfs and tree supplied at entry |
 
 Moving the plan within a partition requires updating the incoming path
@@ -178,12 +178,10 @@ the generic reader. Keep the packer and installer in sync. k0 never
 opens a partition named `LNX` for fallback. Linux userspace selects its
 own root filesystem.
 
-The optional [K0BR v1 report](boot-plan.md#boot-report) has fixed source
-codes defined by the [wire format](../src/formats/k0br.rs).
-The [Mocha port](../src/board/mocha/reporting.rs) rejects a report
-request for any location outside eMMC `APP` before peripheral access.
-For a different label or SD, omit `k0,boot-result` and `k0,trial-state`.
-Reporting such a source would require a compatible reporting format.
+The [Mocha port](../src/board/mocha/reporting.rs) selects the report
+format before any peripheral access. [K0BR v2](boot-plan.md#boot-report)
+records the selected medium and GPT label. A 128-byte v1 request still
+requires eMMC `APP`. Both versions support embedded fallback.
 
 ## Finding eMMC
 

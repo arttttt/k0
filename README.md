@@ -143,7 +143,7 @@ explicit `K0_DEV_REVISION` append a short commit ID.
 The optional [boot source](tools/mocha/README.md#boot-source) lives in
 the incoming DTB under `/chosen/k0,boot-source`. For example, the
 [Mocha packaging layout](docs/mocha.md#partition-and-file-selection)
-uses `"APP", "/kernels/plan.bin"` for a signed plan. A single binary
+uses `"APP", "/kernels/boot-plan.bin"` for a signed plan. A single binary
 accepts a GPT partition label, an absolute path and an optional archive member.
 The default operation validates the location. The optional
 [staging diagnostic](tools/mocha/README.md#stage-sections-in-ram)
@@ -156,7 +156,8 @@ DTB request are both required to enter its kernel.
 
 The standalone [K0BR reader](tools/k0br.py) needs Python 3.9+ and the
 standard library. Run it on Linux to read the device tree property, or
-give it a saved 128-byte binary report on any host.
+give it a saved 176-byte K0BR v2 or 128-byte v1 report on any host.
+See [report layout and compatibility](docs/boot-plan.md#boot-report).
 
 ```sh
 python3 tools/k0br.py
@@ -192,7 +193,7 @@ both its signed manifest and the digest supplied in the RAM image.
 An optional [split reader](tools/mocha/README.md#split-kit-model) loads
 a standalone zImage, initramfs and DTB directly into their destinations.
 The trusted selection pins both the original ZIP and the signed
-`kit.bin`. The two-role example uses a temporary key in an ARM model.
+`kernel-manifest.bin`. The two-role example uses a temporary key in an ARM model.
 These storage experiments are independent of the integration package.
 
 There is no persistent installation or rollback state. Invalid mandatory
