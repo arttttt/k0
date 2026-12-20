@@ -6,8 +6,9 @@ The default build has no external Rust dependencies.
 
 The first port is the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
 loads k0, a standalone zImage, an initramfs and a device tree into RAM.
-k0 validates the image and tree, updates a handoff marker and enters
-Linux in place. Optional checks read eMMC, locate a named GPT partition,
+k0 validates the image and tree and enters Linux in place. The normal
+embedded path passes the firmware tree through unchanged. Optional
+checks read eMMC, locate a named GPT partition,
 read files and stored ZIP members, stage Linux images in RAM and
 show a logo on a running display.
 
@@ -109,8 +110,10 @@ DTB request are both required to enter its kernel.
 
 ## Development status
 
-The current port expects trusted firmware inputs and a dedicated
-`/chosen/k0,probe` marker. The storage path checks both GPT copies and
+The current port expects trusted firmware inputs.
+A [normal boot](tools/mocha/README.md#boot-without-diagnostics)
+needs no diagnostic properties. The USB probes opt in with `/chosen/k0,probe`.
+The storage path checks both GPT copies and
 can inspect a partition sector or file. A temporary RAM boot on Mocha
 has verified kernel-1 on APP and started its kernel with its own DTB.
 The USB test initramfs reported the release version, a fresh boot ID

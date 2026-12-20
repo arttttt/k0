@@ -20,12 +20,13 @@ binary
   board             → hardware public API, library
   hardware/arch     → board::{start, Destination}, board::STAGING (stage or logo),
                       hardware/entry, boot
-  hardware/entry    → boot, linux, loader::stage::Buffers (stage),
+  hardware/entry    → boot, linux, config::request, boot::buffers (stage),
                       hardware/arch::fill_words (logo)
   hardware/soc      → hardware/entry, driver interfaces, linux device tree reader
 
 library
-  probe             → drivers, storage, fs, formats::{zip, android}, linux
+  probe             → drivers, storage, fs, formats::{zip, android}, linux, config::request
+  probe::stage      → boot::buffers, sha2
   drivers/mmc       → drivers::{Registers, Timer}, storage::{Block, ReadBlocks}
   drivers/display   → drivers::{Registers, Timer}, drivers/power
   drivers/gpio      → drivers::Registers
@@ -33,13 +34,14 @@ library
   drivers/power     → drivers::Timer
   drivers/pmic      → drivers::Timer, drivers/i2c
   drivers/backlight → drivers::Timer, drivers/i2c
-  linux             → boot, config::source, fs::valid_path (when enabled)
-  loader::stage     → storage, config::source, fs, formats::{zip, android}, linux, sha2
-  loader::release   → loader::stage, config::source, storage, fs, sha2,
+  linux             → boot
+  config::request   → boot, linux, config::source, fs::valid_path (ext4)
+  loader::stage     → boot::buffers, storage, config::source, fs, formats::{zip, android}, linux
+  loader::release   → boot::buffers, loader::stage, config::source, storage, fs, sha2,
                       formats::{zip, android}, loader::release::manifest
     manifest        → ed25519-dalek, base64ct
     split           → loader::release, loader::release::manifest, loader::stage,
-                      storage, config::source, fs, ed25519-dalek
+                      boot::buffers, storage, config::source, fs, ed25519-dalek
   config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   formats::{zip, android} → storage::ReadAt
@@ -142,6 +144,8 @@ and the recovery object cannot issue panel commands.
 | Set physical addresses and check peripheral availability | [hardware/soc](../src/hardware/soc/) | Card commands, panel policy |
 | Choose available devices, RAM limits and connections | [board](../src/board/) | Register sequences, partition names |
 | Validate address ranges, lengths and overlap | [boot](../src/boot/) | Pointer dereferences, image formats |
+| Decode k0 properties and reject conflicting requests | [config/request](../src/config/request.rs) | Hardware access, Linux tree traversal |
+| Own writable staging slices and clear them on failure | [boot/buffers](../src/boot/buffers.rs) | Trace layout, hashes, disk I/O |
 | Check a location independent of its transport | [source](../src/config/source.rs) | Device access, executing an image |
 | Validate Linux images and expose bounded DTB fields | [linux](../src/linux/) | Disk reads, controller state |
 | Implement a controller or card protocol | [drivers](../src/drivers/) | GPT, paths, trace encoding |
@@ -268,18 +272,38 @@ absolute path and optional archive member. The DTB adapter decodes
 one string list and passes the fields to the constructor. An adapter
 for another configuration format can call the same constructor.
 
-The handoff exposes the source and diagnostic buffers separately.
-The parser rejects a duplicate source, a disabled reader or a mixed
-storage probe before changing the marker or granting device access.
-A location alone never triggers device access. An explicit staging
-request consumes that location, a sector reader and a function that
+The [firmware reader](../src/linux/fdt.rs) walks the tree, collects
+bootargs and initrd bounds and passes other properties to
+[config/request](../src/config/request.rs). The request parser validates
+the whole request and borrows disjoint ranges before changing a marker.
+Only a diagnostic boot supplies one. A source on its own grants no I/O.
+
+| Firmware request | Result |
+| --- | --- |
+| No k0 properties | Enter the embedded kernel with the original DTB and no peripheral access. |
+| Source, manifest and explicit handoff | Verify the selected release. Preserve the input tree and edit only the copied release tree. |
+| Marker, trace, source, manifest and verification result | Report the verified release and return to the embedded kernel unless handoff is explicitly requested. |
+| Malformed request or incomplete diagnostic release | Stop before any marker change or peripheral access. |
+
+The [board](../src/board/mocha/storage.rs) supplies the host and an
+optional measurement sink. [Emmc](../src/board/mocha/emmc.rs) identifies
+the user area inside a bounded host session. The controller restores
+the session before returning the download. The release job returns
+either a failure phase or a checked result. Only the result can supply
+a transfer target. The observer encodes that outcome without choosing
+a target. Missing firmware arguments, I/O errors and rejected releases
+leave the embedded path selected.
+
+An explicit staging request consumes a source, a sector reader and
+a function that
 can reserve three disjoint buffers once. The port picks the memory
 window and the hardware adapter enforces its bounds. The reader has
 no raw pointers or platform addresses.
 
 A failed transfer clears the three destinations. On success, the
-controller is released before hashing the bytes in RAM. The diagnostic
-publishes all three ranges and hashes together and returns to the
+controller is released before hashing the bytes in RAM. The
+[stage reporter](../src/probe/stage.rs) publishes all three ranges and
+hashes together in a 120-byte record. The board then selects the
 embedded kernel. The hashes describe the observed data. Authorization
 to execute that data requires a separate trust decision.
 
@@ -348,8 +372,8 @@ rollback counter.
 
 - **Build time** selects one port, a set of compiled capabilities and the
   embedded kernel. An omitted capability cannot be enabled at runtime.
-- **Packaging** supplies the DTB and initramfs. Optional diagnostic
-  inputs select a partition, path and optional archive member. Changing them requires repackaging
+- **Packaging** supplies the DTB and initramfs. Source properties
+  select a partition, path and optional archive member. Changing them requires repackaging
   only. There is no filesystem type field.
 - **Runtime** validates mandatory inputs before handoff. An invalid image
   or malformed required tree stops the handoff. Once the tree is valid,

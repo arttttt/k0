@@ -12,23 +12,33 @@ ARM _start
   │   └─ board::start(entry)            selects the board's MemoryMap
   │       └─ entry.prepare(...)         validates RAM, zImage and DTB
   │           ├─ describe(tree)         resolves the eMMC controller
-  │           └─ inspect(inputs, access, memory, emmc)
+  │           ├─ request::parse         validates inputs and optional outputs
+  │           └─ run(inputs, access, memory, emmc)
+  │               ├─ ordinary embedded  → return without MMIO
   │               ├─ acquire(access)    → Clocks, Counter
-  │               ├─ with_display       → Display  → display probe
-  │               └─ with_sdmmc         → Controller → storage probe
+  │               ├─ with_display       → temporary logo or display probe
+  │               └─ with_sdmmc         → Emmc → release, staging or inspection
   └─ back in _start
       ├─ r1 != 0                        → checked kernel and tree in r0 and r1
       ├─ r1 == 0 and r0 == 0            → embedded zImage
       └─ r1 == 0 and r0 != 0            → invalid firmware input, wait
 ```
 
-With no trace buffer the board skips device acquisition. With
-`MODULES=` the device code is absent even if the DTB requests every
-probe. In both cases the same ARM entry starts the same embedded kernel.
+The board skips device acquisition when there is neither a release
+request nor a hardware trace. A release can use eMMC without a trace.
+A missing or unavailable host leaves the embedded kernel selected.
+
+With `MODULES=` there is no peripheral code. A diagnostic tree can
+still carry the legacy color request (`k0,display = <1>`) and storage
+samples. This lets the isolation test reuse one tree across builds.
+Omitted peripherals remain untouched. Window inspection (2), a logo (3)
+and panel state (4) require their respective modules. An unsupported
+request stops before changing the marker. In particular, a logo requires
+`logo` in both the standalone and combined modes.
 
 ### Display lifetime
 
-The [board](../src/board/mocha/mod.rs) calls
+The [display adapter](../src/board/mocha/display.rs) calls
 `clocks.with_display(&timer, |io, dsi, soc| …)`. The callback receives
 exclusive access to head A, the combined gate/reset check for both DSI
 hosts and a shared SoC reference for reading memory translation state.
@@ -44,7 +54,10 @@ It constructs `Display` with the panel size of 1536 × 2048.
 
 The register borrow ends before HOST1X returns to its original state.
 The color check can run alongside SDMMC4. Window inspection, panel
-diagnostics and the logo each use a standalone trace and skip storage.
+diagnostics and a standalone logo each skip storage. An explicit verified
+handoff can request a logo first. The frame and the kernel share staging
+RAM. An unconfirmed restore stops the boot before opening eMMC or handing
+any memory to Linux. A disabled head can skip presentation safely.
 [Panel diagnostics](../src/hardware/soc/tegra124/panel.rs) read the
 [Mocha pins](../src/board/mocha/pins.rs) and both DSI banks when the
 power and clock checks permit it. The [Tegra124 pin table](../src/drivers/gpio/tegra/tegra124.rs)
@@ -148,7 +161,9 @@ memory geometry, board compatibility and PSCI method.
 Verification alone prepares the release ramdisk addresses. Direct entry
 instead preserves the temporary USB initramfs at `0x82000000` and limits
 its end to `0x83400000`. The release initramfs is never executed in this
-mode. The release tree receives four properties in its empty chosen node.
+mode. The release tree receives bootargs and both initrd bounds in
+its empty chosen node. Only a diagnostic boot adds a fourth property,
+the updated `k0,probe` marker.
 The [argument policy](../src/board/mocha/args.rs) checks the known release
 command line and imports only the firmware memory limit, LP0 vector and
 device serial number.

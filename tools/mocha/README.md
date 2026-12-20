@@ -53,6 +53,58 @@ stops before Linux executes and checks register values, the marker and
 the intact kernel at two load addresses. It also checks rejection of
 incorrect markers, a missing property and a damaged kernel header.
 
+## Boot without diagnostics
+
+The default packaging command still builds a matched diagnostic pair.
+Add `--no-probe` for a normal boot. With no source it uses the original
+firmware DTB byte for byte. The USB test initramfs is still packaged.
+The output directory identifies the pair, but its name is never added
+to either device tree.
+
+```sh
+make MODULES= ZIMAGE="$BUILD/zImage"
+python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --no-probe
+python3 -B tests/integration/arm_handoff.py "$PAIR"
+```
+
+Set `PAIR` to the output directory printed by the packaging command.
+The ARM test leaves all peripherals unmapped and checks the original
+tree, kernel bytes and registers at two load addresses.
+
+For a verified kernel, supply these properties in the trusted firmware
+tree. The firmware must also supply usable bootargs and initrd bounds.
+
+```dts
+chosen {
+    k0,boot-source = "APP", "/kernels/kernel-1/kernel.zip", "boot.img";
+    k0,manifest = "/kernels/kernel-1/latest.json";
+    k0,handoff = <1>;
+};
+```
+
+A split request still requires both digest pins. The firmware input
+stays unchanged on success and on fallback. Only the copied Linux tree
+receives the composed bootargs and two initrd bounds. A malformed
+request stops before device access. An unavailable or rejected kit
+leaves the embedded kernel selected.
+
+With the [signed fixture variables](#signed-release) set, use the same
+procedure to exercise a boot from eMMC. Replace `PAIR` after packaging.
+
+```sh
+make MODULES="handoff fast-emmc" ZIMAGE="$BUILD/zImage"
+python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --no-probe \
+    --handoff --verify /kernels/kernel-1/latest.json \
+    --boot-source APP /kernels/kernel-1/kernel.zip boot.img
+python3 -B tests/integration/normal_boot.py "$PAIR"
+```
+
+Here `--verify` specifies the manifest. In ordinary mode it requires
+`--handoff` and emits no `k0,verify` result buffer. A marked release
+still requires the marker, the 360-byte trace plus its terminator,
+and a zeroed 40-byte result. Missing any of these outputs invalidates
+the diagnostic request. `--no-probe` rejects diagnostic options.
+
 ## Boot source
 
 Supply a single NUL-terminated string list in the firmware DTB. The
@@ -89,8 +141,8 @@ The example locations need not exist for this validation test. The
 model leaves all peripherals unmapped, checks that the two payloads
 are identical and rejects a malformed path before any marker change.
 A source cannot be combined with storage diagnostics such as
-`--read-app` or `--file`. The current port still requires the separate
-handoff marker and enters its embedded Linux image.
+`--read-app` or `--file`. A location alone leaves the embedded kernel
+selected and requires no handoff marker.
 
 ## Verify over USB
 
@@ -824,6 +876,23 @@ The [model](../../tests/integration/panel_state.py) rejects any extra
 MMIO writes and checks the disabled-domain paths.
 
 ## Boot logo
+
+For a combined boot, build `MODULES="handoff logo fast-emmc"` and
+add `--logo` to the [verified boot command](#boot-without-diagnostics).
+This sets `k0,display = <3>`. The logo must release the staging window
+before k0 opens the card. An unavailable head skips the logo. Failure
+to confirm restoration stops before either kernel can run.
+
+Omit `--no-probe` to package a second pair with release diagnostics.
+The release owns the shared trace slots. Slot 38 alone reports the logo
+stage for this combination. Zero means skipped, 1 means programming
+started, 2 means the frame was confirmed and 3 means the hold completed.
+An error during restoration can prevent any trace from reaching Linux.
+With the reference frame generated below, run both pairs through
+`python3 -B tests/integration/normal_boot.py "$PAIR" --logo out/expected.rgba --marked-pair "$MARKED_PAIR"`.
+The test also keeps the card unmapped during a simulated failed restore.
+
+### Standalone display probes
 
 Use the [matched pair](#prepare-a-matched-pair) procedure with one of
 these standalone display requests. Each implies `--trace` and occupies
