@@ -64,7 +64,7 @@ fn color(x: u16, y: u16) -> [u8; 3] {
 
 /// Render 512 × 256 opaque RGBA8 pixels. Reject any other buffer length
 /// before touching the destination.
-pub fn pattern(pixels: &mut [u8]) -> Option<Frame<'_>> {
+pub fn pattern(pixels: &mut [u32]) -> Option<Frame<'_>> {
     Frame::render(WIDTH, HEIGHT, pixels, color)
 }
 
@@ -72,21 +72,21 @@ pub fn pattern(pixels: &mut [u8]) -> Option<Frame<'_>> {
 mod tests {
     use super::*;
 
-    const BYTES: usize = 512 * 256 * 4;
+    const PIXELS: usize = 512 * 256;
 
     #[test]
     fn exact_size_and_opaque_scanlines() {
-        let mut out = std::vec![0x55; BYTES + 1];
-        for size in [0, BYTES - 1, BYTES + 1] {
+        let mut out = std::vec![0x55; PIXELS + 1];
+        for size in [0, PIXELS - 1, PIXELS + 1] {
             assert!(pattern(&mut out[..size]).is_none());
             assert!(out.iter().all(|&b| b == 0x55));
         }
-        let frame = pattern(&mut out[..BYTES]).unwrap();
+        let frame = pattern(&mut out[..PIXELS]).unwrap();
         assert_eq!((frame.width, frame.height), (512, 256));
-        assert_eq!(out[BYTES], 0x55);
-        for (i, pixel) in out[..BYTES].as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(out[PIXELS], 0x55);
+        for (i, pixel) in out[..PIXELS].iter().enumerate() {
             let [r, g, b] = color((i % 512) as u16, (i / 512) as u16);
-            assert_eq!(*pixel, [r, g, b, 255]);
+            assert_eq!(pixel.to_ne_bytes(), [r, g, b, 255]);
         }
     }
 

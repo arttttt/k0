@@ -9,12 +9,14 @@ use k0::{
 };
 
 const WIDTH: u16 = 512;
-const HEIGHT: u16 = super::RESOLUTION.height;
+const SCREEN_HEIGHT: u16 = super::RESOLUTION.height;
 const LOGO_HEIGHT: u16 = 256;
 const VERSION_HEIGHT: u16 = 64;
 const BOTTOM_MARGIN: u16 = 64;
 const VERSION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/version.rle"));
-const BYTES: u32 = WIDTH as u32 * HEIGHT as u32 * 4;
+const TOP: u16 = (SCREEN_HEIGHT - LOGO_HEIGHT) / 2;
+const HEIGHT: u16 = SCREEN_HEIGHT - BOTTOM_MARGIN - TOP;
+const BLACK: u32 = u32::from_ne_bytes([0, 0, 0, 255]);
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rle"));
 
 pub(super) fn show<R: Registers, T: Timer>(
@@ -29,20 +31,21 @@ pub(super) fn show<R: Registers, T: Timer>(
     if translation[2] != 0 || !physical_access() {
         return true;
     }
-    let report = display.show(0xad01_2000, || {
+    let report = display.show(0xad01_2000, TOP, || {
         let bands = [
             Band {
-                top: (HEIGHT - LOGO_HEIGHT) / 2,
+                top: 0,
                 height: LOGO_HEIGHT,
                 runs: LOGO,
             },
             Band {
-                top: HEIGHT - BOTTOM_MARGIN - VERSION_HEIGHT,
+                top: HEIGHT - VERSION_HEIGHT,
                 height: VERSION_HEIGHT,
                 runs: VERSION,
             },
         ];
-        Frame::compose(WIDTH, HEIGHT, &bands, ram.scratch(BYTES)?)
+        let surface = ram.scratch_words(u32::from(WIDTH) * u32::from(HEIGHT), BLACK)?;
+        Frame::compose(WIDTH, HEIGHT, &bands, surface)
     });
     trace.presentation(&report);
     report.stage == 0 || report.restored

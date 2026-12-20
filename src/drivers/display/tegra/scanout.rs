@@ -24,11 +24,14 @@ struct Window {
 }
 
 impl Window {
-    fn centered(frame: &Frame<'_>, mode: u32) -> Option<Self> {
+    fn place(frame: &Frame<'_>, mode: u32, top: u16) -> Option<Self> {
         let width = u32::from(frame.width);
         let height = u32::from(frame.height);
         let x = (mode & 0xffff).checked_sub(width)? / 2;
-        let y = (mode >> 16).checked_sub(height)? / 2;
+        let y = u32::from(top);
+        if y + height > mode >> 16 {
+            return None;
+        }
         let stride = width * 4;
         if stride >= 0x8000 || !stride.is_multiple_of(64) {
             return None;
@@ -114,6 +117,7 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
     pub fn show<'a>(
         &mut self,
         expected: u32,
+        top: u16,
         render: impl FnOnce() -> Option<Frame<'a>>,
     ) -> Presentation {
         let mut result = Presentation::default();
@@ -127,7 +131,7 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         };
         if let Some(original) = self.adopt(expected)
             && let Some(frame) = timed_render()
-            && let Some(logo) = Window::centered(&frame, self.mode)
+            && let Some(logo) = Window::place(&frame, self.mode, top)
         {
             let dc = &*self.io;
             result.address = logo.address;

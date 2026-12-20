@@ -34,15 +34,24 @@ impl EntryMemory<'_> {
 
 #[cfg(feature = "logo")]
 impl EntryMemory<'_> {
-    /// Borrow the front of the free window until the head stops reading it.
-    pub fn scratch(&mut self, len: u32) -> Option<&mut [u8]> {
+    /// Lend initialized, word-aligned storage without first clearing it to zero.
+    pub fn scratch_words(&mut self, count: u32, fill: u32) -> Option<&mut [u32]> {
+        use core::mem::MaybeUninit;
         let window = self.free.as_ref()?;
-        if len == 0 || len > window.end - window.start {
+        let bytes = count.checked_mul(size_of::<u32>() as u32)?;
+        if count == 0 || bytes > window.end - window.start || !window.start.is_multiple_of(4) {
             return None;
         }
-        // SAFETY: prepare excluded every live input. The mutable borrow
-        // prevents staging or lending the window again while in use.
-        Some(unsafe { initialized(window.start, len) })
+        // SAFETY: prepare excluded every live input. The range is aligned,
+        // wholly inside the grant and exclusively borrowed until release.
+        let words = unsafe {
+            slice::from_raw_parts_mut(window.start as *mut MaybeUninit<u32>, count as usize)
+        };
+        let (blocks, tail) = words.as_chunks_mut::<8>();
+        blocks.fill([MaybeUninit::new(fill); 8]);
+        tail.fill(MaybeUninit::new(fill));
+        // SAFETY: the blocks and the remaining tail cover every word.
+        Some(unsafe { words.assume_init_mut() })
     }
 }
 
@@ -93,7 +102,7 @@ impl<'a> EntryMemory<'a> {
 
 /// # Safety
 /// Caller owns the complete writable RAM range for the returned lifetime.
-#[cfg(any(feature = "stage", feature = "logo"))]
+#[cfg(feature = "stage")]
 unsafe fn initialized<'a>(start: u32, size: u32) -> &'a mut [u8] {
     let ptr = start as *mut u8;
     let len = size as usize;

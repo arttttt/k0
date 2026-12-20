@@ -268,8 +268,8 @@ fn retry_light_then_stop_head_links_and_panel() {
     use k0::drivers::display::Frame;
     use std::sync::Mutex;
     #[repr(align(256))]
-    struct Surface([u8; 64]);
-    static PIXELS: Mutex<Surface> = Mutex::new(Surface([0; 64]));
+    struct Surface([u32; 16]);
+    static PIXELS: Mutex<Surface> = Mutex::new(Surface([0; 16]));
     let mut surface = PIXELS.lock().unwrap();
     let frame = Frame::decode(16, 1, &[16, 0, 64, 128, 255, 255], &mut surface.0).unwrap();
     let clock = Clock::default();

@@ -1,11 +1,11 @@
 //! A complete, tightly packed RGBA8 surface borrowed for scanout.
 pub struct Frame<'a> {
-    pixels: &'a [u8],
+    pixels: &'a [u32],
     pub(super) width: u16,
     pub(super) height: u16,
 }
 
-/// Full-width opaque rows positioned within a black surface.
+/// Full-width opaque rows positioned within a prepared surface.
 #[cfg(feature = "logo")]
 pub struct Band<'a> {
     pub top: u16,
@@ -14,15 +14,15 @@ pub struct Band<'a> {
 }
 
 impl<'a> Frame<'a> {
-    /// Decode top-to-bottom, without a temporary frame or overlapping rows.
+    /// Decode top-to-bottom, preserving the caller's background between bands.
     #[cfg(feature = "logo")]
     pub fn compose(
         width: u16,
         height: u16,
         bands: &[Band<'_>],
-        output: &'a mut [u8],
+        output: &'a mut [u32],
     ) -> Option<Self> {
-        let stride = usize::from(width) * 4;
+        let stride = usize::from(width);
         if output.is_empty() || stride.checked_mul(usize::from(height))? != output.len() {
             return None;
         }
@@ -33,10 +33,6 @@ impl<'a> Frame<'a> {
                 return None;
             }
             let offset = usize::from(band.top) * stride;
-            output[usize::from(next) * stride..offset]
-                .as_chunks_mut::<4>()
-                .0
-                .fill([0, 0, 0, 255]);
             Frame::decode(
                 width,
                 band.height,
@@ -45,10 +41,6 @@ impl<'a> Frame<'a> {
             )?;
             next = end;
         }
-        output[usize::from(next) * stride..]
-            .as_chunks_mut::<4>()
-            .0
-            .fill([0, 0, 0, 255]);
         Some(Self {
             pixels: output,
             width,
@@ -61,17 +53,17 @@ impl<'a> Frame<'a> {
     pub(super) fn render(
         width: u16,
         height: u16,
-        output: &'a mut [u8],
+        output: &'a mut [u32],
         rgb: impl Fn(u16, u16) -> [u8; 3],
     ) -> Option<Self> {
-        let stride = usize::from(width).checked_mul(4)?;
+        let stride = usize::from(width);
         if output.is_empty() || stride.checked_mul(usize::from(height))? != output.len() {
             return None;
         }
         for (y, row) in (0..height).zip(output.chunks_exact_mut(stride)) {
-            for (x, pixel) in (0..width).zip(row.as_chunks_mut::<4>().0) {
+            for (x, pixel) in (0..width).zip(row) {
                 let [r, g, b] = rgb(x, y);
-                *pixel = [r, g, b, 255];
+                *pixel = u32::from_ne_bytes([r, g, b, 255]);
             }
         }
         Some(Self {
@@ -82,22 +74,20 @@ impl<'a> Frame<'a> {
     }
 
     /// Each run is a nonzero little-endian u16 count followed by RGBA.
-    pub fn decode(width: u16, height: u16, encoded: &[u8], output: &'a mut [u8]) -> Option<Self> {
-        let bytes = usize::from(width)
-            .checked_mul(usize::from(height))?
-            .checked_mul(4)?;
+    pub fn decode(width: u16, height: u16, encoded: &[u8], output: &'a mut [u32]) -> Option<Self> {
+        let words = usize::from(width).checked_mul(usize::from(height))?;
         let (runs, tail) = encoded.as_chunks::<6>();
-        if bytes == 0 || output.len() != bytes || !tail.is_empty() {
+        if words == 0 || output.len() != words || !tail.is_empty() {
             return None;
         }
-        let mut pixels = output.as_chunks_mut::<4>().0;
+        let mut pixels = &mut *output;
         for &[lo, hi, r, g, b, a] in runs {
             let count = usize::from(u16::from_le_bytes([lo, hi]));
             if count == 0 || a != 255 {
                 return None;
             }
             let (run, rest) = pixels.split_at_mut_checked(count)?;
-            run.fill([r, g, b, a]);
+            run.fill(u32::from_ne_bytes([r, g, b, a]));
             pixels = rest;
         }
         if !pixels.is_empty() {
@@ -112,7 +102,7 @@ impl<'a> Frame<'a> {
 
     pub(super) fn address(&self) -> Option<u32> {
         let base = u32::try_from(self.pixels.as_ptr() as usize).ok()?;
-        base.checked_add(u32::try_from(self.pixels.len()).ok()?)?;
+        base.checked_add(u32::try_from(size_of_val(self.pixels)).ok()?)?;
         (base != 0 && base.is_multiple_of(256)).then_some(base)
     }
 }
@@ -124,16 +114,16 @@ mod tests {
     #[cfg(feature = "logo")]
     #[test]
     fn compose_requires_disjoint_complete_bands_inside_the_frame() {
-        let mut out = [0u8; 20];
+        let background = u32::from_ne_bytes([8, 8, 8, 255]);
+        let mut out = [background; 5];
         let row = |top| super::Band {
             top,
             height: 1,
             runs: &[1, 0, 32, 64, 96, 255],
         };
         assert!(Frame::compose(1, 5, &[row(1), row(3)], &mut out).is_some());
-        let black = [0, 0, 0, 255];
-        let lit = [32, 64, 96, 255];
-        assert_eq!(out.as_chunks::<4>().0, &[black, lit, black, lit, black]);
+        let lit = u32::from_ne_bytes([32, 64, 96, 255]);
+        assert_eq!(out, [background, lit, background, lit, background]);
         for top in [0, 1, 5, u16::MAX] {
             assert!(Frame::compose(1, 5, &[row(1), row(top)], &mut out).is_none());
         }
@@ -143,10 +133,10 @@ mod tests {
 
     #[test]
     fn exact_runs_only() {
-        let mut out = [0; 8];
+        let mut out = [0; 2];
         let two = [2, 0, 1, 2, 3, 255];
         assert!(Frame::decode(1, 2, &two, &mut out).is_some());
-        assert_eq!(out, [1, 2, 3, 255, 1, 2, 3, 255]);
+        assert_eq!(out, [u32::from_ne_bytes([1, 2, 3, 255]); 2]);
         for bad in [
             &two[..5],
             &[],
