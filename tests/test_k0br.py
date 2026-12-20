@@ -79,7 +79,7 @@ class BootReport(unittest.TestCase):
                     self.assertIn(TRIAL.hex(), output)
                 if not requested:
                     self.assertIn("unknown", output)
-                    self.assertNotIn("plan.bin", output)
+                    self.assertNotIn("Boot plan", output)
 
     def test_no_ticket_does_not_imply_confirmation(self):
         for limit in (0, 1):
