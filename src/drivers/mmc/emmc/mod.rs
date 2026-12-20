@@ -1,8 +1,7 @@
 //! Identify an eMMC, then negotiate its volatile bus settings.
 use super::{Command, Error, Host, UserArea};
-use crate::storage::Block;
 #[cfg(test)]
-use crate::storage::ReadBlocks;
+use crate::storage::{Block, ReadBlocks};
 mod mode;
 pub use mode::*;
 
@@ -172,6 +171,13 @@ mod tests {
         commands: Vec<Command>,
         fault: u8,
         clock_limit: Option<u32>,
+        limits: Option<Limits>,
+        device_type: u8,
+        width: Option<Width>,
+        hs: bool,
+        bad_lane: Option<Width>,
+        stuck: bool,
+        resets: usize,
     }
 
     impl Host for Card {
@@ -193,10 +199,23 @@ mod tests {
                 Status => Ok(0x900),
                 ExtCsd => {
                     let ext = data.unwrap();
-                    ext[192] = 7;
+                    ext[EXT_CSD_REV] = 7;
+                    ext[HS_TIMING] = u8::from(self.hs);
+                    ext[DEVICE_TYPE] = self.device_type;
+                    if self.width.is_some() && self.width == self.bad_lane {
+                        ext[DEVICE_TYPE] ^= 1;
+                    }
                     ext[179] = u8::from(self.fault == 3);
                     ext[61] = u8::from(self.fault == 4);
                     ext[212] = if self.fault == 5 { 1 } else { 2 };
+                    Ok(0)
+                }
+                Switch(super::Switch::HighSpeed) => {
+                    self.hs = true;
+                    Ok(0)
+                }
+                Switch(super::Switch::Width(width)) => {
+                    self.width = Some(width);
                     Ok(0)
                 }
                 Read => {
@@ -215,26 +234,92 @@ mod tests {
     }
     impl EmmcHost for Card {
         fn limits(&self) -> Limits {
-            Limits {
+            self.limits.unwrap_or(Limits {
                 width: Width::One,
                 max_hz: 26_000_000,
                 high_speed: false,
-            }
+            })
         }
         fn rate(&self, hz: u32) -> Option<u32> {
             Some(hz)
         }
         fn restart(&mut self) -> Result<(), Error> {
-            panic!()
+            self.resets += 1;
+            if self.stuck {
+                return Err(Error::Timeout);
+            }
+            self.width = None;
+            self.hs = false;
+            Ok(())
         }
-        fn width(&mut self, _: Width) -> Result<(), Error> {
-            panic!()
+        fn width(&mut self, width: Width) -> Result<(), Error> {
+            assert_eq!(self.width, Some(width));
+            Ok(())
         }
         fn clock(&mut self, setting: Setting) -> Result<(), Error> {
             let max_hz = setting.hz;
-            assert_eq!(self.commands.last(), Some(&Command::ExtCsd));
+            assert_eq!(self.width.unwrap_or(Width::One), setting.width);
+            assert_eq!(self.hs, setting.timing == Timing::HighSpeed);
             assert!(self.clock_limit.replace(max_hz).is_none());
             Ok(())
+        }
+    }
+
+    fn host(width: Width, high_speed: bool, device_type: u8) -> Card {
+        Card {
+            limits: Some(Limits {
+                width,
+                max_hz: 32_000_000,
+                high_speed,
+            }),
+            device_type,
+            ..Card::default()
+        }
+    }
+
+    #[test]
+    fn intersect_controller_wiring_and_card_before_switching() {
+        for width in [Width::One, Width::Four, Width::Eight] {
+            for (capable, kind, hz) in [
+                (false, 3, 25_000_000),
+                (true, 0, 25_000_000),
+                (true, 1, 26_000_000),
+                (true, 3, 32_000_000),
+            ] {
+                let mut h = host(width, capable, kind);
+                UserArea::identify(&mut h, &[HS_SDR, LEGACY]).unwrap();
+                assert_eq!(h.width.unwrap_or(Width::One), width);
+                assert_eq!(h.hs, capable && kind != 0);
+                assert_eq!(h.clock_limit, Some(hz));
+                assert_eq!(h.resets, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn verify_width_before_timing_and_reidentify_before_retry() {
+        for stuck in [false, true] {
+            let mut h = host(Width::Eight, true, 3);
+            h.bad_lane = Some(Width::Eight);
+            h.stuck = stuck;
+            assert_eq!(
+                UserArea::identify(&mut h, &[HS_SDR, LEGACY]).is_err(),
+                stuck
+            );
+            assert_eq!(h.resets, 1);
+            let retry = h
+                .commands
+                .iter()
+                .rposition(|c| *c == Command::Idle)
+                .unwrap();
+            assert_eq!(retry == 0, stuck);
+            assert!(!h.commands[..retry].contains(&Command::Switch(Switch::HighSpeed)));
+            if stuck {
+                assert!(!h.hs && h.clock_limit.is_none());
+            } else {
+                assert_eq!(h.width, Some(Width::Four));
+                assert!(h.hs);
+            }
         }
     }
 
