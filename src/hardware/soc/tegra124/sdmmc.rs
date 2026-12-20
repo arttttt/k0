@@ -209,19 +209,6 @@ impl Sdmmc {
         if gate != gate_id || phandle != car_handle(car?)? {
             return None;
         }
-        // phandles are tree-wide. A second owner, even below a bus,
-        // makes the controller's clock and reset references ambiguous.
-        let mut found = false;
-        visit_nodes(tree, |node| {
-            let [handle] = node.properties([b"phandle"])?;
-            if handle == Some(phandle) {
-                if found {
-                    return None;
-                }
-                found = true;
-            }
-            Some(())
-        })?;
         let [hs, ddr, no_18, io, device] = host.properties([
             b"mmc-hs200-1_8v",
             b"mmc-ddr-1_8v",
@@ -231,12 +218,31 @@ impl Sdmmc {
         ])?;
         let allows_hs200 = hs == Some(&[][..]) && no_18.is_none();
         let allows_ddr = ddr == Some(&[][..]) && no_18.is_none();
+        // Resolve all global references in one walk, even when the supply
+        // providers precede the host or belong to a nested bus.
+        let mut found = false;
+        let mut vccq = FixedRail::new(io, 1_800_000);
+        let mut vcc = FixedRail::new(device, 3_300_000);
+        visit_nodes(tree, |node| {
+            let [handle] = node.properties([b"phandle"])?;
+            if let Some(id) = handle {
+                if id == phandle {
+                    if found {
+                        return None;
+                    }
+                    found = true;
+                }
+                vccq.observe(id, &node);
+                vcc.observe(id, &node);
+            }
+            Some(())
+        })?;
         let fixed_supply = !removable
             && hs.is_none_or(|value| value.is_empty())
             && ddr.is_none_or(|value| value.is_empty())
             && (allows_hs200 || allows_ddr)
-            && fixed_rail(tree, io, 1_800_000)
-            && fixed_rail(tree, device, 3_300_000);
+            && vccq.valid()
+            && vcc.valid();
         let mut wiring = Wiring::default();
         let mut sdr = max_hz;
         // Only the built-in tree's wiring is retained by constrained_by().
@@ -271,33 +277,47 @@ impl Sdmmc {
 
 // A supply reference must have exactly one enabled, fixed, always-on provider.
 // This checks the firmware description, not a physical voltage measurement.
-fn fixed_rail(tree: &[u8], handle: Option<&[u8]>, microvolts: u32) -> bool {
-    let Some(handle) = handle else {
-        return false;
-    };
-    if handle.len() != 4 || handle == [0; 4] || handle == [0xff; 4] {
-        return false;
-    }
-    let mut found = false;
-    let voltage = microvolts.to_be_bytes();
-    visit_nodes(tree, |node| {
-        let [id] = node.properties([b"phandle"])?;
-        if id == Some(handle) {
-            let [status, min, max, on] = node.properties([
-                b"status",
-                b"regulator-min-microvolt",
-                b"regulator-max-microvolt",
-                b"regulator-always-on",
-            ])?;
-            if found || !enabled(status) || min? != voltage || max? != voltage || !on?.is_empty() {
-                return None;
-            }
-            found = true;
+struct FixedRail<'a> {
+    handle: Option<&'a [u8]>,
+    microvolts: u32,
+    matches: Option<bool>,
+}
+
+impl<'a> FixedRail<'a> {
+    fn new(handle: Option<&'a [u8]>, microvolts: u32) -> Self {
+        Self {
+            handle: handle.filter(|id| id.len() == 4 && *id != [0; 4] && *id != [0xff; 4]),
+            microvolts,
+            matches: None,
         }
-        Some(())
-    })
-    .is_some()
-        && found
+    }
+
+    fn observe(&mut self, id: &[u8], node: &Node<'_>) {
+        if self.handle != Some(id) {
+            return;
+        }
+        let voltage = self.microvolts.to_be_bytes();
+        self.matches = Some(
+            self.matches.is_none()
+                && node
+                    .properties([
+                        b"status",
+                        b"regulator-min-microvolt",
+                        b"regulator-max-microvolt",
+                        b"regulator-always-on",
+                    ])
+                    .is_some_and(|[status, min, max, on]| {
+                        enabled(status)
+                            && min == Some(&voltage[..])
+                            && max == min
+                            && on == Some(&[][..])
+                    }),
+        );
+    }
+
+    fn valid(&self) -> bool {
+        self.matches == Some(true)
+    }
 }
 
 fn car_handle(node: Node<'_>) -> Option<&[u8]> {

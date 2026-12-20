@@ -36,6 +36,9 @@ const TUNING: u16 = EXECUTE | SAMPLED;
 const CMD21: u32 = 21;
 const SHORT_CRC: u32 = 0x0a;
 const TUNING_TIMEOUT_US: u32 = 5_000;
+// R24.1 tegra_sdhci_execute_cmd() leaves SDCLK running while the
+// tuning block drains, even when the command response was corrupted.
+const TUNING_DRAIN_US: u32 = 1_000;
 const COMMAND_ERRORS: u32 = 0xf << 16;
 const DATA_CRC: u32 = 1 << 21;
 const DATA_END_BIT: u32 = 1 << 22;
@@ -172,6 +175,9 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             != 0
         {
             return Err(Error::Controller);
+        }
+        if irq & COMMAND_ERRORS != 0 {
+            self.delay_us(TUNING_DRAIN_US)?;
         }
         self.reset_lines()?;
         self.io.write(super::IRQ, u32::MAX);

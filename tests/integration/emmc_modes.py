@@ -34,6 +34,7 @@ class FastCard(release.Card):
         super().__init__(disk, False)
         self.name, self.expected = name, expected
         self.taps, self.sources, self.changes = [], [], []
+        self.pending_sample = None
         self.power = CLASS if name == "retained" else 0
         self.put(VENDOR_CLOCK, INHERITED)
         self.put(0x1e0, 7)
@@ -58,6 +59,11 @@ class FastCard(release.Card):
 
     def write(self, cpu, off, size, value, data):
         reg = off - 0x600
+        if self.pending_sample is not None and reg in (0x2f, 0x2c, 0x0c):
+            # A bad command response can precede the end of the data block.
+            assert self.word(0x2c) & 4
+            assert (self.now - self.pending_sample) & 0xffffffff >= 1000
+            self.pending_sample = None
         if reg in (VENDOR_CLOCK, VENDOR_MISC):
             assert not self.word(0x2c) & 4 and size == 4
             if self.name == "cleanup-error" and reg == VENDOR_MISC and not value:
@@ -115,7 +121,11 @@ class FastCard(release.Card):
                 self.put(0x3c, (HS200 | SAMPLE) << 16)
                 self.irq = BUFFER_READY
             else:
-                self.irq = CRC_ERROR if tap % 2 else 0x28000  # Command CRC on alternate misses.
+                if tap % 2:
+                    self.irq = 0x28000  # Command CRC, including the final tap.
+                    self.pending_sample = self.now
+                else:
+                    self.irq = CRC_ERROR
             return
         index, byte = (arg >> 16) & 255, (arg >> 8) & 255
         assert arg & 0xff0000ff == 3 << 24
