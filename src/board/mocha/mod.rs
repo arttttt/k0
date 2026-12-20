@@ -103,7 +103,8 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         k0::probe::display::inspect(display, colors, &mut trace);
                     }
                 }
-            }) && _fields.display.standalone() {
+            }) && _fields.display.standalone()
+            {
                 trace.display_skipped(reason);
             }
 
