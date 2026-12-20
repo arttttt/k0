@@ -230,36 +230,58 @@ storage checks and preserve the embedded path.
 
 ## Card read clock
 
-The SDMMC4 source must already be 51 MHz. Identification uses one
-line at /128 (398.44 kHz). The board DTS caps SDR at 25.5 MHz. The
-[Tegra adapter](../src/drivers/mmc/tegra.rs) checks inherited delays
-against Tegra K1 TRM §29.7.2. It leaves the pads, tap, trim, voltage
-and clock source untouched. TRM §29.7.2.1 allows tap 0 through SDR25,
-while §29.8.2.1 recommends 5. The latter is also the reset value. Only
-the first profile paired with SDR trim 4 is a candidate here. No claim
-of hardware validation follows from either table. A recorded firmware
-state with tap 4 and trim 0 takes the conservative path.
+The port starts with the firmware's 51 MHz SDMMC4 input and identifies
+the card on one line at /128 (398.44 kHz). The [board description](../src/board/mocha/mocha.dts)
+sets independent limits for each timing. The [board policy](../src/board/mocha/card.rs)
+tries each timing in order, widest supported bus first.
 
-| Evidence | Eligible data settings |
-| --- | --- |
-| Tap 0, trim 4 and timeout field 0xe | Try HS SDR, then legacy, in 8/4/1-line order within each timing |
-| Other inherited delays or timeout | One line, legacy, ceiling /8 (6.375 MHz) |
-| HS unsupported by either endpoint | Legacy, /4 (12.75 MHz) or slower for CSD 0x32 |
-| Missing valid rate | Skip the candidate |
+| Timing | Lines | Card clock | Additional requirements |
+| --- | --- | --- | --- |
+| HS200 | 8 or 4 | 81.6 MHz | eMMC 4.5+, HS52 and HS200 at 1.8 V, confirmed CMD21 window |
+| DDR52 | 8 or 4 | 40.8 MHz | eMMC 4.4+, HS52 and DDR at 1.8 V, DDR width switch |
+| High-speed SDR | 8, 4 or 1 | Up to 25.5 MHz | TAP 0, TRIM 4, timeout field 0xe and HS support |
+| Legacy SDR | 8, 4 or 1 | Limited by CSD and port | Other inherited delays or short timeout restrict SDR to one line at up to 6.375 MHz |
 
-The two endpoints, board and firmware must all permit the chosen rate.
-Eight lines also require the SDHCI capability bit. Use a wide setting
-only when the advertised power class is zero for both possible supply
-ranges. Keep the conservative 25 MHz decode of legacy 0x32. Only a
-confirmed high-speed card can reach /2. DDR and HS200 would require
-different timing or tuning support.
+The [Tegra124 adapter](../src/hardware/soc/tegra124/sdmmc.rs) checks
+the incoming bus width and frequency ceiling. Both fast timings need
+unambiguous, enabled, always-on supplies with equal minimum and maximum
+values of 1.8 V for VCCQ and 3.3 V for VCC. A `no-1-8-v` property rules
+them out. HS200 needs `mmc-hs200-1_8v` in the firmware tree. Mocha's own
+board tree grants DDR52 independently. Either `mmc-ddr-1_8v` or
+`mmc-hs200-1_8v` in the firmware tree identifies the fixed 1.8 V bus for
+this grant. The latter alone says nothing about DDR support on the card.
+Eight lines require the SDHCI capability bit in every timing.
 
-The protocol uses CMD6 only for volatile BUS_WIDTH and HS_TIMING.
-Wait for R1b completion, check CMD13 and read back stable EXT_CSD
-fields after changing lanes. BUS_WIDTH is write-only. Repeat the
-comparison at the transfer rate and check the timing byte. An
-unsuccessful transition requires a reset, one-line reidentification and
-matching card fields before the next candidate. There are at most six.
+The [SDMMC4 driver](../src/drivers/mmc/tegra/sdmmc4.rs) checks a locked
+fixed PLLP, the inherited source, VREF 7, enabled idle pad calibration
+with offsets 0x0202 and four nonzero, nonsaturated pull codes.
+These checks cannot establish the history of the calibration. The port
+does not change supplies, PLL settings or pad calibration. PLLP /5 is
+a Tegra12 tuning point in the same minimum voltage column as 51 MHz in
+R24.1 `tegra12_dvfs.c`. The higher 136 MHz point would need a separate
+core voltage check. Both modes use an 81.6 MHz input. The integer
+BASE_CLK_FREQ field reports 82 MHz. Divider calculations use the exact
+input. The vendor clock follows the R24.1 Tegra12 quirks with PADPIPE
+override enabled and SPI override cleared during the session.
+
+CMD6 can change only volatile BUS_WIDTH, HS_TIMING and POWER_CLASS.
+For wide SDR the power class must be zero at the qualified VCC, or
+zero in both voltage tables if VCC is unknown. The fast modes read the
+width-specific class from EXT_CSD for the device supply. Mocha caps it
+at 13, the class observed on SDW16G under Linux. k0 verifies any nonzero
+class by reading it back. A class retained after CMD0 is cleared and
+checked on the one-line identification bus.
+
+The host checks CMD13 after switching and compares stable EXT_CSD
+fields after changing width and again at transfer speed. BUS_WIDTH is
+write-only. DDR52 uses TAP 4 and TRIM 0. HS200 starts at TAP 4 and TRIM 4,
+then tests taps 11 through 255. Each CMD21 uses 128 bytes on eight lines
+or 64 bytes on four. A passing sample requires Buffer Read Ready, no
+error, Execute Tuning clear and Sampling Clock Select set. The host
+keeps SDCLK running for 1 ms after a corrupt command response. It
+rechecks the point three quarters across the widest passing window of
+at least six taps. A failed transition requires reidentification and
+matching card fields before the next candidate.
 
 Single sectors use CMD17. A contiguous extent can use up to 128 sectors
 per request. CMD23 gives the card the same nonzero count as SDHCI
@@ -268,6 +290,20 @@ transfer completion and a TRAN check. A successful counted read ends
 itself. On interruption, query the state and issue CMD12 only in DATA.
 Even a failed stop gets a bounded reidentification attempt. A failed
 read never resumes midway or starts another candidate on that lease.
+
+Before ordinary HS200 shutdown the host reduces the clock and switches
+back to HS. Emergency recovery uses the identification bus. With SDCLK
+gated the port restores and checks the saved source, vendor clock and
+miscellaneous control. A failed cleanup discards the download. After a
+fast data read error with confirmed cleanup, the release job can reopen
+the card once in SDR, starting from the partition table and repeating
+verification. Both attempts share the original work deadline. A bad
+signature or an unconfirmed cleanup cannot trigger this retry.
+
+These fast modes have been exercised in the ARM model. Physical transfer
+rates and calibration values at firmware entry still need measurement.
+See the [trace fields](../tools/mocha/README.md#trace-fields) for the actual
+mode and the first rejection.
 
 ## Temporary release entry
 
@@ -324,7 +360,7 @@ host. A configured stock bootloader fallback still takes precedence.
 This policy applies to read-only PIO. A future bus master or an armed
 watchdog needs a separate transfer-of-ownership contract.
 
-The session reserves the last 2 s of a 60 s budget for cleanup. Its
+The storage job reserves the last 2 s of a 60 s budget for cleanup. Its
 58 s work deadline includes identification, reads and verification of
 both candidates in a signed plan. Checks run between blocks and hash
 chunks. These bounds cannot preempt a synchronous operation. The

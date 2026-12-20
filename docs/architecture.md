@@ -264,6 +264,21 @@ A new eMMC transport implements [`Host`](../src/drivers/mmc/mod.rs) and
 [`EmmcHost`](../src/drivers/mmc/emmc/mode.rs) for command I/O, clock
 selection, bus width and recovery. The [card protocol](../src/drivers/mmc/emmc/mod.rs)
 owns the order of CMD6, CMD23, CMD18, status checks and conditional CMD12.
+The board composes a list of [modes](../src/drivers/mmc/emmc/mode.rs)
+and a port. A mode describes its timing, widths and rate ceiling. The
+card protocol checks EXT_CSD and power requirements. The SDHCI session
+controls the clock gate, host signaling and CMD21. Its optional
+[PHY](../src/drivers/mmc/sdhci/phy.rs) supplies rates, programs platform
+registers, selects a sampling point and owns its restoration snapshot.
+The default PHY grants no advanced timings. A new SoC supplies its own
+PHY without adding board tests to the card protocol.
+
+A failed data read carries its timing and cleanup result through
+`SessionError`. The release policy can request a fresh lease only after
+confirmed restoration. The board lends the same staging window again
+after the first borrow ends and resets the report before a complete
+retry. Trace collection is optional and cannot authorize a retry.
+
 The default transfer limit is one sector. A transport advertising a higher
 limit must accept counted reads. A failed transfer invalidates the entire
 range and the lease, including bytes copied before the failure. A new sector device can implement

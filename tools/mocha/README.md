@@ -491,6 +491,15 @@ python3 -B tests/integration/emmc_faults.py "out/probe/$NONCE"
 python3 -B tests/integration/release.py "out/probe/$NONCE"
 ```
 
+For high-speed mode and fallback coverage, run
+`python3 -B tests/integration/emmc_modes.py "$K0_CONTROL"` with the
+test manifest and archive above. Supply a plain Android control image
+with the Mocha firmware tree and a standalone kernel. The test builds
+a temporary image and signs its own fixtures. It checks both fast modes,
+power and calibration constraints, CMD21, a fresh SDR retry after CMD18
+failure, restoration, trace and K0BR. Use `--rails-only` for the
+supply-provider matrix. The model omits physical elapsed time.
+
 The eMMC tree test watches all four host windows in the ARM model.
 It simulates an unpowered card and checks which registers the loader
 reads before returning to the embedded kernel. It also checks the release
@@ -879,7 +888,9 @@ that the corresponding measurement was skipped.
 | --- | --- |
 | 0–6 | Clock gates L, reset L, gates H and U, power domains, SDMMC4 source, start time in microseconds |
 | 7–11 | SDHCI present state, host/power, clock, interrupt status, vendor clock |
-| 12–17 with storage or release and no active color test | Data lines, HS timing flag, clock in Hz, CMD18 count, cleanup failure (1 reset, 2 card, 3 controller) and cleanup command |
+| 12–16 with passive storage only | Vendor misc, pad control, auto-calibration configuration, interval and status (0x120, 0x1e0, 0x1e4, 0x1e8, 0x1ec) |
+| 12–17 with active storage and free display slots | Data lines, timing (0 legacy, 1 HS SDR, 2 DDR52, 3 HS200), card clock in Hz, CMD18 count, cleanup failure (1 reset, 2 card, 3 controller) and cleanup command |
+| 18–19 with active storage and free display slots | First rejected timing and reason, or failed timing and reason 10 after a full SDR retry |
 | 12–19 with display | Display command, power, state access, state control, window selector, outputs, active size, background |
 | 20 | Time after display checks |
 | 21–25 | Transport success (1), failure (0) or unconfirmed cleanup (2), last command (11 hex for CMD17), interrupt status, card response, sector count |
@@ -887,6 +898,14 @@ that the corresponding measurement was skipped.
 | 30–34 with `--display` | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
 | 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, requested sector count, stack watermark in bytes for full member reads |
 | 35–39 | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
+
+For a passive snapshot use `MODULES=storage` and `--trace` alone.
+No SDMMC command is issued. Display probes have priority over slots
+12–19. An active probe reports the last session's counters. A rejection
+can describe a wider attempt at the same timing. Reason 1 means card
+capabilities, 2 host, 3 wiring or rate limit, 4 clock, 5 calibration,
+6 power class, 7 transition, 8 tuning, 9 transfer-rate verification
+and 10 a data read followed by a fresh SDR attempt.
 
 GPT results are 0 for success, 1 for header format, 2 for header CRC,
 3 for geometry, 4 for array CRC, 5 for range, 6 for overlap, 7 for a

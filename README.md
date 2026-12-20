@@ -99,7 +99,9 @@ checks section boundaries on either byte source. The Mocha probes can
 [read a complete member](tools/mocha/README.md#full-member-read) or
 [plan RAM destinations](tools/mocha/README.md#placement-check).
 The [eMMC reader](docs/mocha.md#card-read-clock) negotiates its mode
-automatically. Older build commands can keep `fast-emmc` as a compatibility
+automatically. Mocha tries HS200, DDR52, then SDR. The fast modes have
+been tested on an ARM model and await hardware validation.
+Older build commands can keep `fast-emmc` as a compatibility
 alias for `storage`.
 The optional `sd` reader supports an already powered SDHC slot on Mocha.
 It has been exercised on a model only.
