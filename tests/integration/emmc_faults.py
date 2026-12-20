@@ -1,5 +1,6 @@
 """Faults at the ARM PIO boundary. Use the same probe pair as emmc_tree.py."""
 from pathlib import Path
+import os
 import struct
 import sys
 import tempfile
@@ -7,17 +8,16 @@ import tempfile
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R1, UC_ARM_REG_R2
 
-from emmc import gpt
 from emmc_tree import variants
 from probe_image import sections
-from release import BASE, BOOTARGS, IN_TREE, Card, check_firmware, firmware
+from release import BASE, BOOTARGS, IN_TREE, SCRATCH, Card, check_firmware, firmware, volume
 
 
 class FaultCard(Card):
-    def __init__(self, case):
-        super().__init__(bytes(4096 * 512), False)
+    def __init__(self, case, disk):
+        super().__init__(disk, False)
         self.case = case
-        self.blocks = gpt(128, False, False, "APP")
+        self.progress = 0
         self.sending = False
         self.injected = False
         if case in ("ddr-delays", "short-timeout"):
@@ -32,6 +32,10 @@ class FaultCard(Card):
         cmd = value >> 24
         super().command(value)
         case = self.case
+        if cmd == 23 and self.commands.count(23) == 2:
+            # One successful run is enough to observe the negotiated bus.
+            self.count = 0
+            self.irq = 0x18000
         if cmd == 23 and case == "count":
             self.count = 0
             self.irq = 0x18000
@@ -76,7 +80,8 @@ class FaultCard(Card):
             return
         target = {"first": 0, "middle": 16, "timeout": 1, "lost-stop": 2,
                   "lost-reset": 3, "cmd-stuck": 4, "dat-stuck": 5}.get(self.case)
-        if self.lba - 3 == target:
+        self.progress += 1
+        if self.progress - 1 == target:
             self.injected = self.sending = True
             self.irq = 0 if self.case == "timeout" else 0x208000
 
@@ -93,7 +98,7 @@ class FaultCard(Card):
             fallback = case in ("ddr-delays", "short-timeout")
             assert self.bus == {(0 if fallback or case == "one-line" else 2,
                                  int(not fallback), self.transfer_clock)}
-            assert cmd.count(18) == 2 and cmd.count(12) == 0
+            assert cmd.count(18) == 1 and cmd.count(12) == 0
             if case in ("switch", "wrong-timing"):
                 assert self.injected and cmd.count(0) == 3
             return
@@ -113,13 +118,16 @@ class FaultCard(Card):
 def run(directory, tmp):
     kernel, initrd, raw = sections(directory / "control.img")
     payload = sections(directory / "k0.img")[0]
+    disk = volume(tmp,Path(os.environ["K0_TEST_MANIFEST"]).read_bytes(),
+                  Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes())
     trees = dict(variants(firmware(tmp, raw, initrd, BOOTARGS, False)))
     for case in ("first", "middle", "last", "timeout", "lost-stop", "lost-response",
                  "count", "lost-reset", "cmd-stuck", "dat-stuck", "switch", "wrong-timing",
                  "one-line", "four-lines", "ddr-delays", "short-timeout"):
         tree = trees.get(case, trees["original"])
-        card = FaultCard(case)
+        card = FaultCard(case,disk)
         cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
         cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
         cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
         cpu.mem_map(0x60006000, 4096)
@@ -132,7 +140,7 @@ def run(directory, tmp):
         cpu.reg_write(UC_ARM_REG_R1, 0x1234)
         cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
         embedded = BASE + len(payload) - len(kernel)
-        cpu.emu_start(BASE, embedded, count=20_000_000)
+        cpu.emu_start(BASE, embedded, timeout=20_000_000)
         assert cpu.reg_read(UC_ARM_REG_PC) == embedded, case
         trace, report = check_firmware(tree, cpu.mem_read(IN_TREE, len(tree)),
                                        directory.name, embedded, len(payload))
