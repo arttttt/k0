@@ -22,7 +22,7 @@ fn sample_sections<R: crate::storage::ReadAt, E>(
     out: &mut [u8],
     map: impl Fn(R::Error) -> crate::fs::Error<E>,
 ) -> Result<Report, crate::fs::Error<E>> {
-    use crate::{android, fs::Error, linux};
+    use crate::{formats::android, fs::Error, linux};
 
     let layout = android::Layout::read(image).map_err(|error| match error {
         android::Error::Io(e) => map(e),
@@ -69,7 +69,7 @@ fn read_member<D: ReadBlocks>(
     stream: bool,
     out: &mut [u8],
 ) -> Result<Report, crate::fs::Error<D::Error>> {
-    use crate::{fs, storage::ReadAt, zip};
+    use crate::{formats::zip, fs, storage::ReadAt};
 
     fn translate<E>(error: zip::Error<fs::Error<E>>) -> fs::Error<E> {
         match error {

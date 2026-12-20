@@ -1,10 +1,10 @@
 //! Verify a signed release and extract the selected image from that same copy.
 use crate::{
+    formats::zip,
     fs, manifest,
     source::BootSource,
     stage::{self, Buffers},
     storage::{ReadAt, ReadBlocks, gpt},
-    zip,
 };
 use sha2::{Digest, Sha256};
 

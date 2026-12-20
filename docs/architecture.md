@@ -19,7 +19,7 @@ binary
   hardware/soc      → hardware/entry, driver interfaces, linux device tree reader
 
 library
-  probe             → drivers, storage, fs, zip, android, linux
+  probe             → drivers, storage, fs, formats::{zip, android}, linux
   drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
   drivers/display   → drivers::{Registers, Timer}, drivers/power
   drivers/gpio      → drivers::Registers
@@ -28,12 +28,12 @@ library
   drivers/backlight → drivers::Timer, drivers/i2c
   linux             → boot, source, fs::valid_path (when enabled)
   manifest          → ed25519-dalek, base64ct
-  release           → manifest, stage, storage, source, fs, zip, sha2
+  release           → manifest, stage, storage, source, fs, formats::zip, sha2
   release::split    → release, manifest, stage, storage, source, fs, ed25519-dalek
-  stage             → storage, source, fs, zip, android, linux, sha2
-  source            → fs::valid_path, zip::valid_name (when enabled)
+  stage             → storage, source, fs, formats::{zip, android}, linux, sha2
+  source            → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
-  zip, android      → storage::ReadAt
+  formats::{zip, android} → storage::ReadAt
   boot, storage     → core
 ```
 
@@ -132,8 +132,8 @@ and the recovery object cannot issue panel commands.
 | Decode a bounded frame and program the display window | [drivers/display](../src/drivers/display/) | Physical RAM allocation, board wiring and image selection |
 | Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
 | Resolve a path and map file offsets to sectors | [fs](../src/fs/) | Partition selection, executable selection |
-| Resolve a stored archive member and translate byte offsets | [zip](../src/zip.rs) | Filesystem paths, boot image formats |
-| Derive section offsets and sizes in a boot image | [android](../src/android.rs) | Physical destinations, handoff, archive discovery |
+| Resolve a stored archive member and translate byte offsets | [zip](../src/formats/zip.rs) | Filesystem paths, boot image formats |
+| Derive section offsets and sizes in a boot image | [android](../src/formats/android.rs) | Physical destinations, handoff, archive discovery |
 | Request optional measurements and encode results | [probe](../src/probe/) | Required boot validation, hardware cleanup |
 
 The compiler enforces the library/binary split. Dependencies between

@@ -35,7 +35,7 @@ impl<'a> BootSource<'a> {
             return None;
         }
         #[cfg(feature = "zip")]
-        if member.is_some_and(|s| !crate::zip::valid_name(s.as_bytes())) {
+        if member.is_some_and(|s| !crate::formats::zip::valid_name(s.as_bytes())) {
             return None;
         }
         #[cfg(not(feature = "zip"))]
