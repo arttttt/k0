@@ -6,7 +6,7 @@ import struct
 import subprocess
 import tempfile
 
-from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_MEM_WRITE, UC_MODE_ARM
+from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 import logo
@@ -19,7 +19,11 @@ from split_kit import prepare_kits
 
 VENDOR_CLOCK, VENDOR_MISC, PAD_CONTROL, CAL_CONFIG, CAL_STATUS = 0x100, 0x120, 0x1e0, 0x1e4, 0x1ec
 PLLP_BASE, PLLP_MISC, SOURCE = 0xa0, 0xac, 0x164
-INHERITED = 0x0004d00d
+INHERITED, SDR_PROFILE = 0x0004d00d, 4 << 24
+FAST_SOURCE, ORIGINAL_SOURCE = 8, 14
+COMMAND_CRC, SWITCH_FAILED = 0x28000, 0x980
+CARD_FAILURE, CONTROLLER_FAILURE = 2, 3
+RESTORE_FAULTS = ("restore-car", "restore-clock", "restore-misc", "restore-card")
 IDENT, LEGACY, DDR, HS, REDUCED = 0x4007, 0x407, 0x107, 7, 0x107
 WIDTH4, WIDTH8 = 2, 32
 POWER, TIMING, BUS_WIDTH = 187, 185, 183
@@ -38,7 +42,10 @@ class FastCard(release.Card):
         self.taps, self.sources, self.changes = [], [], []
         self.pending_sample = None
         self.power = CLASS if name == "retained" else 0
-        self.put(VENDOR_CLOCK, INHERITED)
+        self.inherited = SDR_PROFILE if name == "ddr-switch-error" else INHERITED
+        self.lost_source = None
+        self.exit_fault = False
+        self.put(VENDOR_CLOCK, self.inherited)
         self.put(PAD_CONTROL, 7)
         self.put(CAL_STATUS, 0 if name == "no-codes" else 0x12121010)
         self.put(CAL_CONFIG, 0 if name == "uncalibrated" else (1 << 29) | 0x0202)
@@ -57,6 +64,18 @@ class FastCard(release.Card):
             assert address == base + SOURCE and size == 4 and value in (8, 14)
             assert not self.word(0x2c) & 4
             self.sources.append(value)
+            if ((self.name == "enter-car" and value == FAST_SOURCE and self.high_speed == 2)
+                    or (self.name == "restore-car" and value == ORIGINAL_SOURCE)):
+                self.lost_source = self.source()
+
+        # Unicorn calls the write hook before committing to RAM. Undo a lost
+        # write just before the driver reads the register back.
+        def readback(cpu, kind, address, size, value, data):
+            if self.lost_source is not None:
+                cpu.mem_write(address, struct.pack("<I", self.lost_source))
+                self.lost_source = None
+
+        cpu.hook_add(UC_HOOK_MEM_READ, readback, begin=base + SOURCE, end=base + SOURCE)
 
         cpu.hook_add(UC_HOOK_MEM_WRITE, change, begin=base, end=base + 4095)
 
@@ -69,7 +88,9 @@ class FastCard(release.Card):
             self.pending_sample = None
         if reg in (VENDOR_CLOCK, VENDOR_MISC):
             assert not self.word(0x2c) & 4 and size == 4
-            if self.name == "cleanup-error" and reg == VENDOR_MISC and not value:
+            if self.name in ("cleanup-error", "restore-misc") and reg == VENDOR_MISC and not value:
+                return
+            if self.name == "restore-clock" and reg == VENDOR_CLOCK and value == self.inherited:
                 return
             self.put(reg, value)
             return
@@ -89,6 +110,8 @@ class FastCard(release.Card):
             if self.high_speed == 2:
                 assert self.power == CLASS and mode == HS200 | SAMPLE and clock == HS
                 assert self.source() == 8 and self.taps[-1] == 66
+            elif self.high_speed and self.name == "ddr-switch-error":
+                assert not mode and clock == REDUCED and self.source() == ORIGINAL_SOURCE
             elif self.high_speed:
                 assert mode == DDR52 and clock == DDR and self.source() == 8
                 assert self.word(VENDOR_CLOCK) >> 8 == (4 << 8) | 82
@@ -102,7 +125,14 @@ class FastCard(release.Card):
         cmd = value >> 24
         if cmd not in (6, 21):
             super().command(value)
-            if cmd == 18 and self.name == "read-error" and self.commands.count(18) == 1:
+            if cmd == 13 and self.name == "exit-status" and self.taps and self.high_speed == 1:
+                assert self.changes[-1] == (TIMING, 1) and not self.exit_fault
+                self.exit_fault = True
+                self.irq = COMMAND_CRC
+            if cmd == 8 and self.name == "restore-card" and self.commands.count(0) == 2:
+                self.fifo = ()
+                self.irq = CRC_ERROR
+            if cmd == 18 and self.name in ("read-error", *RESTORE_FAULTS) and self.commands.count(18) == 1:
                 self.irq = CRC_ERROR
             return
         assert not self.irq and not self.fifo
@@ -125,7 +155,7 @@ class FastCard(release.Card):
                 self.irq = BUFFER_READY
             else:
                 if tap % 2:
-                    self.irq = 0x28000  # Command CRC, including the final tap.
+                    self.irq = COMMAND_CRC  # Command CRC, including the final tap.
                     self.pending_sample = self.now
                 else:
                     self.irq = CRC_ERROR
@@ -145,6 +175,8 @@ class FastCard(release.Card):
             if byte in (5, 6):
                 assert self.high_speed == 1
                 assert self.width == {5: WIDTH4, 6: WIDTH8}[byte]
+                if self.name == "ddr-switch-error":
+                    self.put(0x10, SWITCH_FAILED)
             else:
                 self.width = {1: WIDTH4, 2: WIDTH8}[byte]
         else:
@@ -152,7 +184,7 @@ class FastCard(release.Card):
             if byte == 2:
                 assert self.power == CLASS
                 if self.name == "switch-error":
-                    self.put(0x10, 0x980)
+                    self.put(0x10, SWITCH_FAILED)
             self.high_speed = byte
 
     def next_block(self):
@@ -160,7 +192,9 @@ class FastCard(release.Card):
         if self.commands[-1] != 8:
             return
         data = bytearray(struct.pack("<128I", *self.fifo))
-        data[196] = DDR_ONLY if self.name == "ddr" else SDW16G
+        data[196] = DDR_ONLY if self.name in ("ddr", "ddr-switch-error") else SDW16G
+        if self.name == "bad-lane" and self.width == WIDTH8:
+            data[196] ^= 1
         data[POWER] = self.power
         data[200:204] = bytes.fromhex("dd dd 00 00")
         data[236:240] = bytes.fromhex("00 dd dd 00")
@@ -175,6 +209,21 @@ class FastCard(release.Card):
             expected.add((0, 0, LEGACY))
             assert self.commands.count(18) > 1 and self.changes.count((TIMING, 2)) == 1
         assert self.bus == expected, (self.name, self.bus, self.changes, self.sources)
+        if self.name in RESTORE_FAULTS:
+            assert self.commands.count(18) == 1 and not self.word(0x2c) & 4
+            assert int(trace[21], 16) == 2 and int(trace[22], 16) == 18
+            assert int(trace[23], 16) & CRC_ERROR == CRC_ERROR
+            if self.name == "restore-card":
+                assert [int(t, 16) for t in trace[16:18]] == [CARD_FAILURE, 8]
+                assert self.commands.count(0) == 2
+            else:
+                assert int(trace[16], 16) == CONTROLLER_FAILURE
+                assert self.commands.count(0) == 1
+                assert self.sources == [FAST_SOURCE, ORIGINAL_SOURCE, ORIGINAL_SOURCE]
+            assert (self.source() != ORIGINAL_SOURCE) == (self.name == "restore-car")
+            assert (self.word(VENDOR_CLOCK) != self.inherited) == (self.name == "restore-clock")
+            assert (self.word(VENDOR_MISC) != 0) == (self.name == "restore-misc")
+            return self.reads
         if trace is not None:
             assert self.name == "no-window"
             assert [int(t, 16) for t in trace[12:15]] == [8, 2, 40_800_000]
@@ -184,9 +233,21 @@ class FastCard(release.Card):
             assert self.commands.count(0) == 1
             return self.reads
         assert not self.power and not self.high_speed and not self.width
-        assert self.source() == 14 and self.word(VENDOR_CLOCK) == INHERITED
+        assert self.source() == 14 and self.word(VENDOR_CLOCK) == self.inherited
         assert self.word(VENDOR_MISC) == 0 and self.word(0x3c) == 4 << 16
         assert self.word(0x28) == 0xf20 and self.word(0x2c) == 0xe0103
+        if self.name == "exit-status":
+            assert self.exit_fault and self.commands.count(0) == 2
+            assert self.commands[-8:] == [0, 1, 2, 3, 9, 7, 13, 8]
+        if self.name == "bad-lane":
+            assert self.commands.count(0) == 3
+            assert self.changes[:2] == [(BUS_WIDTH, 2), (BUS_WIDTH, 1)]
+        if self.name == "enter-car":
+            assert not self.taps and self.commands.count(0) == 4
+            assert self.sources == [FAST_SOURCE, ORIGINAL_SOURCE] * 3
+        if self.name == "ddr-switch-error":
+            assert self.commands.count(0) == 4 and not self.sources
+            assert (BUS_WIDTH, 6) in self.changes and (BUS_WIDTH, 5) in self.changes
         if self.expected[-1] == HS:
             assert self.taps == list(range(11, 256)) + [66]
             assert self.changes[-1] == (TIMING, 1) or self.name == "retained"
@@ -313,17 +374,26 @@ def run(tmp, control, rails_only):
     path.write_bytes(plan)
     disk = release.make_volume(tmp, sectors=131072)
     configure()
-    boot("hs200", (WIDTH8, 2, HS), plan)
-    boot("ddr", (WIDTH8, 1, DDR), plan)
-    boot("read-error", (WIDTH8, 2, HS), plan)
     marked = tmp / "marked"
     kit_pair(marked, control, tmp / "out/mocha/k0.bin", working,
              working.record_digest(tmp), True, False, True)
+    for fault in RESTORE_FAULTS:
+        print(f"Testing {fault}")
+        normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
+                             split=True, full=True, marked=True,
+                             model=FastCard(disk, fault, (WIDTH8, 2, HS)))
+    boot("hs200", (WIDTH8, 2, HS), plan)
+    boot("ddr", (WIDTH8, 1, DDR), plan)
+    boot("read-error", (WIDTH8, 2, HS), plan)
     normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "valid", None,
                          split=True, full=True, marked=True,
                          model=FastCard(disk, "no-window", (WIDTH8, 1, DDR)))
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
+    boot("exit-status", (WIDTH8, 2, HS))
+    boot("enter-car", (WIDTH8, 1, DDR))
+    boot("ddr-switch-error", (WIDTH8, 1, REDUCED))
+    boot("bad-lane", (WIDTH4, 2, HS))
     boot("four", (WIDTH4, 2, HS))
     boot("retained", (WIDTH8, 2, HS))
     boot("cleanup-error", (WIDTH8, 2, HS))
@@ -333,6 +403,9 @@ def run(tmp, control, rails_only):
     boot("no-codes", (0, 0, LEGACY))
     configure("mmc-ddr-1_8v")
     boot("ddr", (WIDTH8, 1, DDR))
+    subprocess.run(["fdtput", "-d", dtb, EMMC, "mmc-hs200-1_8v"], check=True)
+    select_tree()
+    boot("ddr-by-tree", (WIDTH8, 1, DDR))
     configure("no-1-8-v")
     boot("no-18", (0, 0, LEGACY))
     rails()

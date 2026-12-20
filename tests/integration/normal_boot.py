@@ -121,7 +121,10 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         trace, report = release.check_firmware(tree, incoming, nonce, embedded, len(payload))
         if frame is not None:
             assert int(trace[38], 16) == 2
-        assert int(trace[39], 16) == 4
+        if case == "cleanup-error":
+            assert int(trace[39], 16) == 1 and report == bytes(40)
+        else:
+            assert int(trace[39], 16) == 4
         assert 0 < int(trace[33], 16) <= depth
     elif result is not None and case != "valid":
         offset = release.output_offset(tree, b"k0,boot-result", len(result))
