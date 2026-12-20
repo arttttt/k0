@@ -897,7 +897,14 @@ that the corresponding measurement was skipped.
 | 26–29 | Final present state, clock, end time, initial auto-command status and host control 2 |
 | 30–34 with `--display` | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
 | 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, requested sector count, stack watermark in bytes for full member reads |
-| 35–39 | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
+| 29–39 with passive storage and fixed PLLP | GMA drive control, pinmux for CLK, CMD, DAT0 through DAT7 |
+| 35–39 with only a sector read | Calibration stage, pad control, config, status and elapsed microseconds before restoration |
+| 35–39 with partition probe | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
+
+For a single-sector probe, calibration stages are 1 (comparator power),
+2 (waiting for ACTIVE), 3 (busy), 4 (checking codes), 5 (readback) and
+6 (ready). A blank stage means calibration was never attempted. The raw
+sample describes the last attempt before cleanup.
 
 For a passive snapshot use `MODULES=storage` and `--trace` alone.
 No SDMMC command is issued. Display probes have priority over slots

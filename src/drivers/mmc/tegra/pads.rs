@@ -77,7 +77,8 @@ impl Pads {
         let status = io.read(AUTO_CAL_STATUS);
         if self.failed.get()
             || control == u32::MAX
-            || config & (START | OVERRIDE | SLEW_OVERRIDE) != 0
+            || (self.saved.get().is_none() && config & START != 0)
+            || config & (OVERRIDE | SLEW_OVERRIDE) != 0
             || io.read(AUTO_CAL_INTERVAL) != 0
             || status & ACTIVE != 0
         {
@@ -274,6 +275,21 @@ mod tests {
             assert_eq!(io.config.get(), CAL_ENABLE | OFFSETS_18V);
         }
         assert!(io.writes.get() > 0);
+    }
+
+    #[test]
+    fn lost_comparator_power_write_never_starts_calibration() {
+        let io = Bank::default();
+        io.lost.set(Some(PAD_CONTROL));
+        let pads = Pads::default();
+        let profile = Calibration::new(OFFSETS_18V).unwrap();
+        assert_eq!(
+            pads.prepare(&io, &Clock::default(), profile),
+            Err(Error::Controller)
+        );
+        assert_eq!(io.writes.get(), 1);
+        assert_eq!(pads.sample().unwrap()[0], Stage::Power as u32);
+        pads.restore(&io).unwrap();
     }
 
     #[test]

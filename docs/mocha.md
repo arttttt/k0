@@ -259,17 +259,25 @@ a stable internal clock and the 51 MHz source. An autonomous entry must
 establish those prerequisites. k0 leaves the PLL and rails unchanged.
 
 The [pad driver](../src/drivers/mmc/tegra/pads.rs) takes the pull-up
-and pull-down offsets from the board DTS. With auto-calibration disabled
-it saves the writable controls, gates the card clock while keeping the
-internal clock running, sets VREF 7, powers the comparator and triggers
-one calibration with offsets 2/2. It waits at most 10 ms with a separate
-poll limit. It needs evidence of progress and four nonzero, nonsaturated
-codes before it powers down the comparator. A previously enabled,
-compatible calibration can be borrowed without replacing its read-only
-codes. Periodic calibration, overrides and busy hardware rule out this path.
-On exit k0 restores and checks the writable controls. The generated codes
-are read-only and have no effect once auto-calibration is disabled.
-An unconfirmed restoration bars further card access.
+and pull-down offsets from the board DTS. The board checks the GMA
+drive configuration, clock, command and data pins before granting fast
+timings. Mismatched routing restricts the session to SDR.
+
+For each fast transition k0 gates the card clock while keeping the internal
+clock running, saves the writable controls, sets VREF 7, powers the
+comparator and triggers calibration with offsets 2/2. It waits at most
+10 ms with a separate poll limit. The driver requires ACTIVE to assert
+and then clear, checks the configuration and four nonzero, nonsaturated
+codes, then powers down the comparator. Missing that pulse rejects the
+transition. An enabled engine with the same profile also gets a fresh
+cycle. Conflicting profiles, periodic calibration, overrides and busy
+hardware rule out this path.
+
+On exit k0 restores and checks the writable controls. Generated codes
+are read-only. They remain refreshed for an enabled profile and have
+no effect once auto-calibration is disabled. A stuck calibration retains
+the internal clock with SDCLK gated. An unconfirmed restoration bars
+further card access, including an SDR retry.
 
 PLLP /5 is
 a Tegra12 tuning point in the same minimum voltage column as 51 MHz in

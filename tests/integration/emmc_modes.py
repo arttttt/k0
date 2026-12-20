@@ -109,6 +109,8 @@ class FastCard(release.Card):
 
     def read(self, cpu, off, size, data):
         if off == 0x600 + CAL_STATUS and self.busy:
+            if self.name == "cal-stuck":
+                return CAL_ACTIVE
             self.busy = False
             self.put(CAL_STATUS, CODES)
             return CAL_ACTIVE
@@ -121,6 +123,10 @@ class FastCard(release.Card):
             assert self.word(0x2c) & 4
             assert (self.now - self.pending_sample) & 0xffffffff >= 1000
             self.pending_sample = None
+        if self.busy:
+            assert reg not in (PAD_CONTROL, CAL_CONFIG, VENDOR_CLOCK, VENDOR_MISC, 0x0c)
+            if reg == 0x2c:
+                assert value & 1 and not value & 4
         if reg in (PAD_CONTROL, CAL_CONFIG):
             assert size == 4 and not self.word(0x2c) & 4
             if reg == CAL_CONFIG and value & CAL_START:
@@ -130,7 +136,8 @@ class FastCard(release.Card):
                 self.calibrations += 1
                 if self.name == "cal-lost":
                     return
-                value &= ~CAL_START
+                if self.name != "cal-sticky-start":
+                    value &= ~CAL_START
                 self.busy = self.name != "cal-empty"
                 if self.name == "cal-empty":
                     self.put(CAL_STATUS, CODES)  # codes arrived without an ACTIVE pulse
@@ -262,6 +269,13 @@ class FastCard(release.Card):
         self.fifo = struct.unpack("<128I", data)
 
     def check(self, trace=None):
+        if self.name == "cal-stuck":
+            assert self.calibrations == 1 and self.busy
+            assert not self.bus and not self.sources and self.commands.count(0) == 1
+            assert self.word(0x2c) & 7 == 3
+            assert int(trace[16], 16) == CONTROLLER_FAILURE
+            assert int(trace[21], 16) == 2 and self.reads == 0
+            return self.reads
         expected = {self.expected}
         if self.name == "read-error":
             expected.add((0, 0, LEGACY))
@@ -440,6 +454,10 @@ def run(tmp, control, rails_only):
     kit_pair(marked, control, tmp / "out/mocha/k0.bin", working,
              working.record_digest(tmp), True, False, True)
     boot("cal-hs200", (WIDTH8, 2, HS), plan)
+    print("Testing stuck calibration")
+    normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
+                         split=True, full=True, marked=True,
+                         model=FastCard(disk, "cal-stuck", None))
     for fault in RESTORE_FAULTS:
         print(f"Testing {fault}")
         normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
@@ -454,6 +472,7 @@ def run(tmp, control, rails_only):
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
     boot("wrong-pull", (0, 0, LEGACY))
+    boot("cal-sticky-start", (WIDTH8, 2, HS))
     boot("cal-other", (WIDTH8, 2, HS))
     for fault in ("cal-lost", "cal-empty", "cal-periodic"):
         boot(fault, (0, 0, LEGACY))
