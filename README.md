@@ -23,6 +23,7 @@ your image builder.
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
 - [Display ownership, hardware results and panel startup](docs/display.md)
+- [Signed boot plans and recovery](docs/boot-plan.md)
 - [Automatic trial policy and failure model](docs/trials.md)
 - [Kernel kit format, measurements and migration](docs/kit-layouts.md)
 - [Build paired test images and verify on Mocha](tools/mocha/README.md)
@@ -76,6 +77,14 @@ checks section boundaries on either byte source. The Mocha probes can
 [plan RAM destinations](tools/mocha/README.md#placement-check).
 The optional `fast-emmc` module changes the host divider after card
 identification when the inherited source and card permit it.
+The optional `sd` reader supports an already powered SDHC slot on Mocha.
+It has been exercised on a model only.
+
+With `handoff split`, a [signed plan](docs/boot-plan.md) on the selected
+partition can switch kits without rebuilding or repackaging k0. The
+request can direct a failed handoff to stock fastboot. The default
+fallback remains the embedded kernel. Automatic trial accounting runs
+on synthetic disks only.
 
 Each build produces one image in `out/<board>/`. The directory contains
 `k0.bin` (including the zImage), `k0.elf` and `k0.map`. The `k0.json` build record

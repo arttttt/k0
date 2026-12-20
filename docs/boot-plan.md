@@ -43,8 +43,8 @@ or creates `/kernels/plan.bin.working` on APP from recovery. Put
 `working` followed by a newline in that file, sync and unmount. Its mere
 presence favors working. Remove it only to resume a signed manual trial.
 Anyone who can remove this marker can reselect the signed trial. Publish
-a working-only plan when this is undesirable. Manual selection reads
-neither trial files nor mutable attempt records. Invalid plans, missing
+a working-only plan when this is undesirable. The working override skips
+the trial files. Manual mode never reads mutable attempt records. Invalid plans, missing
 kits, verification failures and media errors take the configured recovery
 path. No second kit is read on a failed storage session.
 

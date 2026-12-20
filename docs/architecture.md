@@ -293,6 +293,7 @@ Only a diagnostic boot supplies one. A source on its own grants no I/O.
 | --- | --- |
 | No k0 properties | Enter the embedded kernel with the original DTB and no peripheral access. |
 | Source, manifest and explicit handoff | Verify the selected release. Preserve the input tree and edit only the copied release tree. |
+| Source, signed plan and full handoff | Verify the plan, resolve one split kit and validate its descriptor and files before entry. |
 | Marker, trace, source, manifest and verification result | Report the verified release and return to the embedded kernel unless handoff is explicitly requested. |
 | Malformed request or incomplete diagnostic release | Stop before any marker change or peripheral access. |
 
@@ -302,8 +303,9 @@ the user area inside a bounded host session. The controller restores
 the session before returning the download. The release job returns
 either a failure phase or a checked result. Only the result can supply
 a transfer target. The observer encodes that outcome without choosing
-a target. Missing firmware arguments, I/O errors and rejected releases
-leave the embedded path selected.
+a target. By default a failed release uses the embedded kernel.
+For full handoff the request can opt into [stock recovery](mocha.md#stock-fastboot-recovery)
+with `k0,on-failure = "bootloader"`. Malformed requests still stop early.
 
 An explicit staging request consumes a source, a sector reader and
 a function that
@@ -330,6 +332,12 @@ the host resolves a role to a directory, the expected ZIP digest and,
 for split kits, the expected digest of the signed record. Only the
 chosen paths, digests and requested kernel version reach k0. The reader
 does not know role names.
+
+With a [signed plan](boot-plan.md) the port instead supplies the plan path
+and public key. The plan reader authenticates both roles and resolves the
+working override before opening one kit. The resulting directory, pins
+and kernel version enter the same split reader. Automatic mode selects
+working until the board supports [durable trials](trials.md).
 A failure never triggers a search for a different kit.
 
 The [request parser](../src/config/request.rs) distinguishes three modes.
@@ -395,8 +403,9 @@ rollback counter.
 - **Build time** selects one port, a set of compiled capabilities and the
   embedded kernel. An omitted capability cannot be enabled at runtime.
 - **Packaging** supplies the DTB and initramfs. Source properties
-  select a partition, path and optional archive member. Changing them requires repackaging
-  only. There is no filesystem type field.
+  select a partition, path and optional archive member. The filesystem
+  is detected on the selected partition. A signed plan at a fixed path
+  can change the release independently of the firmware DTB.
 - **Runtime** validates mandatory inputs before handoff. An invalid image
   or malformed required tree stops the handoff. Once the tree is valid,
   a failed optional device read can be reported while Linux still starts.
@@ -404,8 +413,7 @@ rollback counter.
 The default path starts the embedded standalone zImage with a separate
 DTB. The optional handoff uses a verified standalone zImage and its
 own DTB. Its explicit mode selects either the firmware initramfs or
-the verified kit initramfs. Appended DTBs and a configuration file
-remain future work.
+the verified kit initramfs. Appended DTBs remain future work.
 
 See the [Mocha port](mocha.md) for the actual entry sequence, physical
 layout and peripheral wiring.

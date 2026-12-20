@@ -1,6 +1,13 @@
 # Automatic boot trials
 
-## Current RAM test
+## Selection on Mocha
+
+A [signed plan](boot-plan.md) can select a split kit on disk. A working
+override takes precedence over a manual trial. Mode 2 always chooses
+working on Mocha. The board has no writer for automatic trial state.
+Failures use the embedded path or the requested stock recovery.
+
+### Host-selected RAM images
 
 The operator [selects one role](../tools/mocha/README.md#manual-kit-selection)
 when packaging a temporary RAM image. k0 verifies the selected kit and
@@ -24,12 +31,29 @@ bytes **and** the 64-byte signature. For split kits, k0 compares the
 trusted ZIP digest to the value in the signed descriptor. It reads the
 three files directly without opening the ZIP.
 
-## Proposed automatic trials
+## Automatic trials on a synthetic disk
 
-The remaining sections describe a [host model](../tests/trial.rs).
-Run `cargo test --locked --no-default-features --test trial` to exercise
-it. The model accepts verified digests as inputs and represents two
-durable records in memory. It performs no device I/O.
+The [policy model](../tests/trial.rs) exercises decisions and deadlines.
+The [loader implementation](../src/loader/release/trial/mod.rs) uses a
+`StateIo` device. Only tests provide one. The ARM test starts a new CPU
+with the surviving disk bytes after each simulated interruption.
+
+Use a 32-byte release public key, the ARM Rust target, LLVM tools, LLD
+and Python with Unicorn installed.
+
+```sh
+export K0_PUBLIC_KEY=/path/to/public.raw
+make MODULES=trial-model host-test
+python3 -B tests/integration/trial_arm.py
+```
+
+The first and last sectors of a dedicated synthetic GPT partition
+`K0STATE` hold two 512-byte records. Initialization requires two zeroed
+sectors. Bytes 0–7 contain `K0TRY`, version 1 and two zeros. Bytes 8–18
+hold the little-endian generation, limit, spent count and confirmed flag.
+Bytes 24–119 hold SHA-256 digests of the entire signed plan, trial ZIP
+and trial descriptor in order. Other bytes through 507 are zero. Bytes
+508–511 hold the little-endian CRC32 of the preceding 508 bytes.
 
 ### Decisions and owners
 
@@ -44,8 +68,7 @@ durable records in memory. It performs no device I/O.
 A trusted plan identifies the installation epoch, the digest or digest
 pair for each role and the attempt limit. Reinstalling the same bytes
 must allocate a fresh epoch. The model uses two attempts as an example.
-Each mutable record repeats the plan and adds a spent count and a
-confirmation bit. Changing either role's `kit_sha256` invalidates the
+Each record binds the plan digest to a spent count and confirmation bit. Changing either role's `kit_sha256` invalidates the
 previous records even when both copies agree and both ZIPs are unchanged.
 
 ### Boot and confirmation
@@ -61,10 +84,11 @@ previous records even when both copies agree and both ZIPs are unchanged.
 3. For an eligible trial, finish verification and staging, then commit
    the incremented count. Wait for durability and read back both copies.
    Arm the watchdog and verify that it is running. An uncertain commit
-   or failed arm prevents entry. The model represents the next fresh
-   boot as `Reset`. A failed arm can consume an attempt.
-4. Only the trial handoff carries a ticket for this boot. The ticket
-   identifies the plan and the new spent count. Linux must compare it
+   or failed arm prevents entry. The loader returns an error requiring independent
+   recovery. A failed arm can consume an attempt.
+4. The loader serializes a 41-byte ticket for a pending trial. It holds
+   the plan hash, big-endian generation and spent count. Mocha does
+   not yet publish it under `/chosen`. Linux must compare it
    with the current pending record and the running kit. For a split
    trial, the running kit must match both `sha256` and `kit_sha256`.
    The health service checks the expected kernel release, matching
@@ -114,6 +138,6 @@ physical eMMC write guarantees.
 - Measure watchdog expiry on the board through k0, early Linux and
   userspace takeover. Test a stalled boot and a live feeder with a failed
   health service. Verify that the next reset really returns to selection.
-  The Mocha RAM probe has only observed driver registration.
+  A temporary RAM boot cannot prove the next reset re-enters k0.
 - Keep a working recovery path independent of the trial state. Verify
   the two module sets can coexist and that updates preserve k0.
