@@ -44,10 +44,10 @@ def install_trial(tmp, key, working, trial):
     (folder / "kit.bin").write_bytes(signed_record(tmp, key, header))
 
 
-def main(args, tmp):
+def prepare_kits(tmp, build_dir):
     archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
     manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
-    key = build(tmp, args.build / "zImage", "handoff split display fast-emmc")
+    key = build(tmp, build_dir / "zImage", "handoff split display fast-emmc")
     folder = tmp / "root" / release.KIT.lstrip("/")
     pack(folder, archive, manifest, key)
     original = json.loads(json.loads(manifest)["payload"])
@@ -57,6 +57,12 @@ def main(args, tmp):
     trial = Kit("trial", 2, key, original, trial_archive(archive))
     install_trial(tmp, key, working, trial)
     assert working.digest != trial.digest and working.record_digest(tmp) != trial.record_digest(tmp)
+    return key, working, trial
+
+
+def main(args, tmp):
+    key, working, trial = prepare_kits(tmp, args.build)
+    folder = working.folder(tmp)
     if args.control:
         from plan_boot import check_plans
         check_plans(tmp, args.control, key, working, trial)

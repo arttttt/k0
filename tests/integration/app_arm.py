@@ -1,8 +1,7 @@
-"""Model app-tail-v1 using the dev fixture and independent wire encoders."""
+"""Exercise console profiles and automatic trials with disposable signed kits."""
 from argparse import ArgumentParser
 from hashlib import sha256
 from pathlib import Path
-import shutil
 import struct
 import tempfile
 import zlib
@@ -11,7 +10,12 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
                                UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR)
 
-from plan_boot import boot_result
+import normal_boot
+from pack_split import field, public_key
+from plan_boot import REQUEST, boot_result, encode
+from probe_image import unpack
+from ram_pair import overlay, repack
+from split_kit import prepare_kits, signed_record
 from trial_arm import compile_model, BASE, END, DISK
 import release
 
@@ -33,20 +37,64 @@ def record(plan, sequence):
     return bytes(data)
 
 
-def run(tmp, args):
-    src = args.fixtures / "dev"
-    key = (src / "k0-public.raw").read_bytes()
-    plan = (src / "APP/kernels/plan.bin").read_bytes()
-    assert len(key) == 32 and plan[16:18] == bytes([2, 1])
+def dev_image(tmp, key, kit):
+    """Build a UART variant of a temporary kit without changing the source archive."""
+    command = "rdinit=/init fbcon=font:TER16x32 console=tty0 console=ttyS0,115200n8 consoleblank=0 panic=10"
+    kernel, _, tree = unpack(kit.image)
+    tree = overlay(tree, 'stdout-path = "serial0:115200n8";')
+    image = bytearray(repack(kit.image, kernel, tree))
+    image[64:576] = field(command, 512)
+    folder = kit.folder(tmp)
+    descriptor = folder / "kit.bin"
+    header = bytearray(descriptor.read_bytes()[:448])
+    header[148:276] = field(command, 128)
+    # Bind this synthetic release to the changed image, not the public ZIP.
+    header[276:308] = sha256(image).digest()
+    header[-36:] = struct.pack("<I32s", len(tree), sha256(tree).digest())
+    (folder / "board.dtb").write_bytes(tree)
+    descriptor.write_bytes(signed_record(tmp, key, header))
+    return bytes(image)
+
+
+def check_profiles(tmp, control, payload, image, plan, disk, dev_kit):
+    kernel, _, tree = unpack(control)
+    for dev in (False, True):
+        props = REQUEST
+        if dev:
+            props += 'k0,profile = "dev"; k0,trial-state = "app-tail-v1";'
+        chosen = overlay(tree, props)
+        (tmp / "control.img").write_bytes(repack(control, kernel, chosen))
+        (tmp / "k0.img").write_bytes(repack(control, payload, chosen))
+        valid = dev == dev_kit
+        # The physical port always uses the read-only policy.
+        reason = (6 if dev else 0) if valid else 5
+        normal_boot.exercise(tmp, tmp, image, disk, "valid" if valid else "mismatch",
+                             None, split=True, full=True,
+                             result=boot_result(plan, int(valid), reason, kernel, dev))
+
+
+def run(tmp, control):
+    kernel, _, _ = unpack(control)
+    (tmp / "zImage").write_bytes(kernel)
+    signer, working, trial = prepare_kits(tmp, tmp)
+    key = public_key(signer)
+    payload = (tmp / "out/mocha/k0.bin").read_bytes()
+    root = tmp / "root"
+    path = root / "kernels/plan.bin"
+    plan = encode(root, signer, 1, "APP", working.path)
+    path.write_bytes(plan)
+    check_profiles(tmp, control, payload, working.image, plan,
+                   release.make_volume(tmp, sectors=SIZE//512), False)
+
+    image = dev_image(tmp, signer, working)
+    dev_image(tmp, signer, trial)
+    plan = encode(root, signer, 2, "APP", working.path, trial.path, limit=1)
+    path.write_bytes(plan)
     fresh, spent, confirmed = [record(plan, i) for i in range(3)]
-    if args.image:
-        disk = args.image.read_bytes()
-        assert len(disk) == SIZE and disk[A:A+512] == disk[B:B+512] == fresh
-    else:
-        shutil.copytree(src / "APP", tmp / "root")
-        disk = release.make_volume(tmp, sectors=A//512) + bytes(MIB)
-        disk[A:A+512] = disk[B:B+512] = fresh
-        disk = bytes(disk)
+    disk = release.make_volume(tmp, sectors=A//512) + bytes(MIB)
+    disk[A:A+512] = disk[B:B+512] = fresh
+    disk = bytes(disk)
+    check_profiles(tmp, control, payload, image, plan, disk, True)
     tables = release.tables(SIZE//512)
     headers = b"".join(bytes(tables[i]) for i in (1, 2, 0x0747bfff, 0x0747bfdf))
     binary, entry = compile_model(tmp, Path(__file__).with_suffix(".rs"))
@@ -100,10 +148,6 @@ def run(tmp, args):
     identity = result[48:80]+result[8:16]+result[80:81]+plan[448:480]+result[16:48]
     ok, promoted, _ = start(charged, CONFIRM, identity)
     assert ok == 1 and promoted == accepted
-    if args.output:
-        args.output.mkdir(parents=True, exist_ok=False)
-        for name, data in (("boot-result", result), ("spent-B", charged[1]), ("confirmed-A", promoted[0])):
-            (args.output / name).write_bytes(data)
     for i in (0, 32, 40, 41, 73):
         wrong = bytearray(identity)
         wrong[i] ^= 1
@@ -112,8 +156,6 @@ def run(tmp, args):
     assert start(promoted, CONFIRM, identity)[:2] == (0, promoted)
     boot(charged, 1, 7)
     boot(promoted, 2)
-    if args.short:
-        return
     boot(initial, 1, 8, NO_WATCHDOG)
     boot(initial, 1, 6, NO_OPT_IN)
     boot(initial, 1, 8, ARM_FAILED, after=attempt)
@@ -124,8 +166,7 @@ def run(tmp, args):
     boot(torn, 1, 6)
     boot((confirmed, fresh), 1, 6)
     boot(initial, 1, 6, patch=(1024+4, struct.pack("<I", SIZE//4096)))
-    candidate = plan[320:384].rstrip(b"\0").decode()
-    desc = (src / "APP" / candidate.lstrip("/") / "kit.bin").read_bytes()
+    desc = (trial.folder(tmp) / "kit.bin").read_bytes()
     assert disk.count(desc) == 1
     boot(initial, 1, 4, patch=(disk.index(desc), b"X"))
     print("APP tail, watchdog, fallback and confirmation passed", flush=True)
@@ -133,9 +174,7 @@ def run(tmp, args):
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("fixtures", type=Path)
-    parser.add_argument("--image", type=Path)
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--short", action="store_true")
+    parser.add_argument("control", type=Path, help="plain Android v0 RAM control image")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        run(Path(work), parser.parse_args())
+        run(Path(work), args.control.read_bytes())
