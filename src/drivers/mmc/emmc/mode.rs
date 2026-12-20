@@ -156,7 +156,7 @@ impl Switch {
         WRITE_BYTE | (index << 16) | (value << 8)
     }
 
-    pub(super) fn apply(self, host: &mut impl EmmcHost, timeout_ms: u16) -> Result<(), Error> {
+    pub(super) fn apply(self, host: &mut impl Host, timeout_ms: u16) -> Result<(), Error> {
         host.command(Command::Switch(self, timeout_ms), 0, None)?;
         super::ready(host)
     }
@@ -174,7 +174,12 @@ impl Setting {
             host.width(self.width)?;
             // BUS_WIDTH itself is write-only. Verify the data lanes before
             // changing timing, while still running at identification speed.
-            if super::Identity::read(host, card.legacy_hz, Timing::Legacy)? != card {
+            if super::Identity::parse(
+                &super::read_ext(host, Timing::Legacy)?,
+                card.legacy_hz,
+                PowerClass(0),
+            )? != card
+            {
                 return Err(Error::Card);
             }
         }
@@ -203,7 +208,7 @@ impl Setting {
         };
         if let Some(field) = transition {
             // Complete R1b on the previous clock. Match host signaling to
-            // the new card mode before CMD13, then raise the transfer clock.
+            // the card before CMD13. Only HS200 needs a further clock change.
             host.command(Command::Switch(field, card.switch_ms), 0, None)?;
             host.enter(self)?;
             super::ready(host)?;

@@ -63,11 +63,7 @@ pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Error> {
     }
     select(host)?;
     // Verify the bus independently of which area the card exposes.
-    let ext = read_ext(host, Timing::Legacy)?;
-    if ext[POWER_CLASS] != 0 {
-        return Err(Error::Card);
-    }
-    Ok(())
+    identification_ext(host).map(|_| ())
 }
 
 pub(super) fn ready(host: &mut impl Host) -> Result<(), Error> {
@@ -117,10 +113,36 @@ fn read_ext(host: &mut impl Host, timing: Timing) -> Result<Block, Error> {
     Ok(ext)
 }
 
+fn switch_timeout(ext: &Block) -> u16 {
+    const GENERIC_CMD6_TIME: usize = 248;
+    const DEFAULT_SWITCH_MS: u16 = 500;
+    if ext[EXT_CSD_REV] >= 6 && ext[GENERIC_CMD6_TIME] != 0 {
+        u16::from(ext[GENERIC_CMD6_TIME]) * 10
+    } else {
+        DEFAULT_SWITCH_MS
+    }
+}
+
+// Only normalize after CMD0 and re-selection, on one line at identification
+// speed. A failed transition may have left an unknown width or timing.
+fn identification_ext(host: &mut impl Host) -> Result<Block, Error> {
+    let mut ext = read_ext(host, Timing::Legacy)?;
+    if ext[POWER_CLASS] != 0 {
+        if ext[POWER_CLASS] > 15 {
+            return Err(Error::Card);
+        }
+        Switch::Power(PowerClass(0)).apply(host, switch_timeout(&ext))?;
+        ext = read_ext(host, Timing::Legacy)?;
+        if ext[POWER_CLASS] != 0 {
+            return Err(Error::Card);
+        }
+    }
+    Ok(ext)
+}
+
 impl Identity {
-    fn read(host: &mut impl Host, legacy_hz: u32, timing: Timing) -> Result<Self, Error> {
+    fn parse(ext: &Block, legacy_hz: u32, class: PowerClass) -> Result<Self, Error> {
         const STRUCTURE: usize = 194;
-        const GENERIC_CMD6_TIME: usize = 248;
         const POWER_52_LOW: usize = 200;
         const POWER_26_LOW: usize = 201;
         const POWER_52_HIGH: usize = 202;
@@ -129,10 +151,8 @@ impl Identity {
         const POWER_200_HIGH: usize = 237;
         const POWER_DDR_LOW: usize = 238;
         const POWER_DDR_HIGH: usize = 239;
-        const DEFAULT_SWITCH_MS: u16 = 500;
         const HC_ERASE_GRP_SIZE: usize = 224;
-        let ext = read_ext(host, timing)?;
-        if timing == Timing::Legacy && ext[POWER_CLASS] != 0 {
+        if ext[POWER_CLASS] != class.0 {
             return Err(Error::Card);
         }
         if ext[PARTITION_CONFIG] & 7 != 0 || ext[DATA_SECTOR_SIZE] != 0 {
@@ -149,11 +169,7 @@ impl Identity {
             structure: ext[STRUCTURE],
             device_type: ext[DEVICE_TYPE],
             erase_group: ext[HC_ERASE_GRP_SIZE],
-            switch_ms: if ext[EXT_CSD_REV] >= 6 && ext[GENERIC_CMD6_TIME] != 0 {
-                u16::from(ext[GENERIC_CMD6_TIME]) * 10
-            } else {
-                DEFAULT_SWITCH_MS
-            },
+            switch_ms: switch_timeout(ext),
             hs200_power: [ext[POWER_200_LOW], ext[POWER_200_HIGH]],
             ddr_power: [ext[POWER_DDR_LOW], ext[POWER_DDR_HIGH]],
             power: [
@@ -179,7 +195,10 @@ impl Identity {
             {
                 DDR52.max_hz
             }
-            Timing::Hs200 if self.revision >= MMC_4_5 && self.device_type & HS200_18V != 0 => {
+            Timing::Hs200
+                if self.revision >= MMC_4_5
+                    && self.device_type & (HS200_18V | HS_52) == (HS200_18V | HS_52) =>
+            {
                 HS200.max_hz
             }
             Timing::Ddr52 | Timing::Hs200 => 0,
@@ -272,7 +291,8 @@ impl Identity {
                     hz,
                 };
                 let result = candidate.apply(host, self, class).and_then(|_| {
-                    let check = Self::read(host, self.legacy_hz, candidate.timing)?;
+                    let check =
+                        Self::parse(&read_ext(host, candidate.timing)?, self.legacy_hz, class)?;
                     if check != self {
                         return Err(Error::Card);
                     }
@@ -295,7 +315,7 @@ impl Identity {
 
 fn initialize(host: &mut impl Host) -> Result<Identity, Error> {
     let speed = select(host)?;
-    Identity::read(host, speed, Timing::Legacy)
+    Identity::parse(&identification_ext(host)?, speed, PowerClass(0))
 }
 
 fn select(host: &mut impl Host) -> Result<u32, Error> {

@@ -203,7 +203,7 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
 fn sweep(mut sample: impl FnMut(u8) -> Result<bool, Error>) -> Result<(), Error> {
     // TRM 29.7.9 excludes 0..10. Require a guard on both sides.
     const FIRST: u8 = 11;
-    const MIN_SPAN: u8 = 4;
+    const MIN_SPAN: u8 = 5; // Six inclusive taps, as in the Tegra12 window filter.
     let mut start = None;
     let mut best = None;
     let mut span = 0;
@@ -224,4 +224,33 @@ fn sweep(mut sample: impl FnMut(u8) -> Result<bool, Error>) -> Result<(), Error>
         return Err(Error::Card);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tap_window_respects_edges_and_rechecks_the_winner() {
+        let mut last = 0;
+        sweep(|tap| {
+            assert!(tap >= 11);
+            last = tap;
+            Ok((11..=20).contains(&tap) || tap >= 235)
+        })
+        .unwrap();
+        assert_eq!(last, 250);
+        assert_eq!(sweep(|tap| Ok(tap <= 15)), Err(Error::NotReady));
+        assert_eq!(sweep(|tap| Ok(tap <= 16)), Ok(()));
+        assert_eq!(sweep(|_| Err(Error::Timeout)), Err(Error::Timeout));
+        let mut scanned = false;
+        assert_eq!(
+            sweep(|tap| {
+                let passed = !scanned;
+                scanned |= tap == u8::MAX;
+                Ok(passed)
+            }),
+            Err(Error::Card)
+        );
+    }
 }
