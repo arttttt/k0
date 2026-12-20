@@ -70,17 +70,18 @@ def check_version(work):
     source = ROOT / "assets/k0.svg"
     logo = convert(source, work)
     output = work / "boot.rgba"
-    common = [*TOOL, source, output, "--screen-height", "2048", "--package-version"]
+    common = [*TOOL, source, output, "--screen-height", "2048"]
 
     def screen(version, commit=None):
         env = os.environ.copy()
         env.pop("K0_DEV_REVISION", None)
         if commit is not None:
             env["K0_DEV_REVISION"] = commit
-        subprocess.run([*common, version], check=True, env=env)
+        env["K0_VERSION"] = version
+        subprocess.run(common, check=True, env=env)
         return output.read_bytes()
 
-    base = screen("0.1.0")
+    base = screen("2026.01.09")
     row = 512 * 4
     assert len(base) == 2048 * row
     assert base[:896*row] == BLACK * (896 * 512)
@@ -89,14 +90,15 @@ def check_version(work):
     assert base[1984*row:] == BLACK * (64 * 512)
     visible = [i for i, green in enumerate(base[1920*row+1:1984*row:4]) if green > 80]
     xs = [i % 512 for i in visible]
-    assert 130 < max(xs) - min(xs) < 180 and abs(min(xs) + max(xs) - 511) <= 4
+    assert 205 < max(xs) - min(xs) < 245 and abs(min(xs) + max(xs) - 511) <= 4
     assert 12 <= min(visible) // 512 < max(visible) // 512 < 52
-    dev = screen("0.1.0", "a" * 40)
-    for other in (screen("0.2.0"), dev):
+    dev = screen("2026.01.09", "a" * 40)
+    for other in (screen("2026.01.09.1"), dev):
         assert other != base and other[:1920*row] == base[:1920*row]
-    assert screen("0.1.0", "") == base
-    assert screen("0.1.0", "b" * 40) != dev
-    assert screen("0.1.0", "a" * 8 + "b" * 32) == dev
+    assert screen("2026.01.09", "") == base
+    assert screen("2026.01.09", "b" * 40) != dev
+    assert screen("2026.01.09", "a" * 8 + "b" * 32) == dev
+    assert screen("2026.01.09.1", "c" * 64) != dev
 
 
 def check_rejections(work):

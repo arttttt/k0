@@ -7,6 +7,8 @@ FEATURES := $(sort $(MODULES))
 OBJCOPY ?= llvm-objcopy
 CARGO ?= cargo
 export ZIMAGE
+# Pin one UTC date for Cargo and the build record, even across midnight.
+export K0_VERSION := $(or $(K0_VERSION),$(shell python3 -B tools/version.py))
 
 # Prefer an isolated toolchain when installed in this checkout.
 ifneq ($(wildcard out/cargo-home/bin/rustup),)
@@ -39,7 +41,7 @@ all:
 	cp $(RELEASE)/k0 $(OUT)/k0.elf
 	cp $(MAP) $(OUT)/k0.map
 	$(OBJCOPY) -O binary $(OUT)/k0.elf $(OUT)/k0.bin
-	python3 tools/build_info.py $(OUT)
+	python3 -B tools/build_info.py $(OUT)
 endif
 
 host-test:

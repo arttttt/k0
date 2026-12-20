@@ -1,6 +1,6 @@
 [package]
 name = "k0"
-version = "0.1.0"
+# Private crate. Firmware CalVer is assigned by tools/version.py.
 edition = "2024"
 publish = false
 

@@ -159,7 +159,7 @@ class Head:
             assert report[4] == (3 if self.shown is not None else 1)
         else:
             assert not self.commits and self.capture is None
-            assert all(slot in (b"--------", b"00000000") for slot in trace[30:35])
+            assert all(slot in (b"--------", b"00000000") for slot in trace[30:36])
 
 
 def exercise(case, kernel, payload, tree, initrd, nonce, raw):

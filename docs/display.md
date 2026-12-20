@@ -62,8 +62,10 @@ borrow alone cannot stop a controller from fetching pixels.
 against a register model, captures window A from guest RAM and checks
 the bytes against the [reference frame](../tools/logo.py). For a successful
 presentation with the version, trace slots 30–34 should read
-`84000000 00000200 08000200 00000001 00000003`. The new layout still
-needs a visual check on the tablet.
+`84000000 00000200 08000200 00000001 00000003`. Slot 35 measures scratch initialization
+and decoding in hexadecimal microseconds. It excludes both display
+commits and the three-second hold. Only the tablet can supply the actual
+elapsed time.
 
 ### Hardware evidence for the earlier 512 × 256 window
 

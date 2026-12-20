@@ -121,9 +121,9 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         let timer = self.timer;
         let timed_render = || {
             let start = timer.now();
-            let frame = render();
+            let frame = render()?;
             result.render_us = timer.now().wrapping_sub(start);
-            frame
+            Some(frame)
         };
         if let Some(original) = self.adopt(expected)
             && let Some(frame) = timed_render()

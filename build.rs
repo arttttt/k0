@@ -23,15 +23,15 @@ fn main() {
         println!("cargo::rerun-if-changed=tools/logo.py");
         let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
         println!("cargo::rerun-if-env-changed=K0_DEV_REVISION");
-        println!("cargo::rerun-if-changed=Cargo.toml");
+        println!("cargo::rerun-if-env-changed=K0_VERSION");
+        println!("cargo::rerun-if-changed=tools/version.py");
+        env::var("K0_VERSION").expect("use make or pass K0_VERSION for a firmware logo");
         let status = std::process::Command::new("python3")
             .args(["-B", "tools/logo.py", "--rle"])
             .arg(source)
             .arg(out.join("logo.rle"))
             .arg("--footer-out")
             .arg(out.join("version.rle"))
-            .arg("--package-version")
-            .arg(env!("CARGO_PKG_VERSION"))
             .status()
             .expect("cannot start the logo converter");
         assert!(status.success(), "logo conversion failed");

@@ -45,8 +45,7 @@ make MODULES= ZIMAGE=/path/to/zImage
 
 The optional [boot logo](tools/mocha/README.md#boot-logo) pulls in
 `display`. It shows the k0 version at the bottom center.
-The build host needs
-ImageMagick 7 and DejaVu Sans Mono. Set `K0_LOGO` to
+The build host needs ImageMagick 7 and DejaVu Sans Mono. Set `K0_LOGO` to
 a local SVG or PNG to replace [the default](assets/k0.svg). Request
 `--logo` when packaging a test image. This requires an active panel.
 
@@ -71,9 +70,31 @@ identification when the inherited source and card permit it.
 
 Each build produces one image in `out/<board>/`. The directory contains
 `k0.bin` (including the zImage), `k0.elf` and `k0.map`. The `k0.json` build record
-pairs the binary's SHA-256 with the enabled Cargo features. Without `ZIMAGE`
+records the firmware version, binary SHA-256 and enabled Cargo features. Without `ZIMAGE`
 the result stops before handoff. The raw binary needs packaging before
 a temporary RAM boot.
+
+## Versioning
+
+Firmware uses CalVer. Make selects the UTC date once per build, for
+example `2026.01.09`. Set `SOURCE_DATE_EPOCH` to reproduce a build date or
+`K0_VERSION` to pin the exact version. The unpublished Cargo crate keeps
+its default internal version. Cargo's three numeric fields cannot encode
+a zero-padded date with a fourth release number.
+
+For a release, use a checkout with the complete tag history. The first
+tag of a UTC day is `YYYY.MM.DD`. Further releases use one more than the
+highest suffix for that date, starting at `.1`. To select the version
+without creating a tag or publishing a release, run
+
+```sh
+export K0_VERSION="$(git tag --list | python3 -B tools/version.py --next)"
+make MODULES=logo ZIMAGE=/path/to/zImage
+unset K0_VERSION
+```
+
+Only [development builds](tools/mocha/README.md#boot-logo) with an
+explicit `K0_DEV_REVISION` append a short commit ID.
 
 ## Boot source
 

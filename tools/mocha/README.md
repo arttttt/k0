@@ -837,14 +837,17 @@ slots otherwise used by storage. A matching module is required.
   restore success and stage. Stage 1 means programming started, 2 means
   the active window matched and 3 means the three-second hold completed.
   Check restoration independently. The [measured trace](../../docs/display.md)
-  includes both values.
+  includes both values. Slot 35 reports frame preparation in hexadecimal
+  microseconds, including scratch initialization and decoding. The hold
+  and display commits are outside that measurement.
 
 Use ImageMagick 7 with SVG support, DejaVu Sans Mono and a trusted local
-image on the build host. The preview reads the package version from
-`Cargo.toml` with Python 3.11 or later. Run the ARM tests with Unicorn.
+image on the build host. Pin the [build date](../../README.md#versioning) once for Make
+and the reference frame. Run the ARM tests with Unicorn.
 The capture covers the 512 × 2048 RGBA window, including the version.
 
 ```sh
+export K0_VERSION="$(python3 -B tools/version.py)"
 export K0_LOGO="$PWD/assets/k0.svg"  # or an absolute path to a PNG
 make MODULES=logo ZIMAGE="$BUILD/zImage"
 python3 -B tools/logo.py "$K0_LOGO" out/expected.rgba --screen-height 2048 --preview out/logo.png
@@ -853,13 +856,13 @@ python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --logo
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
 python3 -B tests/integration/logo.py "out/probe/$NONCE" out/expected.rgba --capture out/display.rgba
 cmp out/expected.rgba out/display.rgba
-unset K0_LOGO
+unset K0_LOGO K0_VERSION
 ```
 
-The default caption is `k0 v<package version>`. For a development image,
+The default caption is `k0 YYYY.MM.DD`. For a development image,
 run `export K0_DEV_REVISION="$(git rev-parse --verify HEAD)"` before both
-Make and the preview command. This adds the first eight hex digits of
-the supplied commit. Local edits do not change that identifier.
+Make and the preview command. This adds `-dev.` and the first eight hex digits
+of the supplied commit. Local edits do not change that identifier.
 Run `unset K0_DEV_REVISION` before returning to regular builds.
 
 Rebuild and repackage after changing the image, version or development ID.
