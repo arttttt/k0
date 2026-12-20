@@ -56,6 +56,7 @@ const STREAM_STATE: usize = 37;
 const LINK_CLOCKS: usize = 38;
 
 fn skip_code(reason: Option<&Skip>) -> u32 {
+    const HOST_SOURCE_FLAG: u32 = 1 << 4;
     match reason {
         None => 0u32,
         Some(Skip::HeadClock) => 1,
@@ -69,6 +70,7 @@ fn skip_code(reason: Option<&Skip>) -> u32 {
         Some(Skip::Routing) => 9,
         Some(Skip::EntryBank) => 10,
         Some(Skip::ActiveBank) => 11,
+        Some(Skip::HostSource(source)) => HOST_SOURCE_FLAG | source,
     }
 }
 

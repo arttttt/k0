@@ -31,6 +31,9 @@ def check(directory, live):
     put(0x60006014, 1 << 16)
     put(0x60006018, 1 << 18)
     put(0x7000e438, 1 << 18)
+    put(0x60006180, 4 << 29)  # HOST1X from PLLP_OUT0
+    put(0x600060a0, 0x48000000)  # PLLP enabled and locked
+    put(0x600060ac, 1 << 18)  # PLLP lock detection
     put(0x60006138, 2 << 29)  # DISP1 from PLLD_OUT0
     put(0x600060d0, 0x4802840c)  # PLLD_BASE
     put(0x600060dc, 0x40400910)  # PLLD_MISC

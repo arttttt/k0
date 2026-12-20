@@ -91,6 +91,7 @@ pub enum Skip {
     Source,
     Pll,
     HostClock,
+    HostSource(u32),
     HostDelay,
     LinkClock,
     Routing,

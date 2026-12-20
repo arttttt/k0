@@ -102,7 +102,11 @@ impl Clocks {
     }
 
     #[cfg(feature = "display")]
-    fn display_parent(&self) -> Result<car::PllD, Skip> {
+    fn display_parents(&self) -> Result<car::PllD, Skip> {
+        let host_source = car::host1x_source(&self.car);
+        if host_source != car::HOST1X_PLLP_OUT0 || !car::fixed_pllp_running(&self.car) {
+            return Err(Skip::HostSource(host_source));
+        }
         if !car::display_uses_plld(&self.car) {
             return Err(Skip::Source);
         }
@@ -134,7 +138,7 @@ impl Clocks {
             return Err(Skip::HeadClock);
         }
         self.check_power(DIS)?;
-        self.display_parent()?;
+        self.display_parents()?;
         let gated = gates & car::HOST1X == 0;
         if gated {
             self.car.write(car::SET_L, car::HOST1X);
@@ -153,7 +157,7 @@ impl Clocks {
                 return Err(Skip::HostDelay);
             }
             self.check_power(DIS)?;
-            self.display_parent()?;
+            self.display_parents()?;
             // SAFETY: the display domain and its clocks are accessible until return.
             let mut io = unsafe { DisplayA::take() };
             Ok(run(&mut io, self.dsi_clocks_live(), self))

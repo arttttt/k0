@@ -44,10 +44,27 @@ pub fn live(car: &impl Registers, gates: usize, reset: usize, mask: u32) -> bool
 }
 
 // Shared PLLD_BASE and PLLP_BASE fields.
-pub(super) const BYPASS: u32 = 1 << 31;
-pub(super) const ENABLE: u32 = 1 << 30;
-pub(super) const REF_DISABLE: u32 = 1 << 29;
-pub(super) const LOCK: u32 = 1 << 27;
+const BYPASS: u32 = 1 << 31;
+const ENABLE: u32 = 1 << 30;
+const REF_DISABLE: u32 = 1 << 29;
+const LOCK: u32 = 1 << 27;
+
+/// HOST1X and the LP receive clocks have distinct source selector values.
+pub fn host1x_source(car: &impl Registers) -> u32 {
+    const HOST1X_SOURCE: usize = 0x180;
+    car.read(HOST1X_SOURCE) >> SOURCE_SHIFT
+}
+
+pub const HOST1X_PLLP_OUT0: u32 = 4;
+
+pub fn fixed_pllp_running(car: &impl Registers) -> bool {
+    const PLLP_BASE: usize = 0xa0;
+    const PLLP_MISC: usize = 0xac;
+    const OVERRIDE: u32 = 1 << 28;
+    const LOCK_ENABLE: u32 = 1 << 18;
+    car.read(PLLP_BASE) & (BYPASS | ENABLE | REF_DISABLE | OVERRIDE | LOCK) == ENABLE | LOCK
+        && enabled(car, PLLP_MISC, LOCK_ENABLE)
+}
 
 pub struct PllD {
     pub base: u32,

@@ -803,6 +803,7 @@ in slot 7 if the head is inaccessible. Mask each packed LP value with `0x7ff` be
 | 6, 7 | HOST1X or DISP1 unavailable after entry, or HOST1X delay failed |
 | 8, 9 | DSI clock/reset or DSIB pad route failed |
 | 10, 11 | Entry bank busy or mismatched, or active video not confirmed |
+| 16–23 | HOST1X source unsupported or unavailable. The low three bits give the selector from CAR offset `0x180`. |
 
 Slot 4 records PMC power status. Isolation clamps are checked separately.
 Slot 9 carries the LP gates in bits 19 and 20. Slot 39 records the source

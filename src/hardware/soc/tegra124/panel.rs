@@ -58,7 +58,7 @@ impl Clocks {
         // Recheck hardware after DC inspection. No cached trace or board
         // value can grant access. LP receive clocks are needed separately
         // for panel transactions, never issued by this six-register probe.
-        if !self.display_parent()?.feeds_dsi() {
+        if !self.display_parents()?.feeds_dsi() {
             return Err(Skip::Source);
         }
         self.check_power(DIS | SOR)?;

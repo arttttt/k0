@@ -6,8 +6,6 @@ use super::car::{self, PllD};
 use crate::drivers::Registers;
 
 const OSC_CTRL: usize = 0x50;
-const PLLP_BASE: usize = 0xa0;
-const PLLP_MISC: usize = 0xac;
 const LP_DIVIDER: u32 = 10;
 const PLLP_HZ: u32 = 408_000_000;
 const BITS_PER_PIXEL_PER_LANE: u32 = 24 / (2 * 4); // RGB888, two four-lane links.
@@ -58,14 +56,9 @@ fn reference_khz(osc: u32) -> Result<u32, Error> {
 }
 
 fn lp_ready(io: &impl Registers) -> bool {
-    const OVERRIDE: u32 = 1 << 28;
-    const LOCK_ENABLE: u32 = 1 << 18;
     const SOURCE_MASK: u32 = 7 << car::SOURCE_SHIFT;
     const PLLP_OUT0: u32 = 0;
-    let pllp = io.read(PLLP_BASE);
-    pllp & (car::BYPASS | car::ENABLE | car::REF_DISABLE | OVERRIDE | car::LOCK)
-        == car::ENABLE | car::LOCK
-        && car::enabled(io, PLLP_MISC, LOCK_ENABLE)
+    car::fixed_pllp_running(io)
         && car::enabled(io, car::GATES_W, car::DSIA_LP | car::DSIB_LP)
         && [car::LP_SOURCE_A, car::LP_SOURCE_B].into_iter().all(|reg| {
             io.read(reg) & (SOURCE_MASK | car::LP_DIVISOR)

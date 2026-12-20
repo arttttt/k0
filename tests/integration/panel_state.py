@@ -61,6 +61,9 @@ POWER_STATUS, CLAMP = PMC + 0x438, PMC + 0x42c
 RESET_L, RESET_H, RESET_U = CAR + 4, CAR + 8, CAR + 12
 GATES_L, GATES_H, GATES_U, GATES_W = CAR + 0x10, CAR + 0x14, CAR + 0x18, CAR + 0x364
 PLLD, MISC = CAR + 0xd0, CAR + 0xdc
+HOST_SOURCE, PLLP, P_MISC = CAR + 0x180, CAR + 0xa0, CAR + 0xac
+HOST_PLLP = 4 << 29
+P_OVERRIDE, P_LOCK_DETECT = 1 << 28, 1 << 18
 DC_SOURCE = CAR + 0x138
 PLLD_OUT0 = 2 << 29
 SOURCE_A, SOURCE_B = CAR + 0x620, CAR + 0x624
@@ -88,10 +91,15 @@ PLL_FAULTS = {
     "plld-divider-reset": (MISC, DIV_RESET), "slow-mode": (MISC, SLOW),
     "no-lock-detect": (MISC, LOCK_DETECT),
 }
-AFTER_GATE = {"clamp-after-gate": (CLAMP, DIS), "pll-after-gate": (PLLD, LOCK),
+HOST_FAULTS = {
+    "pllp-unlocked": (PLLP, LOCK), "pllp-bypass": (PLLP, BYPASS),
+    "pllp-off": (PLLP, ENABLE), "pllp-no-reference": (PLLP, REF_OFF),
+    "pllp-override": (PLLP, P_OVERRIDE), "pllp-detect": (P_MISC, P_LOCK_DETECT),
+}
+AFTER_GATE = {"pllp-after-gate": (PLLP, LOCK), "clamp-after-gate": (CLAMP, DIS), "pll-after-gate": (PLLD, LOCK),
               "power-after-gate": (POWER_STATUS, DIS)}
-NO_DC = (*NO_DC_BASE, "source-off", *AFTER_GATE, *(c for c in PLL_FAULTS if c != "alternate"))
-AFTER_DC = {"late-lock-loss": (PLLD, LOCK), "late-dis": (POWER_STATUS, DIS), "late-display-gate": (GATES_L, DISP1),
+NO_DC = (*NO_DC_BASE, *HOST_FAULTS, "host-parent-unknown", "source-off", *AFTER_GATE, *(c for c in PLL_FAULTS if c != "alternate"))
+AFTER_DC = {"late-pllp": (PLLP, LOCK), "late-lock-loss": (PLLD, LOCK), "late-dis": (POWER_STATUS, DIS), "late-display-gate": (GATES_L, DISP1),
             "late-host-reset": (RESET_L, HOST1X), "late-source": (DC_SOURCE, PLLD_OUT0)}
 CHANGES = {"late-reset": (RESET_U, DSIB), "late-clamp": (CLAMP, SOR),
            "late-gate": (GATES_H, DSIA)}
@@ -118,6 +126,8 @@ SKIP = {
     9: {"mux-off", "pad-unreadable"},
     10: {"inactive", "busy", "selector-active", "mode", "shadow-mode"},
     11: {"active-stopped"},
+    20: {*HOST_FAULTS, "pllp-after-gate", "late-pllp"},
+    23: {"host-parent-unknown"},
 }
 assert set.union(*SKIP.values()) == set(NO_DC) | set(NO_DSI)
 
@@ -150,8 +160,11 @@ class Panel(Head):
             self.access = 1
         if case == "source-off":
             self.reg[DC_SOURCE] = 0
-        if case in PLL_FAULTS:
-            reg, bit = PLL_FAULTS[case]
+        if case == "host-parent-unknown":
+            self.reg[HOST_SOURCE] = 7 << 29
+        faults = PLL_FAULTS | HOST_FAULTS
+        if case in faults:
+            reg, bit = faults[case]
             self.reg[reg] ^= bit
         for failure, reg in [("power-unreadable", POWER_STATUS), ("gates-unreadable", GATES_L),
                              ("dsia-unreadable", GATES_H), ("pad-unreadable", PAD)]:
@@ -220,6 +233,9 @@ class Panel(Head):
 
     def can_read_dc(self):
         return (self.powered(DIS) and self.clocked(GATES_L, RESET_L, HOST1X | DISP1)
+                and self.reg[HOST_SOURCE] == HOST_PLLP
+                and self.reg[PLLP] & (ENABLE | REF_OFF | LOCK | BYPASS | P_OVERRIDE) == ENABLE | LOCK
+                and self.reg[P_MISC] & P_LOCK_DETECT
                 and self.reg[DC_SOURCE] == PLLD_OUT0
                 and self.reg[PLLD] & (BYPASS | ENABLE | REF_OFF | LOCK) == ENABLE | LOCK
                 and self.reg[MISC] & (SLOW | CLOCK | DIV_RESET | LOCK_DETECT) == CLOCK | LOCK_DETECT
