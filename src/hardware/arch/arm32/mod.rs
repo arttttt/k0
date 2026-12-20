@@ -49,3 +49,31 @@ pub(crate) fn physical_access() -> bool {
     }
     control & 5 == 0
 }
+
+#[cfg(feature = "logo")]
+pub(crate) fn fill_words(
+    words: &mut [core::mem::MaybeUninit<u32>],
+    value: u32,
+) -> Option<&mut [u32]> {
+    // One STM writes eight pixels. Refuse partial blocks before writing.
+    let (blocks, tail) = words.as_chunks_mut::<8>();
+    if blocks.is_empty() || !tail.is_empty() {
+        return None;
+    }
+    // SAFETY: each iteration initializes exactly one aligned eight-word
+    // block. The nonzero counter spans the entire exclusive slice.
+    unsafe {
+        core::arch::asm!(
+            "2:",
+            "stmia {dst}!, {{r0-r5, r8, r12}}",
+            "subs {count}, {count}, #1",
+            "bne 2b",
+            dst = inout(reg) blocks.as_mut_ptr() => _,
+            count = inout(reg) blocks.len() => _,
+            in("r0") value, in("r1") value, in("r2") value, in("r3") value,
+            in("r4") value, in("r5") value, in("r8") value, in("r12") value,
+            options(nostack)
+        );
+        Some(words.assume_init_mut())
+    }
+}

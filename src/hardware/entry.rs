@@ -47,9 +47,7 @@ impl EntryMemory<'_> {
         let words = unsafe {
             slice::from_raw_parts_mut(window.start as *mut MaybeUninit<u32>, count as usize)
         };
-        words.fill(MaybeUninit::new(fill));
-        // SAFETY: fill initialized every word.
-        Some(unsafe { words.assume_init_mut() })
+        super::arch::fill_words(words, fill)
     }
 }
 

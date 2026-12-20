@@ -24,20 +24,22 @@ struct Window {
 }
 
 impl Window {
+    fn position(mode: u32, width: u32, height: u32, top: u16) -> Option<u32> {
+        let x = (mode & 0xffff).checked_sub(width)? / 2;
+        let y = u32::from(top);
+        (y.checked_add(height)? <= mode >> 16).then_some(y << 16 | x)
+    }
+
     fn place(frame: &Frame<'_>, mode: u32, top: u16) -> Option<Self> {
         let width = u32::from(frame.width);
         let height = u32::from(frame.height);
-        let x = (mode & 0xffff).checked_sub(width)? / 2;
-        let y = u32::from(top);
-        if y + height > mode >> 16 {
-            return None;
-        }
+        let position = Self::position(mode, width, height, top)?;
         let stride = width * 4;
         if stride >= 0x8000 || !stride.is_multiple_of(64) {
             return None;
         }
         Some(Self {
-            position: y << 16 | x,
+            position,
             size: height << 16 | width,
             prescaled: height << 16 | stride,
             stride,
@@ -157,5 +159,19 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         }
         self.io.write(HEADER, header);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Window;
+
+    #[test]
+    fn placement_must_fit_the_active_area() {
+        let mode = (12 << 16) | 24;
+        assert_eq!(Window::position(mode, 16, 8, 4), Some((4 << 16) | 4));
+        assert_eq!(Window::position(mode, 16, 8, 5), None);
+        assert_eq!(Window::position(mode, 16, 8, u16::MAX), None);
+        assert_eq!(Window::position(mode, 25, 8, 0), None);
     }
 }
