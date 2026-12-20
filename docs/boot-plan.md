@@ -86,8 +86,9 @@ are proven. A generation identifies a plan. Without a trusted monotonic
 counter a writer on APP can replay an older signed plan.
 
 Run `tests/integration/split_kit.py BUILD --control CONTROL --plans-only`
-with the same fixture environment as the split test. The ARM image and
-incoming request stay fixed while the disk changes.
+with the same fixture environment as the split test. The main cases keep the ARM image and incoming request fixed while the
+disk changes. The final case reuses the k0 payload with an updated
+request and a matching signed plan at `OS-B` → `/boot/next` without K0BR.
 
 ## Boot report
 

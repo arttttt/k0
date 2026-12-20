@@ -179,7 +179,8 @@ opens a partition named `LNX` for fallback. Linux userspace selects its
 own root filesystem.
 
 The optional [K0BR v1 report](boot-plan.md#boot-report) has fixed source
-codes. The [Mocha port](../src/board/mocha/reporting.rs) rejects a report
+codes defined by the [wire format](../src/formats/k0br.rs).
+The [Mocha port](../src/board/mocha/reporting.rs) rejects a report
 request for any location outside eMMC `APP` before peripheral access.
 For a different label or SD, omit `k0,boot-result` and `k0,trial-state`.
 Reporting such a source would require a compatible reporting format.

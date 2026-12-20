@@ -47,6 +47,8 @@ library
   config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   formats::{zip, android} → storage::ReadAt
+  loader::release::report → config::request, formats::k0br, sha2
+  formats::k0br → core
   boot, storage     → core
 ```
 
