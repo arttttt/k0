@@ -48,3 +48,14 @@ impl k0::drivers::mmc::tegra::Port for super::tegra124::Sdmmc4 {
         self.store(offset, value);
     }
 }
+
+#[cfg(feature = "sd")]
+impl k0::drivers::mmc::tegra::Port for super::tegra124::Sdmmc3 {
+    fn write16(&self, offset: usize, value: u16) {
+        self.store(offset, value);
+    }
+
+    fn write8(&self, offset: usize, value: u8) {
+        self.store(offset, value);
+    }
+}

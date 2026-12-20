@@ -141,8 +141,13 @@ class Kit:
             choice.append("--split")
         else:
             out /= "zip"
-        subprocess.run([sys.executable, "-B", "tools/mocha/probe.py", args.build, args.mkbootimg,
-                        *choice, "--out", out], cwd=tmp, check=True)
+        if getattr(args, "control", None):
+            from ram_pair import kit_pair
+            kit_pair(out, args.control, tmp / "out/mocha/k0.bin", self,
+                     self.record_digest(tmp) if split else None, handoff, no_probe, full)
+        else:
+            subprocess.run([sys.executable, "-B", "tools/mocha/probe.py", args.build, args.mkbootimg,
+                            *choice, "--out", out], cwd=tmp, check=True)
         directory, = out.iterdir()
         kernel, initrd, tree = sections(directory / "control.img")
         payload, other_initrd, other_tree = sections(directory / "k0.img")

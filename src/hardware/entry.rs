@@ -115,8 +115,8 @@ pub struct Firmware<'a> {
     image: &'a Image,
     kernel: u32,
     dtb: u32,
-    #[cfg(any(feature = "stage", feature = "logo"))]
-    window: Range<u32>,
+    memory: MemoryMap,
+    reserved: &'a [Range<u32>],
 }
 
 impl<'a> Firmware<'a> {
@@ -129,24 +129,26 @@ impl<'a> Firmware<'a> {
         image: &'a Image,
         kernel: u32,
         dtb: u32,
-        #[cfg(any(feature = "stage", feature = "logo"))] window: Range<u32>,
+        memory: MemoryMap,
+        reserved: &'a [Range<u32>],
     ) -> Self {
         Self {
             image,
             kernel,
             dtb,
-            #[cfg(any(feature = "stage", feature = "logo"))]
-            window,
+            memory,
+            reserved,
         }
     }
 
     pub fn prepare<D, O>(
         self,
-        memory: MemoryMap,
         describe: impl FnOnce(&[u8]) -> D,
         run: impl FnOnce(Handoff<'_>, PeripheralAccess, EntryMemory<'_>, D) -> Result<O, Error>,
     ) -> Result<O, Error> {
-        let (size, room) = memory.check(self.image, self.kernel, self.dtb)?;
+        let (size, room) = self
+            .memory
+            .check(self.image, self.kernel, self.dtb, self.reserved)?;
         // SAFETY: the checked payload follows the live stack in the loaded image.
         let payload = unsafe { slice::from_raw_parts(self.kernel as *const u8, size) };
         if !valid_zimage(payload) {
@@ -182,10 +184,10 @@ impl<'a> Firmware<'a> {
         let free = inputs.initrd.clone().and_then(|rd| {
             let live = [self.image.start..self.image.end, tree.clone(), rd];
             (no_reservations
-                && live
-                    .iter()
-                    .all(|r| r.end <= self.window.start || r.start >= self.window.end))
-            .then_some(self.window)
+                && live.iter().all(|r| {
+                    r.end <= self.memory.staging.start || r.start >= self.memory.staging.end
+                }))
+            .then_some(self.memory.staging)
         });
         let ram = EntryMemory {
             image: self.image,

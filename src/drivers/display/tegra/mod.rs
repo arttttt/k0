@@ -46,10 +46,48 @@ mod scanout;
 #[cfg(feature = "logo")]
 pub use scanout::Presentation;
 
-const WINDOW_A: [usize; 16] = [
-    0x700, 0x701, 0x703, 0x704, 0x705, 0x706, 0x707, 0x708, 0x709, 0x70a, 0x716, 0x800, 0x806,
-    0x808, 0x80b, 0x80d,
-];
+// DC_WIN and DC_WINBUF word indices from ardisplay.h.
+mod window {
+    pub const OPTIONS: usize = 0x700;
+    const BYTE_SWAP: usize = 0x701;
+    const COLOR_DEPTH: usize = 0x703;
+    pub const POSITION: usize = 0x704;
+    pub const SIZE: usize = 0x705;
+    pub const PRESCALED_SIZE: usize = 0x706;
+    const H_INITIAL_DDA: usize = 0x707;
+    const V_INITIAL_DDA: usize = 0x708;
+    const DDA_INCREMENT: usize = 0x709;
+    pub const LINE_STRIDE: usize = 0x70a;
+    const BLEND_LAYER_CONTROL: usize = 0x716;
+    pub const START_ADDR: usize = 0x800;
+    const H_OFFSET: usize = 0x806;
+    const V_OFFSET: usize = 0x808;
+    const SURFACE_KIND: usize = 0x80b;
+    const START_ADDR_HI: usize = 0x80d;
+    pub const REGISTERS: [usize; 16] = [
+        OPTIONS,
+        BYTE_SWAP,
+        COLOR_DEPTH,
+        POSITION,
+        SIZE,
+        PRESCALED_SIZE,
+        H_INITIAL_DDA,
+        V_INITIAL_DDA,
+        DDA_INCREMENT,
+        LINE_STRIDE,
+        BLEND_LAYER_CONTROL,
+        START_ADDR,
+        H_OFFSET,
+        V_OFFSET,
+        SURFACE_KIND,
+        START_ADDR_HI,
+    ];
+    pub const SELECT_A: u32 = 1 << 4;
+    pub const SELECT_B: u32 = 1 << 5;
+    pub const SELECT_C: u32 = 1 << 6;
+    pub const SELECTORS: [u32; 3] = [SELECT_A, SELECT_B, SELECT_C];
+}
+use window::REGISTERS as WINDOW_A;
 
 // Display register indices are in words.
 const CMD: usize = 4 * 0x032;
@@ -61,7 +99,7 @@ const ACCESS: usize = 4 * 0x040;
 const ACTIVATE: usize = 4 * 0x041;
 const HEADER: usize = 4 * 0x042;
 const BACKGROUND: usize = 4 * 0x4e4;
-const OPTIONS: usize = 4 * 0x700;
+const OPTIONS: usize = 4 * window::OPTIONS;
 const ENABLE: u32 = 1 << 30;
 
 #[derive(Default)]
@@ -81,7 +119,10 @@ fn active(dc: &impl Registers, offset: usize) -> u32 {
 }
 
 fn commit(dc: &impl Registers, timer: &impl Timer, mask: u32) -> bool {
-    dc.write(ACTIVATE, mask << 8);
+    // UPDATE latches the assembly bank. Drain the posted write with a
+    // readback before ACT_REQ asks for activation at the frame boundary.
+    const UPDATE_SHIFT: u32 = 8;
+    dc.write(ACTIVATE, mask << UPDATE_SHIFT);
     dc.read(ACTIVATE);
     dc.write(ACTIVATE, mask);
     timer.wait(|| dc.read(ACTIVATE) & mask == 0)
@@ -142,7 +183,7 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
             return None;
         }
         let header = dc.read(HEADER);
-        dc.write(HEADER, 1 << 4);
+        dc.write(HEADER, window::SELECT_A);
         let state = WINDOW_A.map(|reg| active(dc, 4 * reg));
         dc.write(HEADER, header);
         Some(state)
@@ -177,7 +218,7 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         let mut saved = [0; 3];
         let mut mask = 1;
         for (i, options) in saved.iter_mut().enumerate() {
-            dc.write(HEADER, 1 << (i + 4));
+            dc.write(HEADER, window::SELECTORS[i]);
             *options = active(dc, OPTIONS);
             if *options != dc.read(OPTIONS) {
                 dc.write(HEADER, header);
@@ -191,7 +232,7 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         let set_windows = |hidden| {
             for (i, &options) in saved.iter().enumerate() {
                 if options & ENABLE != 0 {
-                    dc.write(HEADER, 1 << (i + 4));
+                    dc.write(HEADER, window::SELECTORS[i]);
                     dc.write(OPTIONS, if hidden { options & !ENABLE } else { options });
                 }
             }
@@ -220,7 +261,7 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         set_windows(false);
         report.restored = commit(dc, timer, mask) && active(dc, BACKGROUND) == background;
         for (i, &options) in saved.iter().enumerate() {
-            dc.write(HEADER, 1 << (i + 4));
+            dc.write(HEADER, window::SELECTORS[i]);
             report.restored &= active(dc, OPTIONS) == options;
         }
         dc.write(HEADER, header);

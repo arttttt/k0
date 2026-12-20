@@ -5,24 +5,11 @@ use k0::drivers::display::tegra::{
     car::{self, PllD},
     state::{HeadState, Inputs, Link, Links, Skip},
 };
-use k0::drivers::gpio::tegra::{Pin, Sample};
 
 const SOR: u32 = 1 << 17;
 const MIPI_PAD_CTRL: usize = 0x820;
 
 impl Clocks {
-    pub fn sample_pin(&self, pin: Pin) -> Sample {
-        // SAFETY: GPIO and pinmux stay accessible on this entry. No
-        // register capability escapes the synchronous sample.
-        let (gpio, mux) = unsafe {
-            (
-                Mmio::<0x6000_d000, 0x1000>::take(),
-                Mmio::<0x7000_3000, 0x1000>::take(),
-            )
-        };
-        pin.sample(&gpio, &mux)
-    }
-
     pub fn panel_state(
         &mut self,
         timer: &impl Timer,

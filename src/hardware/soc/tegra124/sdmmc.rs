@@ -6,6 +6,15 @@ use k0::linux::{Node, visit_nodes};
 pub(super) const BASE: usize = 0x700b0600;
 pub(super) const SIZE: usize = 0x200;
 
+#[cfg(feature = "sd")]
+pub(super) const SD_BASE: usize = 0x700b0400;
+
+pub struct Hosts {
+    pub emmc: Option<Sdmmc>,
+    #[cfg(feature = "sd")]
+    pub sd: Option<Sdmmc>,
+}
+
 pub struct Sdmmc {
     gate: u32,
 }
@@ -23,7 +32,16 @@ impl Sdmmc {
         self.gate
     }
 
-    pub fn emmc(tree: &[u8]) -> Option<Self> {
+    pub fn discover(tree: &[u8], #[cfg(feature = "sd")] pins: [u32; 2]) -> Hosts {
+        Hosts {
+            emmc: Self::find(tree, BASE, 15, None),
+            #[cfg(feature = "sd")]
+            sd: Self::find(tree, SD_BASE, 69, Some(pins)),
+        }
+    }
+
+    fn find(tree: &[u8], base: usize, gate_id: u32, pins: Option<[u32; 2]>) -> Option<Self> {
+        let removable = pins.is_some();
         let mut car = None;
         let mut host = None;
         visit_nodes(tree, |node| {
@@ -36,7 +54,7 @@ impl Sdmmc {
                 }
                 1 => {
                     let [reg] = node.properties([b"reg"])?;
-                    if reg == Some(&window(BASE, SIZE)) {
+                    if reg == Some(&window(base, SIZE)) {
                         if host.is_some() || !node.name.starts_with(b"mmc@") {
                             return None;
                         }
@@ -76,18 +94,64 @@ impl Sdmmc {
         ])?;
         if compatible? != b"nvidia,tegra124-sdhci\0"
             || !enabled(status)
-            || width? != 8u32.to_be_bytes()
-            || !fixed?.is_empty()
-            || no_mmc.is_some()
+            || width? != (if removable { 4u32 } else { 8u32 }).to_be_bytes()
+            || if removable {
+                fixed.is_some()
+            } else {
+                !fixed?.is_empty() || no_mmc.is_some()
+            }
             || clock_name? != b"sdhci\0"
             || reset_name? != b"sdhci\0"
             || clocks? != resets?
         {
             return None;
         }
+        if let Some([detect_pin, power_pin]) = pins {
+            let [no_sd, detect, power, vmmc, vqmmc] = host.properties([
+                b"no-sd",
+                b"cd-gpios",
+                b"power-gpios",
+                b"vmmc-supply",
+                b"vqmmc-supply",
+            ])?;
+            let detect = detect?;
+            let power = power?;
+            if no_sd.is_some()
+                || detect.len() != 12
+                || power.len() != 12
+                || detect[..4] != power[..4]
+                || detect[4..] != (u64::from(detect_pin) << 32).to_be_bytes()
+                || power[4..] != (u64::from(power_pin) << 32).to_be_bytes()
+                || vmmc?.len() != 4
+                || vqmmc?.len() != 4
+            {
+                return None;
+            }
+            let mut matching = false;
+            visit_nodes(tree, |n| {
+                let [handle] = n.properties([b"phandle"])?;
+                if handle == Some(&detect[..4]) {
+                    let [reg, status, controller, cells] =
+                        n.properties([b"reg", b"status", b"gpio-controller", b"#gpio-cells"])?;
+                    if matching
+                        || reg? != window(0x6000_d000, 0x1000)
+                        || !enabled(status)
+                        || !controller?.is_empty()
+                        || cells? != 2u32.to_be_bytes()
+                    {
+                        return None;
+                    }
+                    matching = true;
+                }
+                Some(())
+            })?;
+            if !matching {
+                return None;
+            }
+        }
         let (phandle, id) = clocks?.split_at_checked(4)?;
         let gate = u32::from_be_bytes(id.try_into().ok()?);
-        if gate != 15 || phandle != car_handle(car?)? {
+        if gate != gate_id || phandle != car_handle(car?)? {
             return None;
         }
         // phandles are tree-wide. A second owner, even below a bus,

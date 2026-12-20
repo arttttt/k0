@@ -2,7 +2,9 @@
 use super::mmio::Mmio;
 #[cfg(feature = "display")]
 use k0::drivers::display::tegra::{car, state::Skip};
-use k0::drivers::{Registers, Timer};
+#[cfg(any(feature = "sd", feature = "display"))]
+use k0::drivers::gpio::tegra::{Pin, Sample};
+use k0::drivers::{Registers, Timer, clock::tegra124 as gates};
 
 // t12x/arapbpm.h, offsets relative to the PMC window at 0x7000e400.
 const PWRGATE_STATUS: usize = 0x38;
@@ -22,6 +24,8 @@ const CAR_BASE: usize = 0x60006000;
 const CAR_SIZE: usize = 0x1000;
 type Car = Mmio<CAR_BASE, CAR_SIZE>;
 type Pmc = Mmio<0x7000e400, 0x400>;
+#[cfg(feature = "sd")]
+pub type Sdmmc3 = Mmio<{ sdmmc::SD_BASE }, { sdmmc::SIZE }>;
 #[cfg(feature = "storage")]
 pub type Sdmmc4 = Mmio<{ sdmmc::BASE }, { sdmmc::SIZE }>;
 #[cfg(feature = "display")]
@@ -55,20 +59,53 @@ pub fn acquire(_access: crate::hardware::entry::PeripheralAccess) -> (Clocks, Co
 }
 
 impl Clocks {
-    pub fn snapshot(&self) -> [u32; 6] {
-        [
-            self.car.read(0x10),
-            self.car.read(0x04),
-            self.car.read(0x14),
-            self.car.read(0x18),
-            self.pmc.read(PWRGATE_STATUS),
-            self.car.read(0x164),
-        ]
+    #[cfg(feature = "handoff")]
+    pub fn request_bootloader(&mut self) {
+        k0::drivers::reset::tegra124::bootloader(&mut self.pmc);
     }
 
-    #[cfg(feature = "storage")]
-    fn live(&self, mask: u32) -> bool {
-        self.car.read(0x10) & !self.car.read(0x04) & mask == mask
+    #[cfg(any(feature = "sd", feature = "display"))]
+    pub fn sample_pin(&self, pin: Pin) -> Sample {
+        // SAFETY: GPIO and pinmux stay accessible on this entry. No
+        // register capability escapes the synchronous sample.
+        let (gpio, mux) = unsafe {
+            (
+                Mmio::<0x6000_d000, 0x1000>::take(),
+                Mmio::<0x7000_3000, 0x1000>::take(),
+            )
+        };
+        pin.sample(&gpio, &mux)
+    }
+
+    #[cfg(feature = "sd")]
+    pub fn with_sd<O>(&mut self, host: Sdmmc, run: impl FnOnce(&mut Sdmmc3) -> O) -> Option<O> {
+        const SDMMC3_GATE: u32 = 69;
+        const BANK_U: u32 = 64;
+        if host.gate() != SDMMC3_GATE
+            || !gates::live(
+                &self.car,
+                gates::GATES_U,
+                gates::RESET_U,
+                1 << (SDMMC3_GATE - BANK_U),
+            )
+            || self.car.read(gates::SDMMC3_SOURCE) != gates::SDMMC_PLLP_51MHZ
+        {
+            return None;
+        }
+        // SAFETY: the CAR gate and reset of the fixed SDMMC3 window are live.
+        let mut io = unsafe { Sdmmc3::take() };
+        k0::drivers::mmc::tegra::sd_ready(&io).then(|| run(&mut io))
+    }
+
+    pub fn snapshot(&self) -> [u32; 6] {
+        [
+            self.car.read(gates::GATES_L),
+            self.car.read(gates::RESET_L),
+            self.car.read(gates::GATES_H),
+            self.car.read(gates::GATES_U),
+            self.pmc.read(PWRGATE_STATUS),
+            self.car.read(gates::SDMMC4_SOURCE),
+        ]
     }
 
     #[cfg(feature = "storage")]
@@ -77,11 +114,16 @@ impl Clocks {
         host: Sdmmc,
         run: impl FnOnce(&mut Sdmmc4, bool) -> O,
     ) -> Option<O> {
-        if self.live(1 << host.gate()) {
+        if host.gate() == 15
+            && gates::live(&self.car, gates::GATES_L, gates::RESET_L, 1 << host.gate())
+        {
             // SAFETY: SDMMC4 is clocked and out of reset. Active reads
             // additionally require the 51 MHz source assumed by the divider.
             let mut io = unsafe { Sdmmc4::take() };
-            Some(run(&mut io, self.car.read(0x164) == 14))
+            Some(run(
+                &mut io,
+                self.car.read(gates::SDMMC4_SOURCE) == gates::SDMMC_PLLP_51MHZ,
+            ))
         } else {
             None
         }

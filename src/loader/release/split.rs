@@ -24,7 +24,7 @@ pub struct Download<'a> {
     buffers: Buffers<'a>,
 }
 
-fn string(field: &[u8]) -> Option<&str> {
+pub(super) fn string(field: &[u8]) -> Option<&str> {
     let end = field.iter().position(|&b| b == 0)?;
     if end == 0 || field[end..].iter().any(|&b| b != 0) {
         return None;

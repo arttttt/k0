@@ -854,7 +854,7 @@ that the corresponding measurement was skipped.
 | 7–11 | SDHCI present state, host/power, clock, interrupt status, vendor clock |
 | 12–19 | Display command, power, state access, state control, window selector, outputs, active size, background |
 | 20 | Time after display checks |
-| 21–25 | Transport success (1), last command (11 hex for CMD17), interrupt status, card response, sector count |
+| 21–25 | Transport success (1), failure (0) or unconfirmed CMD/DAT reset (2), last command (11 hex for CMD17), interrupt status, card response, sector count |
 | 26–29 | Final present state, clock, end time, initial auto-command status and host control 2 |
 | 30–34 with `--display` | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
 | 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, CMD17 count, stack watermark in bytes for full member reads |

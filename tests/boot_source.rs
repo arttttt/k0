@@ -471,3 +471,44 @@ fn kit_handoff_requires_a_pinned_archive_and_one_kernel_version() {
         assert_eq!(blob, before);
     }
 }
+
+#[test]
+fn explicit_removable_medium_cannot_fall_back_to_emmc() {
+    let sd = ("k0,boot-device", b"sd\0".as_slice());
+    let source = (SOURCE, b"APP\0/file\0".as_slice());
+    for fields in [
+        vec![sd],
+        vec![source, sd, sd],
+        vec![source, ("k0,boot-device", b"other\0")],
+    ] {
+        assert!(parse(&mut tree(&fields)).is_err());
+    }
+    let mut blob = tree(&[source, sd]);
+    #[cfg(all(feature = "sd", feature = "ext4"))]
+    assert_eq!(
+        parse(&mut blob).unwrap().device,
+        k0::config::request::BootDevice::Sd
+    );
+    #[cfg(not(all(feature = "sd", feature = "ext4")))]
+    assert!(parse(&mut blob).is_err());
+}
+
+#[test]
+fn reset_policy_is_confined_to_an_explicit_full_handoff() {
+    let policy = ("k0,on-failure", b"bootloader\0".as_slice());
+    let mut fields = vec![
+        policy,
+        (SOURCE, b"APP\0/os/kernel.zip\0boot.img\0"),
+        ("k0,manifest", b"/os/latest.json\0"),
+        ("k0,handoff", &[0, 0, 0, 2]),
+        ("k0,archive-sha256", &[1; 32]),
+        ("k0,kernel-version", b"test\0"),
+    ];
+    assert_eq!(parse(&mut tree(&fields)).is_ok(), cfg!(feature = "handoff"));
+    for extra in [MARKER, policy] {
+        fields.push(extra);
+        assert!(parse(&mut tree(&fields)).is_err());
+        fields.pop();
+    }
+    assert!(parse(&mut tree(&[policy])).is_err());
+}

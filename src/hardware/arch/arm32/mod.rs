@@ -7,16 +7,8 @@ core::arch::global_asm!(include_str!("entry.S"), options(raw));
 #[unsafe(no_mangle)]
 unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) -> u64 {
     // SAFETY: single privileged entry with exclusive RAM and peripheral access.
-    // Mocha provides exclusive staging RAM outside those firmware inputs.
-    let entry = unsafe {
-        Firmware::new(
-            image,
-            kernel,
-            dtb,
-            #[cfg(any(feature = "stage", feature = "logo"))]
-            board::STAGING,
-        )
-    };
+    // The selected port grants exclusive use of the checked staging range.
+    let entry = unsafe { Firmware::new(image, kernel, dtb, board::MEMORY, board::RESERVED) };
     match board::start(entry) {
         Ok(board::Destination::Embedded) => 0,
         #[cfg(feature = "verify")]

@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "firmware")]
+#[path = "src/board/link.rs"]
+mod link;
+
 use std::env;
 use std::path::PathBuf;
 
@@ -48,12 +52,6 @@ fn main() {
         println!("cargo::rerun-if-changed={}", key.display());
         println!("cargo::rustc-env=K0_PUBLIC_KEY={}", key.display());
     }
-    if env::var_os("CARGO_FEATURE_MOCHA").is_some() {
-        let stack = if verify { 32768 } else { 8192 };
-        println!("cargo::rustc-link-arg-bin=k0=--defsym=__stack_bytes={stack}");
-        let script = "src/board/mocha/layout.ld";
-        println!("cargo::rerun-if-changed={script}");
-        println!("cargo::rustc-link-arg-bin=k0=-T{script}");
-        println!("cargo::rustc-link-arg-bin=k0=--no-pie");
-    }
+    #[cfg(feature = "firmware")]
+    link::configure(verify);
 }

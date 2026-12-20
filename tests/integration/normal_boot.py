@@ -34,8 +34,9 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
-    assert b"k0,handoff\0" in tree and b"k0,manifest\0" in tree
-    assert (b"k0,kernel-version\0" in tree) == full
+    on_disk = b"k0,signed-plan\0" in tree
+    assert b"k0,handoff\0" in tree and (b"k0,manifest\0" in tree) != on_disk
+    assert (b"k0,kernel-version\0" in tree) == (full and not on_disk)
     assert (b"k0,display\0" in tree) == (frame is not None)
     for name in (b"k0,probe", b"k0,trace", b"k0,verify"):
         assert (name + b"\0" in tree) == marked
@@ -108,7 +109,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
                               release.PLATFORM, full=full)
     mode = "marked" if marked else "read-only DTB"
-    print(f"{case}: PC {pc:#x}, {reads} CMD17, {mode}, stack watermark {depth}/{release.STACK}")
+    print(f"{case}: PC {pc:#x}, {reads} CMD17, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
+    return card.app_blocks
 
 
 def main(args):

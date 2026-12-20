@@ -145,3 +145,6 @@ These storage experiments are independent of the integration package.
 
 There is no persistent installation or rollback state. Invalid mandatory
 firmware inputs leave the CPU waiting.
+
+The optional [microSD reader](docs/mocha.md#optional-microsd) uses an
+explicit DTB device choice and requires an already powered socket.

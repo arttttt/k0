@@ -1,7 +1,7 @@
 //! The selected release owns the boot decision. Diagnostics can only observe it.
 use super::{
     Destination,
-    emmc::{Emmc, Measurements},
+    card::{Card, Measurements},
 };
 use crate::hardware::EntryMemory;
 use k0::{
@@ -37,12 +37,13 @@ pub(super) fn run<R: Port, T: Timer>(
             initrd,
         };
         let mut observation = trace.as_ref().map(|_| Measurements::default());
-        let emmc = Emmc {
+        let card = Card {
+            device: inputs.device,
             controller,
             ready,
             observer: observation.as_mut(),
         };
-        let result = job.check(emmc, _timer);
+        let result = job.check(card, _timer);
         if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
             trace.storage(observation.host, observation.sectors);
@@ -76,12 +77,13 @@ pub(super) fn run<R: Port, T: Timer>(
     let mut observation = Measurements::default();
     #[cfg(feature = "stage")]
     if let (Some(out), Some(source)) = (fields.stage, inputs.source.as_ref()) {
-        let emmc = Emmc {
+        let card = Card {
+            device: inputs.device,
             controller,
             ready,
             observer: Some(&mut observation),
         };
-        let staged = emmc.read(|disk| {
+        let staged = card.read(|disk| {
             k0::loader::stage::read(disk, source, |sizes| {
                 let plan =
                     super::memory::plan(_ram.image(), _ram.tree(), inputs.initrd?, sizes).ok()?;
@@ -92,7 +94,7 @@ pub(super) fn run<R: Port, T: Timer>(
         if let Ok(Some(parts)) = staged {
             let start = _timer.now();
             k0::probe::stage::report(parts, out, || {
-                _timer.now().wrapping_sub(start) >= 120_000_000
+                _timer.now().wrapping_sub(start) >= super::memory::VERIFY_TIMEOUT_US
             });
             trace.after_hash(_timer.now());
         }
@@ -108,12 +110,13 @@ pub(super) fn run<R: Port, T: Timer>(
             .and_then(|part| part.file.as_ref())
             .is_some_and(|file| file.stream);
     let active = ready && (fields.sector.is_some() || fields.partition.is_some());
-    let emmc = Emmc {
+    let card = Card {
+        device: inputs.device,
         controller,
         ready: active,
         observer: Some(&mut observation),
     };
-    let _sizes = emmc
+    let _sizes = card
         .read(|disk| k0::probe::storage::read(disk, fields.sector, fields.partition, &mut trace));
     trace.storage(observation.host, observation.sectors);
     #[cfg(all(feature = "ext4", feature = "android"))]

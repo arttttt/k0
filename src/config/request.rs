@@ -34,16 +34,27 @@ pub enum ReleaseMode {
 pub struct Verification<'a> {
     pub mode: ReleaseMode,
     pub kernel_version: Option<&'a str>,
+    pub signed_plan: bool,
     pub manifest: &'a str,
     pub archive_sha256: Option<[u8; 32]>,
     pub kit_sha256: Option<[u8; 32]>,
     pub bootargs: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum BootDevice {
+    #[default]
+    Emmc,
+    #[cfg(feature = "sd")]
+    Sd,
+}
+
 pub struct Handoff<'a> {
     pub verification: Option<Verification<'a>>,
     pub initrd: Option<Range<u32>>,
     pub source: Option<BootSource<'a>>,
+    pub device: BootDevice,
+    pub recovery: bool,
     pub display: DisplayRequest,
     pub probe: Probe<'a>,
 }
@@ -82,6 +93,7 @@ struct Fields {
     mode: ReleaseMode,
     kernel_version: Option<Range<usize>>,
     verify: Option<Range<usize>>,
+    signed_plan: bool,
     manifest: Option<Range<usize>>,
     archive_sha256: Option<[u8; 32]>,
     kit_sha256: Option<[u8; 32]>,
@@ -89,6 +101,8 @@ struct Fields {
     stage: Option<Range<usize>>,
     entry_map: Option<Range<usize>>,
     source: Option<Range<usize>>,
+    device: Option<BootDevice>,
+    recovery: bool,
     storage_probe: bool,
     diagnostic: bool,
     trace: Option<Range<usize>>,
@@ -173,6 +187,12 @@ impl Fields {
                 }
                 self.kit_sha256 = Some(data.try_into().ok()?);
             }
+            b"k0,signed-plan" => {
+                if !cfg!(feature = "split") || self.signed_plan || !data.is_empty() {
+                    return None;
+                }
+                self.signed_plan = true;
+            }
             b"k0,manifest" => {
                 if !cfg!(feature = "verify") || self.manifest.is_some() {
                     return None;
@@ -195,6 +215,23 @@ impl Fields {
                     return None;
                 }
                 self.entry_map = Some(offset..offset + data.len());
+            }
+            b"k0,on-failure" => {
+                if !cfg!(feature = "handoff") || self.recovery || data != b"bootloader\0" {
+                    return None;
+                }
+                self.recovery = true;
+            }
+            b"k0,boot-device" => {
+                let device = match data {
+                    b"emmc\0" => BootDevice::Emmc,
+                    #[cfg(feature = "sd")]
+                    b"sd\0" => BootDevice::Sd,
+                    _ => return None,
+                };
+                if self.device.replace(device).is_some() {
+                    return None;
+                }
             }
             b"k0,boot-source" => {
                 if self.source.is_some() || data.is_empty() || data.len() > 358 {
@@ -303,6 +340,23 @@ impl Fields {
             return Err(Error::Tree);
         }
         let kit = self.mode == ReleaseMode::Kit;
+        if self.recovery && (!kit || self.marker.is_some()) {
+            return Err(Error::Tree);
+        }
+        if self.signed_plan {
+            if !kit
+                || self.manifest.is_some()
+                || self.kernel_version.is_some()
+                || self.archive_sha256.is_some()
+                || self.kit_sha256.is_some()
+                || self.marker.is_some()
+                || self.source.is_none()
+                || !matches!(self.display, DisplayRequest::Off | DisplayRequest::Logo)
+            {
+                return Err(Error::Tree);
+            }
+            return self.validate_storage();
+        }
         if kit != self.kernel_version.is_some() || (kit && self.archive_sha256.is_none()) {
             return Err(Error::Tree);
         }
@@ -341,7 +395,8 @@ impl Fields {
     }
 
     fn validate_storage(&self) -> Result<(), Error> {
-        if (self.source.is_some() && self.storage_probe)
+        if (self.device.is_some() && self.source.is_none())
+            || (self.source.is_some() && self.storage_probe)
             || (self.stage.is_some() && (self.source.is_none() || self.trace.is_none()))
             || (self.plan.is_some() && !self.sections)
             || (self.stream && (self.member.is_none() || self.sections))
@@ -422,6 +477,13 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     };
     // A verified standalone source requires both pins. Archive requests
     // and ordinary file probes cannot consume a kit.bin digest.
+    if fields.signed_plan
+        && source
+            .as_ref()
+            .is_none_or(|s| s.member().is_some() || s.path().len() > 247)
+    {
+        return Err(Error::Tree);
+    }
     let split = !manifest.is_empty() && source.as_ref().is_some_and(|s| s.member().is_none());
     if split != fields.kit_sha256.is_some() || (split && fields.archive_sha256.is_none()) {
         return Err(Error::Tree);
@@ -455,12 +517,14 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let bootargs = core::str::from_utf8(args)
         .ok()
         .filter(|_| chosen.args_info.status == BootArgsStatus::Valid);
-    let verification = if manifest.is_empty() {
+    let verification = if manifest.is_empty() && !fields.signed_plan {
         None
     } else {
         Some(Verification {
             mode: fields.mode,
+            signed_plan: fields.signed_plan,
             kernel_version: match fields.mode {
+                ReleaseMode::Kit if fields.signed_plan => None,
                 ReleaseMode::Kit => Some(core::str::from_utf8(version).map_err(|_| Error::Tree)?),
                 ReleaseMode::Inspect | ReleaseMode::UsbControl => None,
             },
@@ -478,6 +542,8 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         Some(core::str::from_utf8(flag).map_err(|_| Error::Tree)?)
     };
     Ok(Handoff {
+        device: fields.device.unwrap_or_default(),
+        recovery: fields.recovery,
         verification,
         initrd,
         source,

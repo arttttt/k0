@@ -1,41 +1,8 @@
 //! Single-block reads from the user area of a sector-addressed eMMC.
 
+use super::{Command, Error, Host, UserArea};
+#[cfg(test)]
 use crate::storage::{Block, ReadBlocks};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Command {
-    Idle = 0,
-    OpCond = 1,
-    Cid = 2,
-    SetRca = 3,
-    Select = 7,
-    ExtCsd = 8,
-    Csd = 9,
-    Status = 13,
-    Read = 17,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Error {
-    Timeout,
-    Controller,
-    Card,
-    Addressing,
-    NotReady,
-    UnsupportedArea,
-    OutOfRange,
-}
-
-pub trait Host {
-    /// CMD9 returns CSD[127:96], including TRAN_SPEED in the low byte.
-    fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error>;
-    fn delay(&self, us: u32) -> Result<(), Error>;
-
-    /// Called only after identification. A zero limit keeps the current clock.
-    #[cfg(feature = "fast-emmc")]
-    fn set_read_clock(&mut self, max_hz: u32) -> Result<(), Error>;
-}
 
 /// CSD TRAN_SPEED is a four-bit multiplier times a three-bit unit.
 /// Reserved encodings keep the identification clock.
@@ -49,12 +16,6 @@ fn transfer_hz(speed: u8) -> u32 {
         return 0;
     }
     TENTHS[(speed >> 3) as usize] * UNIT[(speed & 7) as usize]
-}
-
-/// Only a successful identification grants access to the block reader.
-pub struct UserArea<'a, H> {
-    host: &'a mut H,
-    sectors: u32,
 }
 
 impl<'a, H: Host> UserArea<'a, H> {
@@ -95,22 +56,6 @@ impl<'a, H: Host> UserArea<'a, H> {
         #[cfg(feature = "fast-emmc")]
         host.set_read_clock(transfer_hz(_csd as u8))?;
         Ok(Self { host, sectors })
-    }
-}
-
-impl<H: Host> ReadBlocks for UserArea<'_, H> {
-    type Error = Error;
-
-    fn sectors(&self) -> u32 {
-        self.sectors
-    }
-
-    fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), Error> {
-        if lba >= self.sectors {
-            return Err(Error::OutOfRange);
-        }
-        self.host.command(Command::Read, lba, Some(out))?;
-        Ok(())
     }
 }
 

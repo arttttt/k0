@@ -18,7 +18,7 @@ order in which the boot code runs.
 ```text
 binary
   board             → hardware public API, library
-  hardware/arch     → board::{start, Destination}, board::STAGING (stage or logo),
+  hardware/arch     → board::{start, Destination, MEMORY, RESERVED},
                       hardware/entry, boot
   hardware/entry    → boot, linux, config::request, boot::buffers (stage),
                       hardware/arch::fill_words (logo)
@@ -27,8 +27,9 @@ binary
 library
   probe             → drivers, storage, fs, formats::{zip, android}, linux, config::request
   probe::stage      → boot::buffers, sha2
-  drivers/mmc       → drivers::{Registers, Timer}, storage::{Block, ReadBlocks}
-  drivers/display   → drivers::{Registers, Timer}, drivers/power
+  drivers/clock     → drivers::Registers
+  drivers/mmc       → drivers::{Registers, Timer, clock}, storage::{Block, ReadBlocks}
+  drivers/display   → drivers::{Registers, Timer, clock}, drivers/power
   drivers/gpio      → drivers::Registers
   drivers/i2c       → drivers::{Registers, Timer}
   drivers/power     → drivers::Timer
@@ -158,6 +159,16 @@ and the recovery object cannot issue panel commands.
 | Verify the selected kit and prepare its image | [loader/release](../src/loader/release/) | Board arguments, final transfer |
 | Request optional measurements and encode results | [probe](../src/probe/) | Required boot validation, hardware cleanup |
 
+The selected port owns the SoC choice, linker layout and stack budgets.
+It supplies one memory map to the architecture entry. Before borrowing
+physical inputs, the entry checks the staging window for alignment, RAM
+limits, size and reserved framebuffer overlap. Borrowing scratch RAM
+additionally requires disjoint live inputs and an empty FDT reservation
+map. No device name or staging address belongs in the ARM entry.
+A headless port can supply an empty reservation list. The numeric
+`Error::Scanout` remains in the entry status ABI because it reports
+that RAM is still in use at handoff. No display driver is required.
+
 The compiler enforces the library/binary split. Dependencies between
 modules in the same crate are review rules. For instance, a GPT change
 that imports an eMMC driver breaks the intended dependency direction
@@ -171,7 +182,7 @@ even if it compiles.
 | Peripheral access | A single `PeripheralAccess` value grants the right to acquire devices. It implements neither `Copy` nor `Clone`. | Acquisition consumes the value. |
 | Registers and time | Borrow registers exclusively for the interval in which the device can be accessed. Share the timer by immutable reference. | The enclosing callback ends before the clock owner withdraws access. |
 | [Display frame](display.md) | The driver borrows a frame from scratch RAM. The display controller can still read it after CPU writes stop. | Confirm restoration by reading the active window before allowing Linux to reuse RAM. An unconfirmed restore stops handoff. |
-| Storage controller state | The session owns cleanup of the state it changed. | `Drop` runs on normal return and on a propagated error. Abort or a hardware hang cannot guarantee cleanup. |
+| Storage controller state | The session owns cleanup of the state it changed. | The PIO session explicitly restores timing, control and clock, clears IRQ status and disables interrupts on success and failure. It reports the original error and whether CMD/DAT reset was unconfirmed. |
 | Storage | A partition borrows its parent and exposes offsets relative to its own start. The caller owns the output buffer. | The partition borrow ends before its parent is reused. Only a successful read defines a valid byte count. |
 
 ### Device discovery
@@ -201,7 +212,7 @@ Both a whole device and a checked partition implement
 Offset 20 fails before any device I/O. A filesystem uses the same
 interface on either side of that translation.
 
-A new eMMC transport implements [`Host`](../src/drivers/mmc/emmc.rs)
+A new eMMC transport implements [`Host`](../src/drivers/mmc/mod.rs)
 to reuse card identification. A new sector device can implement
 `ReadBlocks` directly. In both cases GPT and filesystem code stay
 unchanged. A test can substitute an in-memory disk and verify that an
@@ -286,7 +297,7 @@ Only a diagnostic boot supplies one. A source on its own grants no I/O.
 | Malformed request or incomplete diagnostic release | Stop before any marker change or peripheral access. |
 
 The [board](../src/board/mocha/storage.rs) supplies the host and an
-optional measurement sink. [Emmc](../src/board/mocha/emmc.rs) identifies
+optional measurement sink. [Card](../src/board/mocha/card.rs) identifies
 the user area inside a bounded host session. The controller restores
 the session before returning the download. The release job returns
 either a failure phase or a checked result. Only the result can supply

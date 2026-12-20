@@ -229,7 +229,11 @@ impl Trace<'_> {
         self.record_many(
             21,
             [
-                u32::from(transfer.completed),
+                match transfer.result {
+                    Ok(()) => 1,
+                    Err(error) if error.reset_unconfirmed => 2,
+                    Err(_) => 0,
+                },
                 status.command,
                 status.irq,
                 status.response,

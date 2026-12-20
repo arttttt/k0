@@ -2,9 +2,10 @@
 
 #[cfg(feature = "panel")]
 pub mod backlight;
+pub mod clock;
 #[cfg(feature = "display")]
 pub mod display;
-#[cfg(feature = "display")]
+#[cfg(any(feature = "display", feature = "sd"))]
 pub mod gpio;
 #[cfg(feature = "panel")]
 pub mod i2c;
@@ -14,6 +15,8 @@ pub mod mmc;
 pub mod pmic;
 #[cfg(feature = "panel")]
 pub mod power;
+#[cfg(feature = "handoff")]
+pub mod reset;
 
 pub trait Registers {
     fn read(&self, offset: usize) -> u32;

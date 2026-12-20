@@ -107,7 +107,8 @@ def tables(sectors=SECTORS):
 class Card:
     """Single-block PIO. Only MMIO accesses cross into Python."""
 
-    def __init__(self, disk, fault, fault_block=None):
+    def __init__(self, disk, fault, fault_block=None, *, sd=False):
+        self.sd = sd
         self.disk, self.fault = disk, fault
         self.fault_block = fault_block
         self.sectors, remainder = divmod(len(disk), 512)
@@ -139,7 +140,8 @@ class Card:
         return struct.unpack_from("<I", self.reg, off)[0]
 
     def read(self, cpu, off, size, data):
-        off -= 0x600
+        off -= 0x400 if self.sd else 0x600
+        assert 0 <= off < 512
         assert 0 <= off < 512 and size == 4
         if off == 0x20:
             value = self.fifo[self.index]
@@ -155,7 +157,8 @@ class Card:
         return self.word(off)
 
     def write(self, cpu, off, size, value, data):
-        off -= 0x600
+        off -= 0x400 if self.sd else 0x600
+        assert 0 <= off < 512
         if off == 0x30:
             self.irq &= ~value
             return
@@ -183,6 +186,13 @@ class Card:
         if cmd == 9:
             struct.pack_into("<II", self.reg, 0x18, 0x32123400, 0x00901200)
         self.irq = 1
+        if self.sd:
+            response = {8: 0x1aa, 55: 32, 41: 0xc0300000, 3: 0x12340000}
+            struct.pack_into("<I", self.reg, 0x10, response.get(cmd, 0x900))
+            if cmd == 9:
+                struct.pack_into("<III", self.reg, 0x14, ((0x0747c000 // 1024) - 1) << 8, 0x32123400, 0x00401200)
+            if cmd != 17:
+                return
         if cmd not in (8, 17):
             return
         assert value & 0xffff == 0x10 and self.word(4) == 0x10200
@@ -212,7 +222,8 @@ class Card:
 
     def check(self, trace=None):
         reads = self.commands.count(17) if trace is None else int(trace[32], 16)
-        assert self.commands == [0, 1, 2, 3, 9, 7, 13, 8] + [17] * reads
+        prefix = [0, 8, 55, 41, 2, 3, 9, 7, 13] if self.sd else [0, 1, 2, 3, 9, 7, 13, 8]
+        assert self.commands == prefix + [17] * reads
         assert self.clocks == [0, 0x4001, 0x4005, 0, 0x0401, 0x0405, 0, 0x0101]
         assert self.resets == ([6] if self.fault else [])
         assert not self.irq and not self.fifo
@@ -314,7 +325,8 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         *, kit=KIT, digest=SHA256, platform=PLATFORM, split=False, fault_block=None):
     tree = firmware(tmp, tree, initrd, raw, status == 2, kit, split=split)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
-    card = Card(disk, case == "io", fault_block)
+    sd = getattr(args, "sd", False)
+    card = Card(disk, case == "io", fault_block, sd=sd)
     if status == 1:
         # Leave SDMMC unmapped for bootargs rejected before controller access.
         cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
@@ -333,6 +345,12 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
     cpu.mem_protect(USB_INITRD, size, UC_PROT_READ)
     cpu.mem_write(0x60006010, struct.pack("<I", 1 << 15))
     cpu.mem_write(0x60006164, struct.pack("<I", 14))
+    if sd:
+        cpu.mem_map(0x6000d000, 4096)
+        cpu.mem_map(0x70003000, 4096)
+        for addr, value in ((0x60006018, 32), (0x600061bc, 14), (0x6000d504, 4),
+                            (0x700033e8, 32), (0x6000d404, 1), (0x6000d414, 1), (0x6000d424, 1)):
+            cpu.mem_write(addr, struct.pack("<I", value))
     cpu.mem_write(BASE, payload)
     cpu.mem_write(IN_TREE, tree)
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)
@@ -416,6 +434,13 @@ def main(args):
         def exercise(case, disk, raw=BOOTARGS, status=1):
             run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status)
 
+        if args.sd:
+            from ram_pair import overlay
+            tree = overlay(tree, 'k0,boot-device = "sd";')
+            disk = volume(tmp, manifest, archive)
+            exercise("valid", disk)
+            exercise("io", disk)
+            return
         exercise("missing-manifest", volume(tmp / "no-manifest", None, archive))
         exercise("missing-archive", volume(tmp / "no-archive", manifest, None))
         disk = volume(tmp, manifest, archive)
@@ -451,6 +476,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--sd", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--handoff", action="store_true")
     mode.add_argument("--control-only", action="store_true",

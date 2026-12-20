@@ -34,7 +34,7 @@ pub(super) fn show<R: Registers, T: Timer>(
     if translation[2] != 0 || !physical_access() {
         return Ok(0);
     }
-    let report = display.show(0xad01_2000, TOP, || {
+    let report = display.show(super::memory::FRAMEBUFFER.start, TOP, || {
         let bands = [
             Band {
                 top: 0,

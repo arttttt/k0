@@ -77,7 +77,7 @@ MIDDLE, LAST = b"k0-stream-middle", b"k0-stream-end"
 STREAM = DATA * 38 + MIDDLE + DATA * 38 + LAST
 
 
-def with_initrd(tree, start):
+def with_initrd(tree, start, sd=False):
     """Model the firmware's /chosen edits without changing the boot images."""
     with tempfile.TemporaryDirectory() as tmp:
         dtb = Path(tmp) / "incoming.dtb"
@@ -85,6 +85,7 @@ def with_initrd(tree, start):
         overlay = Path(tmp) / "initrd.dtbo"
         source = f"""/dts-v1/; /plugin/;
         &{{/chosen}} {{
+            {'k0,boot-device = "sd";' if sd else ''}
             linux,initrd-start = <{start:#x}>;
             linux,initrd-end = <{start + 0xbb424:#x}>;
         }};
@@ -190,10 +191,10 @@ def volume(path, missing, archived, inspect, broken, stream, stage):
 
 
 def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=False,
-          broken=False, speed=0x32, *, base=0x80a00000, initrd=0x82000000):
+          broken=False, speed=0x32, *, stuck_reset=False, sd=None, base=0x80a00000, initrd=0x82000000):
     directory = args.directory
     # Test fixtures use 0x32 (25 MHz), 0x69 (6 MHz) and reserved codes.
-    switch = args.fast and speed == 0x32 and fault not in ("ext", "area")
+    switch = (args.fast or bool(sd)) and speed == 0x32 and fault not in ("ext", "area")
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     plan = b"k0,plan\0" in tree
@@ -210,9 +211,13 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     if plan or stage:
         assert b"linux,initrd-start\0" not in tree and b"linux,initrd-end\0" not in tree
         if initrd is not None:
-            tree = with_initrd(tree, initrd)
+            tree = with_initrd(tree, initrd, sd)
+            if sd == "wrong-dt":
+                pin = struct.pack(">II", 170, 0)
+                assert pin in tree
+                tree = tree.replace(pin, struct.pack(">II", 170, 1))
     entry = base + len(payload) - len(kernel)
-    mmc, timer = 0x700b0600, 0x60005010
+    mmc, timer = (0x700b0400 if sd else 0x700b0600), 0x60005010
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_alignment)
     for addr, size in ((base, len(payload)), (dt, len(tree)), (0x60005000, 8192),
@@ -234,8 +239,26 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     put(0x60006010, 1 << 15)
     put(0x60006164, 14)
     put(mmc + 0x24, 0x01fb00f0)
+    if sd:
+        assert stage and not args.fast
+        # Both sockets appear live. Fail on any access to Wi-Fi or eMMC.
+        def other_host(*_):
+            raise AssertionError("accessed an unselected slot")
+        for host in (0x700b0000, 0x700b0600):
+            cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, other_host,
+                         begin=host, end=host + 511)
+        cpu.mem_map(0x6000d000, 4096)
+        cpu.mem_map(0x70003000, 4096)
+        put(0x60006018, 0 if sd == "gated" else 1 << 5)
+        put(0x600061bc, 14)
+        # PV2 input and PR0 output in GPIO banks 5 and 4.
+        put(0x6000d504, 4)
+        put(0x6000d534, 4 if sd == "absent" else 0)
+        put(0x700033e8, 1 << 5)
+        for offset in (0x404, 0x414, 0x424):
+            put(0x6000d000 + offset, int(sd != "unpowered"))
     put(mmc + 0x28, 0xf20)
-    put(mmc + 0x2c, 0xe0103)
+    put(mmc + 0x2c, 0x0103 if sd == "timeout" else 0xe0103)
     put(mmc + 0x3c, 4 << 16)
     ext = bytearray(512)
     ext[192] = 7
@@ -300,6 +323,8 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
                 put(addr, now)
             elif offset == 0x2c:
                 clock = reg(offset) & 0x00fffffd
+                if stuck_reset and resets:
+                    clock |= resets[-1] << 24
                 if clock & 1 and not (fault == "clock" and clock & 0xff00 == 0x0400):
                     clock |= 2
                 put(addr, clock)
@@ -339,7 +364,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
             assert size == 2
             clocks.append(value)
             if value == 0x0401:
-                assert commands[-1] == 8 and not fifo and not irq
+                assert commands[-1] == (13 if sd else 8) and not fifo and not irq
             if value == 0x0405:
                 assert reg(0x2c) & 0xffff == 0x0403
         elif offset == 0x2f:
@@ -353,12 +378,21 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
             assert reg(0x28) & 0x3e == 0
             assert not fifo and not irq
             put(mmc + 0x10, 0xc0ff8080 if cmd == 1 else 0x900)
+            if sd:
+                if cmd in (9, 7, 13):
+                    assert reg(0x08) == 0x12340000
+                if cmd == 8:
+                    assert reg(0x08) == 0x1aa and not value & (1 << 21)
+                put(mmc + 0x10, {8: 0x1aa, 55: 32, 41: 0xc0300000,
+                                  3: 0x12340000}.get(cmd, 0x900))
+                if cmd == 9:
+                    put(mmc + 0x14, ((0x0747c000 // 1024) - 1) << 8)
             if cmd == 9:
                 # R2 with CRC stripped. Only RESPONSE2[31:24] has TRAN_SPEED.
                 put(mmc + 0x18, (speed << 24) | 0x123400)
-                put(mmc + 0x1c, 0x00901200)
+                put(mmc + 0x1c, 0x00401200 if sd else 0x00901200)
             irq = 1
-            if cmd in (8, 17):
+            if cmd == 17 or (cmd == 8 and not sd):
                 assert value & 0xffff == 0x10  # PIO read, no DMA
                 assert reg(0x04) == 0x10200
                 lba = reg(0x08)
@@ -380,6 +414,10 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, io, begin=start, end=end)
     cpu.emu_start(base, entry, count=32_000_000 if stream or stage else 6_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == entry
+    if sd in ("absent", "gated", "unpowered", "timeout", "wrong-dt"):
+        assert not commands and not reads and not clocks
+        assert cpu.mem_read(entry, len(kernel)) == kernel
+        return depth
     if fault == "read":
         assert reads == expected[:1]
     elif check_file:
@@ -404,7 +442,8 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
             assert len(extra) <= 256
     else:
         assert reads == ([] if fault else expected), reads
-    assert commands == [0, 1, 2, 3, 9, 7, 13, 8] + [17] * len(reads)
+    identify = [0, 8, 55, 41, 2, 3, 9, 7, 13] if sd else [0, 1, 2, 3, 9, 7, 13, 8]
+    assert commands == identify + [17] * len(reads), commands
     change = []
     if switch:
         change = [0, 0x0401] if fault == "clock" else [0, 0x0401, 0x0405]
@@ -424,7 +463,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         assert cpu.reg_read(UC_ARM_REG_R1) == 0x1234
         assert cpu.reg_read(UC_ARM_REG_R2) == dt
         assert cpu.mem_read(entry, len(kernel)) == kernel
-        assert int(trace[21], 16) == int(not fault)
+        assert int(trace[21], 16) == (2 if stuck_reset else int(not fault))
         assert int(trace[30], 16) == speed
         assert int(trace[31], 16) == int(switch and fault != "clock")
         assert trace[35:40] == [b"--------"] * 5
@@ -440,7 +479,8 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     if fault in ("clock", "area"):
         assert sector not in result and b"00000000 00000008 00000002" in result
     elif fault == "read":
-        assert sector not in result and b"00000000 00000011 00608021" in result
+        status = b"00000002" if stuck_reset else b"00000000"
+        assert sector not in result and status + b" 00000011 00608021" in result
     elif fault == "ext":
         assert sector not in result and b"00000000 00000008 00608021" in result
     elif stage_fault:
@@ -487,10 +527,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("label", nargs="?", default="APP")
+    parser.add_argument("--sd", action="store_true", help="exercise removable SD on a stage pair")
     parser.add_argument("--fast", action="store_true", help="expect the fast-emmc feature")
     args = parser.parse_args()
     tree = sections(args.directory / "control.img")[1]
     depth = max(check(args, fault) for fault in (None, "ext", "read"))
+    depth = max(depth, check(args, "read", stuck_reset=True))
+    if args.sd:
+        for case in ("absent", "unpowered", "gated", "present"):
+            depth = max(depth, check(args, sd=case))
+        depth = max(depth, check(args, "read", sd="present"), check(args, sd="wrong-dt"), check(args, sd="timeout"))
+        print("SDHC selection, removal, power, clock, read failure and host isolation verified")
     if args.fast:
         depth = max(depth, check(args, "clock"), check(args, "area"))
         for speed in (0x69, 0xff):

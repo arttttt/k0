@@ -59,3 +59,116 @@ fn protects_the_full_staged_span_and_limits_its_size() {
     let result = memory::plan(IMAGE, TREE, INITRD, oversized);
     assert_eq!(result, Err(Error::NoSpace));
 }
+
+#[path = "../src/board/mocha/args.rs"]
+mod args;
+
+#[test]
+fn firmware_arguments_and_package_match_the_physical_profile() {
+    #[cfg(feature = "stage")]
+    assert_eq!(memory::VERIFY_TIMEOUT_US, 120_000_000);
+    let map = memory::MEMORY;
+    let fb = memory::FRAMEBUFFER;
+    let args = format!(
+        "mem=2006M@{}M lp0_vec=2896@0xfdfff000 androidboot.serialno=Test tegra_fbmem={}@{:#x}",
+        map.ram_start >> 20,
+        fb.end - fb.start,
+        fb.start
+    );
+    let command = "rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet";
+    assert!(args::compose(command, &args, &mut [0; 512]).is_some());
+    let board = include_str!("../src/board/mocha/board.mk");
+    assert!(board.contains(&format!("INITRD_BASE := {:#x}", memory::USB_INITRD.start)));
+    assert!(board.contains(&format!("PAYLOAD_BASE := {:#x}", IMAGE.start)));
+    assert_eq!(memory::USB_INITRD.end, TREE.start);
+    assert!(board.contains(&format!("ZIMAGE_WORKSPACE := {}", memory::ZIMAGE_WORKSPACE)));
+}
+
+#[test]
+fn invalid_window_cannot_grant_physical_memory() {
+    let image = k0::boot::Image {
+        start: IMAGE.start,
+        end: IMAGE.end,
+    };
+    let check =
+        |m: &k0::boot::MemoryMap| m.check(&image, IMAGE.start + 8192, TREE.start, memory::RESERVED);
+    assert!(check(&memory::MEMORY).is_ok());
+    let mut m = memory::MEMORY;
+    for window in [
+        0..8,
+        m.ram_start..m.ram_start,
+        m.image_limit..m.image_limit + 8,
+        m.staging.start + 1..m.staging.end,
+        m.staging.start..m.staging.end - 1,
+    ] {
+        m.staging = window;
+        assert!(check(&m).is_err());
+    }
+    let mut m = memory::MEMORY;
+    assert!(
+        m.check(
+            &image,
+            IMAGE.start + 8192,
+            TREE.start,
+            &[0x83ff_fff8..0x8400_0008, 0x9000_0000..0x9000_1000]
+        )
+        .is_err()
+    );
+    assert!(
+        m.check(
+            &image,
+            IMAGE.start + 8192,
+            TREE.start,
+            &[memory::MEMORY.staging]
+        )
+        .is_err()
+    );
+    assert!(
+        m.check(
+            &image,
+            IMAGE.start + 8192,
+            TREE.start,
+            &[memory::FRAMEBUFFER, 0x8000_0000..0x8000_0000]
+        )
+        .is_err()
+    );
+    assert!(
+        m.check(
+            &image,
+            IMAGE.start + 8192,
+            TREE.start,
+            &[memory::FRAMEBUFFER, 0x7fff_0000..0x8000_0000]
+        )
+        .is_err()
+    );
+    assert!(
+        m.check(
+            &image,
+            IMAGE.start + 8192,
+            TREE.start,
+            &[memory::FRAMEBUFFER, 0xfcff_0000..0xff00_0000]
+        )
+        .is_err()
+    );
+    assert!(check(&m).is_ok());
+    m.firmware_start = m.image_limit - 1;
+    assert!(check(&m).is_err());
+    m = memory::MEMORY;
+    m.ram_start = 0;
+    m.staging = 0..0x8000_0000;
+    assert!(check(&m).is_err());
+    m.staging.end -= 8;
+    assert!(check(&m).is_ok());
+    m.ram_start = m.image_limit;
+    assert!(check(&m).is_err());
+}
+
+#[test]
+fn firmware_ram_limit_is_stricter_than_linux_and_excludes_lp0() {
+    const MIB: u32 = 1 << 20;
+    let base = memory::MEMORY.ram_start;
+    let linux_end = base + 2006 * MIB;
+    assert_eq!(memory::MEMORY.firmware_start + 6 * MIB, linux_end);
+    let lp0 = 0xfdff_f000..0xfdff_f000 + 2896;
+    assert!(linux_end <= lp0.start && lp0.end < 0xfe00_0000);
+}

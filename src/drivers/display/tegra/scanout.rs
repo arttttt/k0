@@ -1,5 +1,5 @@
 //! Adopt a running linear, unscaled window A and switch it at a frame boundary.
-use super::{BACKGROUND, Display, ENABLE, HEADER, OPTIONS, WINDOW_A, active, commit};
+use super::{BACKGROUND, Display, ENABLE, HEADER, OPTIONS, WINDOW_A, active, commit, window};
 use crate::drivers::{Registers, Timer, display::Frame};
 
 const GENERAL_AND_A: u32 = 3;
@@ -47,20 +47,26 @@ impl Window {
         })
     }
 
+    fn registers(self) -> [(usize, u32); 5] {
+        [
+            (window::POSITION, self.position),
+            (window::SIZE, self.size),
+            (window::PRESCALED_SIZE, self.prescaled),
+            (window::LINE_STRIDE, self.stride),
+            (window::START_ADDR, self.address),
+        ]
+    }
+
     fn program(self, dc: &impl Registers) {
-        dc.write(4 * 0x704, self.position);
-        dc.write(4 * 0x705, self.size);
-        dc.write(4 * 0x706, self.prescaled);
-        dc.write(4 * 0x70a, self.stride);
-        dc.write(4 * 0x800, self.address);
+        for (reg, value) in self.registers() {
+            dc.write(4 * reg, value);
+        }
     }
 
     fn matches(self, dc: &impl Registers) -> bool {
-        active(dc, 4 * 0x704) == self.position
-            && active(dc, 4 * 0x705) == self.size
-            && active(dc, 4 * 0x706) == self.prescaled
-            && active(dc, 4 * 0x70a) == self.stride
-            && active(dc, 4 * 0x800) == self.address
+        self.registers()
+            .into_iter()
+            .all(|(reg, value)| active(dc, 4 * reg) == value)
     }
 }
 
@@ -72,13 +78,13 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         if !self.continuous() || active(dc, BACKGROUND) != 0 || dc.read(BACKGROUND) != 0 {
             return None;
         }
-        for selector in [0x20, 0x40] {
+        for selector in [window::SELECT_B, window::SELECT_C] {
             dc.write(HEADER, selector);
             if active(dc, OPTIONS) & ENABLE != 0 || dc.read(OPTIONS) & ENABLE != 0 {
                 return None;
             }
         }
-        dc.write(HEADER, 0x10);
+        dc.write(HEADER, window::SELECT_A);
         let state = WINDOW_A.map(|reg| active(dc, 4 * reg));
         if state != WINDOW_A.map(|reg| dc.read(4 * reg)) {
             return None;

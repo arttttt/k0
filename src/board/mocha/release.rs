@@ -1,5 +1,5 @@
 //! Select Linux inputs only after authenticating the complete release.
-use super::{args, emmc::Emmc, memory, tree};
+use super::{args, card::Card, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
 use k0::{
@@ -56,7 +56,7 @@ fn reserve(ram: EntryMemory<'_>, initrd: Range<u32>, mut sizes: [u32; 3]) -> Opt
 impl Job<'_, '_> {
     pub fn check<R: Port, T: Timer>(
         mut self,
-        emmc: Emmc<'_, '_, R, T>,
+        card: Card<'_, '_, R, T>,
         timer: &T,
     ) -> Result<Checked, Failure> {
         let firmware = self.request.bootargs.ok_or(Failure::Fetch)?;
@@ -68,7 +68,7 @@ impl Job<'_, '_> {
             kernel_version: self.request.kernel_version,
         };
         let start;
-        let expired = |since| timer.now().wrapping_sub(since) >= 120_000_000;
+        let expired = |since| timer.now().wrapping_sub(since) >= memory::VERIFY_TIMEOUT_US;
         #[cfg(feature = "split")]
         let mut record = [0; 512];
         let mut prepared = if self.source.member().is_none() {
@@ -76,9 +76,21 @@ impl Job<'_, '_> {
             return Err(Failure::Fetch);
             #[cfg(feature = "split")]
             {
-                let kit_sha256 = self.request.kit_sha256.as_ref().ok_or(Failure::Fetch)?;
-                let downloaded = emmc
+                let kit_sha256 = self.request.kit_sha256.as_ref();
+                let downloaded = card
                     .read(|disk| {
+                        if self.request.signed_plan {
+                            return k0::loader::release::plan::fetch(
+                                disk,
+                                self.source,
+                                policy,
+                                &mut record,
+                                |sizes| reserve(self.ram, self.initrd.clone(), sizes),
+                            );
+                        }
+                        let Some(kit_sha256) = kit_sha256 else {
+                            return Ok(None);
+                        };
                         k0::loader::release::split::fetch(
                             disk,
                             self.source,
@@ -97,7 +109,7 @@ impl Job<'_, '_> {
                     .ok_or(Failure::Verify)?
             }
         } else {
-            let downloaded = emmc
+            let downloaded = card
                 .read(|disk| {
                     fetch(disk, self.source, self.request.manifest, policy, |size| {
                         self.ram.archive(size)
@@ -117,8 +129,8 @@ impl Job<'_, '_> {
         let [kernel, _, dt] = buffers.starts;
         let initrd = match self.request.mode {
             ReleaseMode::Inspect | ReleaseMode::Kit => buffers.ramdisk(),
-            ReleaseMode::UsbControl => (self.initrd.start == 0x8200_0000
-                && self.initrd.end <= 0x8340_0000)
+            ReleaseMode::UsbControl => (self.initrd.start == memory::USB_INITRD.start
+                && self.initrd.end <= memory::USB_INITRD.end)
                 .then_some(self.initrd),
         };
         let mut command = [0; 512];

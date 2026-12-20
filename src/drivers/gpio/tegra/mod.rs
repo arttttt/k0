@@ -19,6 +19,17 @@ pub struct Sample {
 }
 
 impl Sample {
+    pub fn input(self) -> Option<bool> {
+        const INPUT_ENABLE: u32 = 1 << 5;
+        const GPIO: u32 = 1;
+        const OUTPUT_ENABLE: u32 = 1 << 1;
+        const HIGH: u32 = 1 << 3;
+        (self.mux != u32::MAX
+            && self.mux & INPUT_ENABLE != 0
+            && self.gpio & (GPIO | OUTPUT_ENABLE) == GPIO)
+            .then_some(self.gpio & HIGH != 0)
+    }
+
     /// The latch is meaningful only on a driven GPIO. The input receiver
     /// can be disabled, so this is not a measurement of the pin voltage.
     pub fn output(self) -> Option<bool> {
@@ -35,6 +46,10 @@ impl Sample {
 }
 
 impl Pin {
+    pub const fn number(self) -> u32 {
+        self.port as u32 * 8 + self.bit as u32
+    }
+
     fn port_offset(self) -> usize {
         const PORTS_PER_BANK: usize = 4;
         const BANK_STRIDE: usize = 0x100;

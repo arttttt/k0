@@ -4,7 +4,22 @@ use core::ops::Range;
 use k0::boot::placement::{self, Error, Placement};
 
 // Keep the low 64 MiB free of staged payloads for kernel decompression.
-pub(crate) const STAGING: Range<u32> = 0x8400_0000..0x8800_0000;
+const RAM: Range<u32> = 0x8000_0000..0xfd00_0000;
+pub(super) const FRAMEBUFFER: Range<u32> = 0xad01_2000..0xad01_2000 + 25_296_896;
+pub(crate) const MEMORY: k0::boot::MemoryMap = k0::boot::MemoryMap {
+    ram_start: RAM.start,
+    firmware_start: RAM.end,
+    image_limit: RAM.start + 128 * 1024 * 1024,
+    staging: RAM.start + 64 * 1024 * 1024..RAM.start + 128 * 1024 * 1024,
+};
+// Keep the profile value free of absolute pointers in the relocatable image.
+pub(crate) const RESERVED: &[Range<u32>] = &[FRAMEBUFFER];
+#[cfg(any(test, feature = "verify"))]
+pub(super) const USB_INITRD: Range<u32> = 0x8200_0000..0x8340_0000;
+#[cfg(feature = "stage")]
+pub(super) const VERIFY_TIMEOUT_US: u32 = 120_000_000;
+#[cfg(any(test, all(feature = "ext4", feature = "android")))]
+pub(super) const ZIMAGE_WORKSPACE: u32 = 128 * 1024;
 
 /// The incoming image covers k0, its stack and the embedded kernel.
 /// All firmware inputs remain live until the external boot is ready.
@@ -15,11 +30,8 @@ pub(super) fn plan(
     initrd: Range<u32>,
     sizes: [u32; 3],
 ) -> Result<Placement, Error> {
-    const RAM: Range<u32> = 0x8000_0000..0xfd00_0000;
-    const FRAMEBUFFER: Range<u32> = 0xad01_2000..0xad01_2000 + 25_296_896;
     // ARM zImage writes BSS, a 4 KiB stack and up to 64 KiB of heap
     // above its last file byte. See docs/mocha.md for the tested profile.
-    const ZIMAGE_WORKSPACE: u32 = 128 * 1024;
     const TREE_EXTRA: u32 = 16 * 1024;
     let live = [image, tree, initrd, FRAMEBUFFER];
     for (i, range) in live.iter().enumerate() {
@@ -32,5 +44,5 @@ pub(super) fn plan(
             }
         }
     }
-    placement::plan(STAGING, sizes, &live, ZIMAGE_WORKSPACE, TREE_EXTRA)
+    placement::plan(MEMORY.staging, sizes, &live, ZIMAGE_WORKSPACE, TREE_EXTRA)
 }

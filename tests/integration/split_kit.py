@@ -57,6 +57,11 @@ def main(args, tmp):
     trial = Kit("trial", 2, key, original, trial_archive(archive))
     install_trial(tmp, key, working, trial)
     assert working.digest != trial.digest and working.record_digest(tmp) != trial.record_digest(tmp)
+    if args.control:
+        from plan_boot import check_plans
+        check_plans(tmp, args.control, key, working, trial)
+        if args.plans_only:
+            return
     kits = working, trial
     for kit in kits:
         # Keep valid ZIPs beside both kits. A split request must never read them.
@@ -236,8 +241,14 @@ def main(args, tmp):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
-    parser.add_argument("mkbootimg", type=Path)
+    parser.add_argument("mkbootimg", nargs="?", type=Path)
+    parser.add_argument("--plans-only", action="store_true")
+    parser.add_argument("--control", type=Path, help="plain local RAM control instead of a kernel checkout")
     args = parser.parse_args()
-    args.build, args.mkbootimg = args.build.resolve(), args.mkbootimg.resolve()
+    args.build = args.build.resolve()
+    if bool(args.mkbootimg) == bool(args.control):
+        parser.error("supply exactly one mkbootimg path or --control")
+    if args.mkbootimg:
+        args.mkbootimg = args.mkbootimg.resolve()
     with tempfile.TemporaryDirectory() as work:
         main(args, Path(work))

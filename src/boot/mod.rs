@@ -1,4 +1,5 @@
 //! Physical ranges use an exclusive upper bound.
+use core::ops::Range;
 
 #[cfg(feature = "stage")]
 pub mod buffers;
@@ -13,6 +14,7 @@ pub enum Error {
     Kernel,
     Tree,
     Scanout,
+    Recovery,
 }
 
 /// Passed by the architecture entry code.
@@ -27,12 +29,33 @@ pub struct MemoryMap {
     pub ram_start: u32,
     pub image_limit: u32,
     pub firmware_start: u32,
+    pub staging: Range<u32>,
 }
 
 impl MemoryMap {
     /// Returns the kernel length and the maximum non-overlapping DTB length.
-    pub fn check(&self, image: &Image, kernel: u32, dtb: u32) -> Result<(usize, u32), Error> {
-        if image.start < self.ram_start
+    pub fn check(
+        &self,
+        image: &Image,
+        kernel: u32,
+        dtb: u32,
+        reservations: &[Range<u32>],
+    ) -> Result<(usize, u32), Error> {
+        let window = &self.staging;
+
+        if self.ram_start >= self.image_limit
+            || window.start < self.ram_start
+            || window.is_empty()
+            || window.end > self.image_limit
+            || (window.start | window.end) & 7 != 0
+            || window.end - window.start > i32::MAX as u32
+            || reservations.iter().any(|reserved| {
+                reserved.is_empty()
+                    || reserved.start < self.ram_start
+                    || reserved.end > self.firmware_start
+                    || (window.start < reserved.end && reserved.start < window.end)
+            })
+            || image.start < self.ram_start
             || image.end > self.image_limit
             || self.image_limit > self.firmware_start
         {
@@ -84,12 +107,13 @@ mod tests {
             ram_start: 0x1000,
             image_limit: 0x4000,
             firmware_start: 0x8000,
+            staging: 0x3000..0x4000,
         };
         let image = Image {
             start: 0x2000,
             end: 0x4000,
         };
-        let check = |dt| map.check(&image, 0x3000, dt);
+        let check = |dt| map.check(&image, 0x3000, dt, &[]);
         assert_eq!(check(0x1000), Ok((4096, 4096)));
         assert_eq!(check(0x4000), Ok((4096, 16384)));
         assert_eq!(check(0xff8), Err(Error::Address));
@@ -99,7 +123,7 @@ mod tests {
             start: 0x2000,
             end: 0x4001,
         };
-        assert_eq!(map.check(&outside, 0x3000, 0x1000), Err(Error::Image));
+        assert_eq!(map.check(&outside, 0x3000, 0x1000, &[]), Err(Error::Image));
     }
 
     #[test]

@@ -8,8 +8,8 @@ For packaging and verification see the [RAM boot procedure](../tools/mocha/READM
 
 ```text
 ARM _start
-  ├─ board_main                         constructs Firmware once
-  │   └─ board::start(entry)            selects the board's MemoryMap
+  ├─ board_main                         binds the selected memory profile once
+  │   └─ board::start(entry)            composes the board peripherals
   │       └─ entry.prepare(...)         validates RAM, zImage and DTB
   │           ├─ describe(tree)         resolves the eMMC controller
   │           ├─ request::parse         validates inputs and optional outputs
@@ -156,7 +156,7 @@ The [Mocha port](../src/board/mocha/mod.rs) requests eMMC from the
 | --- | --- | --- |
 | SDMMC1 | Wi-Fi over SDIO | None |
 | SDMMC2 | Disabled | None |
-| SDMMC3 | microSD slot | None |
+| SDMMC3 | microSD slot | Optional read-only SDHC, requires inherited power and clock |
 | SDMMC4 | Soldered eMMC | PIO when available |
 
 The [Tegra124 adapter](../src/hardware/soc/tegra124/sdmmc.rs) accepts a
@@ -205,3 +205,65 @@ code it checks that the MMU and data cache are off, issues barriers and
 invalidates the instruction cache. Linux receives zero in r0, the
 machine ID in r1 and the edited DTB address in r2, following the
 [ARM Linux entry protocol](https://docs.kernel.org/arch/arm/booting.html).
+
+### Storage session failure
+
+A failed transfer returns its cause and a separate reset result. Trace
+word 21 is 1 on success, 0 on ordinary failure and 2 when the host never
+acknowledged CMD/DAT reset. Initialization after the first configuration
+write uses the same cleanup. The single-use PIO session cannot retry or
+publish a downloaded image on either failure. No DMA addresses are armed.
+The embedded fallback can still start and Linux must initialize its own
+host. This policy does not cover future bus-master transfers.
+
+The firmware reports 2006 MiB starting at 0x80000000, ending at
+0xfd600000. k0 stops its usable range 6 MiB earlier at 0xfd000000,
+keeping a conservative margin including ramoops and the firmware
+reservations at 0xfd400000 and 0xfd4c0000. The LP0 vector at 0xfdfff000
+lies above both limits.
+
+### Optional microSD
+
+Build with `MODULES="sd stage"` for a staging probe or add `sd` to an
+existing handoff build. In the firmware tree put `k0,boot-device = "sd";`
+beside the existing `k0,boot-source` in /chosen. Omitting the device
+keeps eMMC. An unknown device, a repeated property or requesting SD
+without the module rejects the request before modifying probe outputs.
+
+Mocha uses the enabled SDMMC3 node with four data pins and CAR clock
+and reset ID 69. The driver requires an inherited 51 MHz source,
+an already powered 3.3 V socket, PV2 low and PR0 driven high. It never
+switches supplies or selects SDMMC1. On a missing or unusable card it
+does not try the eMMC partition with the same name. SD v2 high capacity
+cards with default TRAN_SPEED 0x32 start at 398 kHz, then switch to
+6.375 MHz after selection. Identification alone would take over 190 s
+to read a 9.7 MB kit, exceeding the 60 s session limit. The hardware
+data timeout must already be set to 0xe. SD uses one-bit PIO and the same ReadBlocks,
+GPT and loader interfaces as eMMC. Byte-addressed cards are unsupported.
+The DT uses GPIO flags 0. The model assumes insertion
+pulls PV2 low and also requires SDHCI insertion and stability. The
+inserted level and EBT setup with a card remain unverified. In all 21
+available firmware traces the SDMMC3 gate was off. k0 refuses that
+state. It checks the host voltage selection, signaling and PR0 only.
+It cannot measure the rails or enable vmmc, which is shared with eMMC.
+Only the model has transferred data from SD. Test with
+`python3 -B tests/integration/emmc.py "$PAIR" --sd` on a stage pair.
+
+### Stock fastboot recovery
+
+For ordinary full-kit handoff only, add `k0,on-failure = "bootloader";`
+to /chosen. A missing source, failed verification or failed kit preparation
+requests the Tegra bootloader reboot mode. k0 preserves unrelated scratch
+bits, verifies the write, then requests one PMC reset. If a mode is already
+pending or reset fails, execution stops. This assumes EBT honors bootloader
+mode, as tested on Mocha. An invalid incoming DT or a failure before
+parsing the request still stops at entry. USB controls and probes must
+omit this property. Without it the existing embedded fallback remains.
+
+For a manual recovery from power-off, hold Volume Down and Power and
+check `fastboot devices` over USB. The automatic path was checked from
+stock fastboot using a RAM-only image with a nonexistent APP kit. The same
+serial disappeared and returned in 2.7 s, answering `getvar product` with
+Mocha. Neither a visible screen nor UART was needed for this check.
+Use `tests/integration/recovery.py CONTROL K0_BIN` for the ARM failure
+and pending-mode checks. The test only creates an image with `--image`.

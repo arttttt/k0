@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 
 pub mod manifest;
 #[cfg(feature = "split")]
+pub mod plan;
+#[cfg(feature = "split")]
 pub mod split;
 
 pub struct Policy<'a> {

@@ -157,7 +157,7 @@ pub fn idle(dc: &impl Registers) -> bool {
     {
         return false;
     }
-    let empty = [0x10, 0x20, 0x40].into_iter().all(|selector| {
+    let empty = super::window::SELECTORS.into_iter().all(|selector| {
         dc.write(HEADER, selector);
         dc.read(OPTIONS) == 0 && active(dc, OPTIONS) == 0
     });
@@ -242,7 +242,7 @@ fn run<'a, R: Registers>(
             presentation_error,
         })
     };
-    dc.write(HEADER, 0x10);
+    dc.write(HEADER, super::window::SELECT_A);
     dc.write(EVENTS, events | WATCH);
     for (reg, value) in WINDOW_A.into_iter().zip(setup.window) {
         dc.write(4 * reg, value);

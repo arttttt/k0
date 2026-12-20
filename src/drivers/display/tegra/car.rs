@@ -3,15 +3,9 @@
 //! DSIA_LP and DSIB_LP in W only have gates.
 use crate::drivers::Registers;
 
-pub const RESET_L: usize = 0x04;
-pub const RESET_H: usize = 0x08;
-pub const RESET_U: usize = 0x0c;
-pub const GATES_L: usize = 0x10;
-pub const GATES_H: usize = 0x14;
-pub const GATES_U: usize = 0x18;
-pub const GATES_W: usize = 0x364;
-pub const SET_L: usize = 0x320;
-pub const CLEAR_L: usize = 0x324;
+pub use crate::drivers::clock::tegra124::{
+    CLEAR_L, GATES_H, GATES_L, GATES_U, GATES_W, RESET_H, RESET_L, RESET_U, SET_L, enabled, live,
+};
 pub const HOST1X: u32 = 1 << 28;
 pub const DISP1: u32 = 1 << 27;
 pub const DSIA: u32 = 1 << 16;
@@ -32,15 +26,6 @@ pub fn display_source(car: &impl Registers) -> u32 {
 pub fn display_uses_plld(car: &impl Registers) -> bool {
     const PLLD_OUT0: u32 = 2;
     display_source(car) == PLLD_OUT0
-}
-
-pub fn enabled(car: &impl Registers, reg: usize, mask: u32) -> bool {
-    let value = car.read(reg);
-    value != u32::MAX && value & mask == mask
-}
-
-pub fn live(car: &impl Registers, gates: usize, reset: usize, mask: u32) -> bool {
-    enabled(car, gates, mask) && car.read(reset) & mask == 0
 }
 
 // Shared PLLD_BASE and PLLP_BASE fields.

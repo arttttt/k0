@@ -10,6 +10,7 @@
 //! keep the pair out of service until the owner has quiesced or reset the
 //! hardware. Powering down or changing pad selection during a timed-out
 //! calibration would race the engine.
+use super::dsi::{self, host};
 use crate::drivers::{Registers, Timer};
 
 const CALIBRATION_SETTLE_US: u32 = 75;
@@ -96,23 +97,20 @@ fn check_entry(io: &impl Registers) -> Result<(), Error> {
 
 fn check_host(io: &impl Registers, group: Group) -> Result<(), Error> {
     // POWER_CONTROL, CONTROL, TRIGGER and GANGED_MODE_CONTROL.
-    for reg in [0x0b, 0x10, 0x13, 0x53] {
+    for reg in [dsi::POWER, dsi::CONTROL, host::TRIGGER, dsi::GANGED] {
         if read(io, reg * 4)? != 0 {
             return Err(Error::HostActive(group));
         }
     }
     // IDLE is not required on a powered-down host. Reject FIFO faults
     // and unread responses left by a previous user.
-    if read(io, 4 * 0x15)? & 0x31f != 0 {
+    if read(io, 4 * dsi::STATUS)? & (dsi::FIFO_FAULT | host::RX_COUNT) != 0 {
         return Err(Error::HostActive(group));
     }
-    let pads = [
-        read(io, 4 * 0x4b)?,
-        read(io, 4 * 0x4f)?,
-        read(io, 4 * 0x50)?,
-        read(io, 4 * 0x51)?,
-        read(io, 4 * 0x52)?,
-    ];
+    let mut pads = [0; 5];
+    for (pad, reg) in pads.iter_mut().zip(host::PAD_CONTROL) {
+        *pad = read(io, 4 * reg)?;
+    }
     if pads != [0; 5] && pads != [0x010f_010f, 0, 0, 0x1000_0000, 0] {
         return Err(Error::HostActive(group));
     }
@@ -140,13 +138,8 @@ fn power_bias(io: &impl Registers) -> Result<(), Error> {
 
 fn prepare_pads(io: &impl Registers, group: Group) -> Result<(), Error> {
     // DSI_PAD_CONTROL_0..4, slew up/down 7, LP up/down 1, pre-emphasis 3.
-    for (reg, value) in [
-        (0x4b, 0),
-        (0x4f, 0),
-        (0x50, 0x0007_7110),
-        (0x51, 0x3333),
-        (0x52, 0),
-    ] {
+    const PAD_VALUES: [u32; 5] = [0, 0, 0x0007_7110, 0x3333, 0];
+    for (reg, value) in host::PAD_CONTROL.into_iter().zip(PAD_VALUES) {
         io.write(4 * reg, value);
         if read(io, 4 * reg)? != value {
             return Err(Error::HostPads(group));

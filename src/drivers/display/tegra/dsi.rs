@@ -39,6 +39,7 @@ pub mod host {
     // Word indices, as in the read-only register group.
     pub const HOST: usize = 0x0f;
     pub const TRIGGER: usize = 0x13;
+    pub const PAD_CONTROL: [usize; 5] = [0x4b, 0x4f, 0x50, 0x51, 0x52];
     pub const TALLY: usize = 0x46;
     pub const HOST_SETTLE_US: u32 = 5_000;
     pub const RESET_HOLD_US: u32 = 300;
