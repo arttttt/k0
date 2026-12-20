@@ -43,3 +43,23 @@ pub(crate) fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
     }
     crc
 }
+
+#[cfg(any(feature = "verify", feature = "fastboot"))]
+pub(crate) struct Bytes<'a>(pub(crate) &'a [u8]);
+
+#[cfg(any(feature = "verify", feature = "fastboot"))]
+impl ReadAt for Bytes<'_> {
+    type Error = ();
+    fn size(&self) -> u32 {
+        self.0.len() as u32
+    }
+    fn read_at(&mut self, offset: u32, out: &mut [u8]) -> Result<(), ()> {
+        let data = self
+            .0
+            .get(offset as usize..)
+            .and_then(|b| b.get(..out.len()))
+            .ok_or(())?;
+        out.copy_from_slice(data);
+        Ok(())
+    }
+}

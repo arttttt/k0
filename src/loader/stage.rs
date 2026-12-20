@@ -7,7 +7,7 @@ use crate::{
     storage::{ReadAt, ReadBlocks, gpt},
 };
 
-pub(super) const LIMIT: u32 = 20 * 1024 * 1024;
+pub(crate) const LIMIT: u32 = 20 * 1024 * 1024;
 
 pub(super) fn copy<'a, R: ReadAt>(
     image: &mut R,
@@ -85,4 +85,17 @@ pub fn read<'a, D: ReadBlocks>(
         Err(_) => Ok(None),
         Ok(data) => Ok(data),
     }
+}
+
+/// Accept only a legacy Android layout from an already authenticated
+/// download. Reuse section placement, zImage, ramdisk and DT checks.
+#[cfg(feature = "fastboot")]
+pub fn downloaded<'a>(
+    image: &[u8],
+    reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
+) -> Option<Buffers<'a>> {
+    if image.len() > LIMIT as usize {
+        return None;
+    }
+    copy(&mut crate::storage::Bytes(image), reserve).ok()?
 }

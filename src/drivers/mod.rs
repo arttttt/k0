@@ -17,6 +17,8 @@ pub mod pmic;
 pub mod power;
 #[cfg(feature = "handoff")]
 pub mod reset;
+#[cfg(feature = "fastboot")]
+pub mod usb;
 
 pub trait Registers {
     fn read(&self, offset: usize) -> u32;

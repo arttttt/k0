@@ -7,7 +7,7 @@ MODULES ?=
 else
 MODULES ?= storage display
 endif
-ifneq ($(filter-out storage display logo panel ext4 zip android fast-emmc sd stage verify handoff split trial-model,$(MODULES)),)
+ifneq ($(filter-out storage display logo panel ext4 zip android fast-emmc sd stage verify handoff split trial-model fastboot,$(MODULES)),)
 $(error Unknown module in MODULES=$(MODULES))
 endif
 FEATURES := $(sort $(MODULES))

@@ -5,7 +5,7 @@ use crate::{
     config::source::BootSource,
     formats::{android, zip},
     fs,
-    storage::{ReadAt, ReadBlocks, gpt},
+    storage::{Bytes, ReadAt, ReadBlocks, gpt},
 };
 use sha2::{Digest, Sha256};
 
@@ -106,24 +106,6 @@ pub fn fetch<'a, D: ReadBlocks>(
         expected: signed.sha256,
         archive: bytes,
     }))
-}
-
-struct Bytes<'a>(&'a [u8]);
-
-impl ReadAt for Bytes<'_> {
-    type Error = ();
-    fn size(&self) -> u32 {
-        self.0.len() as u32
-    }
-    fn read_at(&mut self, offset: u32, out: &mut [u8]) -> Result<(), ()> {
-        let data = self
-            .0
-            .get(offset as usize..)
-            .and_then(|b| b.get(..out.len()))
-            .ok_or(())?;
-        out.copy_from_slice(data);
-        Ok(())
-    }
 }
 
 fn digest(bytes: &[u8], expired: impl Fn() -> bool) -> Option<[u8; 32]> {
