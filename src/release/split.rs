@@ -1,8 +1,8 @@
 //! Signed, fixed-layout kit. Read each section directly into its final grant.
 use super::{Policy, Prepared, digest};
 use crate::{
+    config::source::BootSource,
     fs, manifest,
-    source::BootSource,
     stage::{self, Buffers},
     storage::{ReadAt, ReadBlocks, gpt},
 };

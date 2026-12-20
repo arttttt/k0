@@ -1,8 +1,8 @@
 //! Verify a signed release and extract the selected image from that same copy.
 use crate::{
+    config::source::BootSource,
     formats::zip,
     fs, manifest,
-    source::BootSource,
     stage::{self, Buffers},
     storage::{ReadAt, ReadBlocks, gpt},
 };

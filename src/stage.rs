@@ -1,8 +1,8 @@
 //! Copy one selected image into caller-owned memory. No execution decision.
 use crate::{
+    config::source::BootSource,
     formats::{android, zip},
     fs, linux,
-    source::BootSource,
     storage::{ReadAt, ReadBlocks, gpt},
 };
 use sha2::{Digest, Sha256};

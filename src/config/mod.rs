@@ -1,0 +1,2 @@
+//! Boot configuration independent of the transport that supplies it.
+pub mod source;

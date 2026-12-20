@@ -1,6 +1,6 @@
 //! Walk a trusted firmware tree, then change the marker only after validation.
 use crate::boot::Error;
-use crate::source::BootSource;
+use crate::config::source::BootSource;
 use core::ops::Range;
 
 #[cfg(feature = "ext4")]
@@ -254,7 +254,7 @@ impl Fields {
             #[cfg(feature = "storage")]
             b"k0,partition" => {
                 let name = data.strip_suffix(&[0])?;
-                if self.label.is_some() || !crate::source::valid_label(name) {
+                if self.label.is_some() || !crate::config::source::valid_label(name) {
                     return None;
                 }
                 self.label = Some(offset..offset + name.len());

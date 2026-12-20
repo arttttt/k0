@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 use k0::{
+    config::source::BootSource,
     release::{self, Download, Policy},
-    source::BootSource,
     stage::Buffers,
     storage::{Block, ReadBlocks},
 };

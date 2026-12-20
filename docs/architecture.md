@@ -26,12 +26,12 @@ library
   drivers/i2c       → drivers::{Registers, Timer}
   drivers/pmic      → drivers::Timer, drivers/i2c
   drivers/backlight → drivers::Timer, drivers/i2c
-  linux             → boot, source, fs::valid_path (when enabled)
+  linux             → boot, config::source, fs::valid_path (when enabled)
   manifest          → ed25519-dalek, base64ct
-  release           → manifest, stage, storage, source, fs, formats::zip, sha2
-  release::split    → release, manifest, stage, storage, source, fs, ed25519-dalek
-  stage             → storage, source, fs, formats::{zip, android}, linux, sha2
-  source            → fs::valid_path, formats::zip::valid_name (when enabled)
+  release           → manifest, stage, storage, config::source, fs, formats::zip, sha2
+  release::split    → release, manifest, stage, storage, config::source, fs, ed25519-dalek
+  stage             → storage, config::source, fs, formats::{zip, android}, linux, sha2
+  config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   formats::{zip, android} → storage::ReadAt
   boot, storage     → core
@@ -126,7 +126,7 @@ and the recovery object cannot issue panel commands.
 | Set physical addresses and check peripheral availability | [hardware/soc](../src/hardware/soc/) | Card commands, panel policy |
 | Choose available devices, RAM limits and connections | [board](../src/board/) | Register sequences, partition names |
 | Validate address ranges, lengths and overlap | [boot](../src/boot/) | Pointer dereferences, image formats |
-| Check a location independent of its transport | [source](../src/source.rs) | Device access, executing an image |
+| Check a location independent of its transport | [source](../src/config/source.rs) | Device access, executing an image |
 | Validate Linux images and expose bounded DTB fields | [linux](../src/linux/) | Disk reads, controller state |
 | Implement a controller or card protocol | [drivers](../src/drivers/) | GPT, paths, trace encoding |
 | Decode a bounded frame and program the display window | [drivers/display](../src/drivers/display/) | Physical RAM allocation, board wiring and image selection |
@@ -245,7 +245,7 @@ Use register models and hardware tests for those assumptions.
 
 ## Boot source and diagnostics
 
-[BootSource](../src/source.rs) holds an immutable partition label,
+[BootSource](../src/config/source.rs) holds an immutable partition label,
 absolute path and optional archive member. The DTB adapter decodes
 one string list and passes the fields to the constructor. An adapter
 for another configuration format can call the same constructor.

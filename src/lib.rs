@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod config;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod drivers;
 #[cfg(any(feature = "android", feature = "zip"))]
@@ -16,7 +17,6 @@ pub mod manifest;
 pub mod probe;
 #[cfg(feature = "verify")]
 pub mod release;
-pub mod source;
 #[cfg(feature = "stage")]
 pub mod stage;
 #[cfg(feature = "storage")]

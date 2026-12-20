@@ -3,6 +3,7 @@ use super::{args, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
 use k0::{
+    config::source::BootSource,
     drivers::{
         Timer,
         mmc::tegra::{Controller, Port},
@@ -10,7 +11,6 @@ use k0::{
     linux::{Verification, chosen},
     probe::{Trace, storage::with_disk},
     release::{Policy, fetch},
-    source::BootSource,
     stage::Buffers,
 };
 
