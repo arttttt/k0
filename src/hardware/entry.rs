@@ -47,10 +47,8 @@ impl EntryMemory<'_> {
         let words = unsafe {
             slice::from_raw_parts_mut(window.start as *mut MaybeUninit<u32>, count as usize)
         };
-        let (blocks, tail) = words.as_chunks_mut::<8>();
-        blocks.fill([MaybeUninit::new(fill); 8]);
-        tail.fill(MaybeUninit::new(fill));
-        // SAFETY: the blocks and the remaining tail cover every word.
+        words.fill(MaybeUninit::new(fill));
+        // SAFETY: fill initialized every word.
         Some(unsafe { words.assume_init_mut() })
     }
 }
