@@ -1,9 +1,3 @@
-Warning: truncated output (original token count: 10029)
-Total output lines: 814
-
-Warning: truncated output (original token count: 10120)
-Total output lines: 821
-
 # Temporary RAM boot on Xiaomi Mi Pad
 
 See the [build options](../../README.md#build) and
@@ -425,7 +419,19 @@ data = Path("out/release/public.der").read_bytes()
 assert len(data) == 44 and data[:12] == bytes.fromhex("302a300506032b6570032100")
 Path("out/release/public.raw").write_bytes(data[12:])
 PY
-export K0_PUBLIC_KEY="$PWD/out/release/public.r…29 tokens truncated…CE"
+export K0_PUBLIC_KEY="$PWD/out/release/public.raw"
+export K0_TEST_KEY="$K0_PUBLIC_KEY"
+export K0_TEST_MANIFEST="$RELEASE/components/kernel-1/latest.json"
+export K0_TEST_ARCHIVE="$RELEASE/components/kernel-1/kernel.zip"
+export MODULES="verify display fast-emmc"
+make host-test
+make lint ZIMAGE="$BUILD/zImage"
+make ZIMAGE="$BUILD/zImage"
+python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --acm \
+    --verify /kernels/kernel-1/latest.json \
+    --boot-source APP /kernels/kernel-1/kernel.zip boot.img
+python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
+python3 -B tests/integration/acm.py "out/probe/$NONCE"
 python3 -B tests/integration/emmc_tree.py "out/probe/$NONCE"
 python3 -B tests/integration/release.py "out/probe/$NONCE"
 ```
@@ -777,11 +783,18 @@ display trace reuses the storage slots.
 | --- | --- |
 | 0–6, 12–20 | Standard clock, DC and timer values. Unavailable DC slots remain blank. |
 | 7–11 | CAR reset H/U, W gates, PLLD base, APB MIPI pad selector |
-| 21–24 | PH3 reset, PI4 VSP, PS2 VSN, PBB4 backlight I/O. GPIO CNF, OE, OUT, IN in bits 0–3. Pad control begins at bit 8. |
+| 21–24 | PH3 reset, PI4 VSP, PS2 VSN, PBB4 backlight I/O. GPIO CNF, OE, OUT, IN in bits 0–3. Raw pinmux begins at bit 8. An unavailable sample stays blank. |
 | 25–30, 31–36 | DSI A and B. Each reports POWER, CONTROL, STATUS, ganged enable, first column and packed half widths. Both groups stay blank if access cannot be established. |
 | 37 | 1 for a matching running configuration. 0 means unknown, including stopped and inaccessible hardware. |
 | 38 | PLLD miscellaneous control |
 | 39 | LP clock source and divisor for A in the low half and B in the high half. Each half packs the source into bits 10–8 and the divisor into bits 7–0. |
+
+Slot 4 records PMC power status. Isolation clamps are checked separately.
+Slot 9 carries the LP gates in bits 19 and 20. Slot 39 records the source
+and divider fields even for a gated LP clock. Both DSI groups require a
+matching continuous mode in the entry and active DC banks, the DSIB pad
+route, accessible partitions, module clocks and locked PLLD. Reading
+these registers does not require the LP clocks used for panel commands.
 
 A high output latch only shows a requested level. This probe cannot
 read the Palmas supplies or establish that a panel is electrically off.

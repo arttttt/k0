@@ -21,7 +21,11 @@ binary
 library
   probe             → drivers, storage, fs, zip, android, linux
   drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
-  drivers/display   → drivers::{Registers, Timer}
+  drivers/display   → drivers::{Registers, Timer}, drivers/power
+  drivers/gpio      → drivers::Registers
+  drivers/i2c       → drivers::{Registers, Timer}
+  drivers/pmic      → drivers::Timer, drivers/i2c
+  drivers/backlight → drivers::Timer, drivers/i2c
   linux             → boot, source, fs::valid_path (when enabled)
   manifest          → ed25519-dalek, base64ct
   release           → manifest, stage, storage, source, fs, zip, sha2
@@ -75,6 +79,22 @@ borrow. The caller can lend it again after stopping video.
 - If the provider cannot establish the initial state, reject startup
   before the first write. Verify new wiring with a second implementation
   of the same contract in a host test.
+
+### Display diagnostics
+
+1. The [SoC adapter](../src/hardware/soc/tegra124/panel.rs) returns
+   individual GPIO samples. The board cannot write registers through a
+   sample. The adapter checks access again before reading DSI.
+2. [Mocha wiring](../src/board/mocha/pins.rs) maps each level to a
+   logical request using the same polarity as the output provider.
+   Each required input has a value or is unknown. A PMIC-backed supply
+   can supply a logical value without a GPIO sample.
+3. [Tegra display state](../src/drivers/display/tegra/state.rs) describes
+   named DC and link fields. The board specifies which host drives the
+   left half and combines the matching stream with its power requests.
+   No observation grants ownership of a supply.
+4. The [trace encoder](../src/probe/display.rs) alone orders these fields
+   into slots. Moving a field in a Rust structure cannot reorder the trace.
 
 ## Who owns each decision
 

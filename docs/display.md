@@ -21,7 +21,7 @@ k0 never dereferences the old address or writes into the old image.
 | Line stride register | `0x0c001800` | `0x00000800` | `0x0c001800` |
 
 1. [SoC access](../src/hardware/soc/tegra124/mod.rs) checks the display
-   domain, gates and resets. It temporarily ungates HOST1X if necessary.
+   domain, isolation clamps, gates and resets. It temporarily ungates HOST1X if necessary.
    The logo requires the two DSI clocks on and both hosts out of reset.
    This path does not probe the DSI hosts or send panel commands.
 2. [Scanout](../src/drivers/display/tegra/scanout.rs) checks continuous
@@ -88,10 +88,33 @@ image that exposes swapped or missing halves.
 ## Independent panel startup
 
 The Mocha entry point can inspect the display with `--panel-state`.
-The [classifier](../src/drivers/display/tegra/state.rs) reports either
-a running dual-link stream or unknown. Neither result grants permission
-to take over the panel. The probe temporarily enables HOST1X if necessary
-and restores the DC read selector. It sends no panel commands.
+The [board](../src/board/mocha/mod.rs) reports a matching video configuration
+only if reset is released, both bias supplies are requested and the
+[dual-link registers](../src/drivers/display/tegra/state.rs) agree with
+the expected split. It treats all other cases as unknown. Neither result
+grants permission to take over the panel.
+
+The [probe](../src/hardware/soc/tegra124/panel.rs) borrows HOST1X and
+restores the DC read selector. It requires a continuous 1536 × 2048 DSI
+mode in both banks on Mocha. It checks power and isolation for DIS and
+SOR, the module clocks and resets, the DSIB pad route and the locked
+PLLD output. It reads six registers per host and leaves the receive FIFO
+alone. It never writes DSI registers.
+
+The earlier RAM pair `44f2cc2b` recorded the DSIA low-power clock gated
+and the DSIB low-power clock enabled. Its old access rule skipped both
+hosts. The NVIDIA downstream `dbg_dsi_show` path in `dsi_debug.c` reads
+host registers with `tegra_dsi_clk_enable` in `dsi.c`. That function
+enables the main module clocks. Panel read transactions enable LP clocks
+separately. The [ARM replay](../tests/integration/panel_state.py) combines
+the original CAR values with simulated host registers.
+
+[Command preparation](../src/drivers/display/tegra/clocks.rs) still
+requires both LP clocks from PLLP at 68 MHz. Its target for two four-lane
+RGB888 links is three bits per lane per pixel. The DDR clock is half the
+per-lane bit rate. The audit rejects PLLD slow mode, which adds a divide
+by eight in NVIDIA's `ap15rm_clock_config.c`. The command profile does
+not describe the inherited firmware clock tree.
 
 Run `make MODULES=panel host-test` to exercise the optional drivers.
 [Mocha tests](../tests/mocha_panel.rs) connect the board pins and Palmas
