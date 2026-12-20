@@ -9,9 +9,12 @@ use k0::drivers::{
     power::{Reset, Supply},
 };
 
-// Match the Mocha Linux profile. The panel data sheet also describes Still.
-pub const CABC: Cabc = Cabc::Ui;
+// LCY-W13Z51 tables 15 and 19 define 0x00 and 0x02 only.
+pub const CABC: Cabc = Cabc::On;
 
+// Check every consumer before granting exclusive access. The R24.1
+// tegra124-mocha-pmic-e1736.dtsi also lists camera supplies on LDO2
+// and DSI, CSI and USB HSIC consumers on LDO5.
 pub struct Grants {
     pub ldo2: Grant,
     pub ldo5: Grant,
@@ -19,16 +22,10 @@ pub struct Grants {
 }
 
 impl Grants {
-    pub fn requirements(self) -> Requirements {
+    pub const fn requirements(self) -> Requirements {
         Requirements {
-            ldo2: Ldo {
-                grant: self.ldo2,
-                millivolts: 1800,
-            },
-            ldo5: Ldo {
-                grant: self.ldo5,
-                millivolts: 1200,
-            },
+            ldo2: Ldo::new(self.ldo2, 1800).expect("valid Mocha ldo2 voltage"),
+            ldo5: Ldo::new(self.ldo5, 1200).expect("valid Mocha ldo5 voltage"),
             gpio4: self.gpio4,
         }
     }

@@ -102,8 +102,8 @@ pub const RGB888_VIDEO: u32 = 0x3032; // Four lanes, RGB888, video enabled.
 // Low byte is the packet type, followed by the opcode and optional parameter.
 pub const EXIT_SLEEP: u32 = 0x1105;
 pub const FULL_BRIGHTNESS: u32 = 0xff5115;
-pub const CABC_STILL: u32 = 0x025515;
-pub const CABC_UI: u32 = 0x015515;
+pub const CABC_OFF: u32 = 0x005515;
+pub const CABC_ON: u32 = 0x025515;
 pub const DISPLAY_CONTROL: u32 = 0x2c5315;
 pub const DISPLAY_ON: u32 = 0x2905;
 pub const DISPLAY_OFF: u32 = 0x2805;
@@ -111,7 +111,7 @@ pub const ENTER_SLEEP: u32 = 0x1005;
 pub const PANEL_CYCLE: [u32; 7] = [
     EXIT_SLEEP,
     FULL_BRIGHTNESS,
-    CABC_UI,
+    CABC_ON,
     DISPLAY_CONTROL,
     DISPLAY_ON,
     DISPLAY_OFF,

@@ -26,8 +26,8 @@ const BACKLIGHT: u8 = 1 << 2;
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub enum Cabc {
-    Ui = 1,
-    Still = 2,
+    Off = 0,
+    On = 2,
 }
 
 fn wake_sequence(cabc: Cabc) -> [Step; 5] {
@@ -125,12 +125,12 @@ mod tests {
 
     #[test]
     fn exact_order_and_no_further_commands_after_failure() {
-        // Independent expected bytes from the Linux sequence.
+        // Linux ordering with the Sharp table 15 CABC-on parameter.
         let expected = [
             Write(0x11, None),
             Wait(120_000),
             Write(0x51, Some(255)),
-            Write(0x55, Some(1)),
+            Write(0x55, Some(2)),
             Write(0x53, Some(44)),
             Write(0x29, None),
             Wait(150_000),
@@ -145,7 +145,7 @@ mod tests {
                 log: RefCell::default(),
             };
             let mut bus = &model;
-            let result = send(&mut bus, &model, &wake_sequence(Cabc::Ui))
+            let result = send(&mut bus, &model, &wake_sequence(Cabc::On))
                 .and_then(|_| send(&mut bus, &model, &OFF));
             let (length, outcome) = match fail {
                 0 => (expected.len(), Ok(())),

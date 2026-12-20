@@ -155,8 +155,8 @@ fn command_cycle_releases_only_the_panel_supplies() {
         DelayUs(120_000),
         Packet(dsi::FULL_BRIGHTNESS),
         Packet(dsi::FULL_BRIGHTNESS),
-        Packet(dsi::CABC_UI),
-        Packet(dsi::CABC_UI),
+        Packet(dsi::CABC_ON),
+        Packet(dsi::CABC_ON),
         Packet(dsi::DISPLAY_CONTROL),
         Packet(dsi::DISPLAY_CONTROL),
         Packet(dsi::DISPLAY_ON),
@@ -208,7 +208,7 @@ fn command_cycle_releases_only_the_panel_supplies() {
 }
 
 #[test]
-fn still_picture_profile_reaches_both_hosts() {
+fn cabc_off_profile_reaches_both_hosts() {
     let clock = Clock::default();
     let mut bus = Supplies::default();
     let mut gpio = Gpio::default();
@@ -228,7 +228,7 @@ fn still_picture_profile_reaches_both_hosts() {
     .unwrap();
     let mut panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
     panel
-        .wake(&mut lp, lq079l1sx01::commands::Cabc::Still)
+        .wake(&mut lp, lq079l1sx01::commands::Cabc::Off)
         .unwrap();
     panel.sleep(&mut lp).unwrap();
     panel.power_off_after_video_stop().unwrap();
@@ -236,7 +236,7 @@ fn still_picture_profile_reaches_both_hosts() {
         host.expect_packets(&[
             dsi::EXIT_SLEEP,
             dsi::FULL_BRIGHTNESS,
-            dsi::CABC_STILL,
+            dsi::CABC_OFF,
             dsi::DISPLAY_CONTROL,
             dsi::DISPLAY_ON,
             dsi::DISPLAY_OFF,

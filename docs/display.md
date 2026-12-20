@@ -130,8 +130,8 @@ kernel `7.3.9-smoke-28aeac512d33` lacked both. During the earlier test
 the firmware logo returned after k0, then the panel appeared gray despite
 Linux reporting an enabled connector. With the newer kernel, the observer
 confirmed visible Linux console text both on direct boot and after the
-k0 logo. The comparison does not isolate a particular patch. The old
-direct boot and the new register snapshot run have USB traces only.
+k0 logo. The comparison does not isolate a particular patch. A repeat of the old direct boot also showed text, as did the
+new snapshot run. The old gray screen has no established cause.
 
 [Command preparation](../src/drivers/display/tegra/clocks.rs) still
 requires both LP clocks from PLLP at 68 MHz. Its target for two four-lane
@@ -183,7 +183,7 @@ firmware or k0 prepared the panel. The components follow the existing
 | `drivers/display/tegra/` | Separate DC mode and window programming from a pair of DSI hosts, D-PHY timing and MIPI calibration. Report which host failed and at what step. |
 | `drivers/display/panel/` | [Sharp LQ079L1SX01](../src/drivers/display/panel/sharp/lq079l1sx01/mod.rs) owns power sequencing and delays. [Commands](../src/drivers/display/panel/sharp/lq079l1sx01/commands.rs) use `DisplayCommandSetWriter` for short MIPI Display Command Set writes. |
 | `drivers/backlight/` | Check LP8556 configuration and control brightness over an injected I²C bus. |
-| `board/mocha/` | Resolve panel endpoints, supply and GPIO wiring from the board description. Connect the above objects to the clock, GPIO, I²C and Palmas providers. Decide when the frame may be released. |
+| `board/mocha/` | Specify LDO voltages, CABC mode, panel endpoints and GPIO wiring. Connect the above objects to the clock, GPIO, I²C and Palmas providers. Decide when the frame may be released. |
 
 The [panel connector](https://www.beyondinfinite.com/lcd/Library/Sharp/LQ079L1SX01.pdf#page=16)
 defines IOVCC, VSP, VSN and reset. The [Mocha adapter](../src/board/mocha/panel.rs)
@@ -192,6 +192,11 @@ IOVCC. It checks LDO2 and GPIO4, enables owned sources in that order and
 releases them in reverse. The physical connection of each source still
 needs verification. A board with a stable IOVCC source can provide it
 directly. The driver requires independently switchable VSP and VSN.
+
+The board requests 1800 mV on LDO2 and 1200 mV on LDO5. The Palmas
+driver rejects unrepresentable requirements during construction and checks
+VSEL before switching an LDO. It never writes VSEL. Account for other
+consumers, including camera and HSIC supplies, before granting control.
 
 The early platform entry establishes access to shared services.
 Panel initialization stays optional even for a board with early init.
@@ -254,8 +259,12 @@ sleep out. Six frames at 60 Hz take 100 ms. A timer alone cannot prove
 those frames were transmitted. The model follows Linux and
 sends commands before video. Entering host mode replaces the DSI control
 word and clears video enable.
-Also compare CABC command `0x55` (Sharp uses `0x02`, Linux uses `0x01`)
-and fixed rail descriptions (Sharp lists nominal ±5.6 V, Mocha names
+
+For CABC command `0x55`, the Mocha model selects on (`0x02`). The panel
+accepts only off (`0x00`) and on in k0, as documented by Sharp LCY-W13Z51
+tables 15 and 19. Linux's `0x01` is outside those tables. This choice
+still needs hardware validation. Compare the fixed rail descriptions
+(Sharp lists nominal ±5.6 V, Mocha names
 5.5 V supplies). Do not retune a rail from a nominal value in the table.
 
 ### Failure and handoff

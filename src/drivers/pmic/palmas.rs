@@ -1,6 +1,5 @@
-//! TPS65913 display supplies. The board confirms wiring, upstream power
-//! and ownership for the duration of the borrow, including both DSI hosts
-//! and any CSI users of LDO5. A boot-on hint alone grants no control.
+//! TPS65913 supplies. The caller verifies upstream power, polarity and
+//! ownership for the whole borrow. A boot-on hint alone grants no control.
 use crate::drivers::{Timer, i2c::Bus};
 
 // Linux include/linux/mfd/palmas.h and drivers/mfd/palmas.c.
@@ -40,20 +39,24 @@ pub enum Grant {
 
 pub struct Ldo {
     pub grant: Grant,
-    pub millivolts: u16,
+    selector: u8,
 }
 
 impl Ldo {
-    // Linux palmas-regulator.c, linear_min_sel = 1, n_voltages = 50.
-    fn selector(&self) -> Option<u8> {
+    // Linux palmas-regulator.c and regulator_desc_list_voltage_linear:
+    // linear_min_sel <= selector < n_voltages, i.e. 1..=49 for LDO2/5.
+    pub const fn new(grant: Grant, millivolts: u16) -> Option<Self> {
         const MIN_MV: u16 = 900;
         const MAX_MV: u16 = 3300;
         const STEP_MV: u16 = 50;
-        let mv = self.millivolts;
-        if !(MIN_MV..=MAX_MV).contains(&mv) || !(mv - MIN_MV).is_multiple_of(STEP_MV) {
+        let mv = millivolts;
+        if mv < MIN_MV || mv > MAX_MV || !(mv - MIN_MV).is_multiple_of(STEP_MV) {
             return None;
         }
-        Some(1 + ((mv - MIN_MV) / STEP_MV) as u8)
+        Some(Self {
+            grant,
+            selector: 1 + ((mv - MIN_MV) / STEP_MV) as u8,
+        })
     }
 }
 
@@ -168,7 +171,7 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
                 } else {
                     (LDO5_CTRL, LDO5_ASSIGN, &self.requirements.ldo5)
                 };
-                let selector = ldo.selector().ok_or(Error::Configuration)?;
+                let selector = ldo.selector;
                 (self.ldo(ctrl, selector, bit)?, ACTIVE)
             }
             Rail::Gpio4 => {
@@ -270,14 +273,8 @@ mod tests {
 
     fn grants(grant: Grant) -> Requirements {
         Requirements {
-            ldo2: Ldo {
-                grant,
-                millivolts: 1800,
-            },
-            ldo5: Ldo {
-                grant,
-                millivolts: 1200,
-            },
+            ldo2: Ldo::new(grant, 1800).unwrap(),
+            ldo5: Ldo::new(grant, 1200).unwrap(),
             gpio4: grant,
         }
     }
@@ -367,8 +364,8 @@ mod tests {
         for grant in [ExclusiveActiveHigh, SharedActiveHigh] {
             let mut bus = Model::idle();
             let mut request = grants(grant);
-            request.ldo2.millivolts = 900;
-            request.ldo5.millivolts = 3300;
+            request.ldo2 = Ldo::new(grant, 900).unwrap();
+            request.ldo5 = Ldo::new(grant, 3300).unwrap();
             let mut pmic = Palmas::new(&mut bus, &clock, request);
             assert_eq!(pmic.state(Ldo2), Err(Error::Configuration));
             assert_eq!(pmic.state(Ldo5), Err(Error::Configuration));
@@ -388,12 +385,7 @@ mod tests {
             assert!(bus.writes.is_empty());
         }
         for mv in [0, 899, 925, 3301, 3350, u16::MAX] {
-            let mut bus = Model::idle();
-            let mut request = grants(ExclusiveActiveHigh);
-            request.ldo2.millivolts = mv;
-            let mut pmic = Palmas::new(&mut bus, &clock, request);
-            assert_eq!(pmic.drive(Ldo2, true), Err(Error::Configuration));
-            assert!(bus.writes.is_empty());
+            assert!(Ldo::new(ExclusiveActiveHigh, mv).is_none());
         }
     }
 
