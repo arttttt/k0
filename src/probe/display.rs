@@ -46,10 +46,19 @@ pub fn window<R: Registers, T: Timer>(
     }
 }
 
+// The slot layout is shared with tools/mocha/README.md and the USB init.
+const DC_BANK: usize = 12;
+const PANEL_CLOCKS: usize = 7;
+const PANEL_GPIO: usize = 21;
+const LINK_A: usize = 25;
+const LINK_B: usize = 31;
+const STREAM_STATE: usize = 37;
+const LINK_CLOCKS: usize = 38;
+
 impl Trace<'_> {
     fn dc_state(&mut self, dc: DcState) {
         self.record_many(
-            12,
+            DC_BANK,
             [
                 dc.scan.command,
                 dc.power,
@@ -85,7 +94,7 @@ impl Trace<'_> {
         stream: Stream,
     ) {
         self.record_many(
-            7,
+            PANEL_CLOCKS,
             [
                 inputs.reset_h,
                 inputs.reset_u,
@@ -99,19 +108,19 @@ impl Trace<'_> {
             .enumerate()
         {
             if let Some(sample) = sample {
-                self.record(21 + index, (sample.mux << 8) | sample.gpio);
+                self.record(PANEL_GPIO + index, (sample.mux << 8) | sample.gpio);
             }
         }
-        self.record(37, u32::from(matches!(stream, Stream::Running)));
+        self.record(STREAM_STATE, u32::from(matches!(stream, Stream::Running)));
         let [a, b] = inputs
             .lp_sources
             .map(|v| ((v >> car::SOURCE_SHIFT) << 8) | (v & car::LP_DIVISOR));
-        self.record_many(38, [inputs.plld.misc, a | b << 16]);
+        self.record_many(LINK_CLOCKS, [inputs.plld.misc, a | b << 16]);
         if let Some(head) = head {
             self.dc_state(head.dc);
             if let Some(links) = head.links {
-                self.link_state(25, links.a);
-                self.link_state(31, links.b);
+                self.link_state(LINK_A, links.a);
+                self.link_state(LINK_B, links.b);
             }
         }
     }

@@ -2,25 +2,15 @@
 //! Register numbers below are word offsets.
 use super::{
     calibration,
+    dsi::{self, CONTROL, GANGED, POWER, STATUS, host::{self, CRC_RESET, HOST, HOST_SETTLE_US, IDLE, LP_WRITE, TALLY, TRIGGER}},
     command::{self, Commands, Link},
 };
 use crate::drivers::{Registers, Timer};
 
-const HOST_SETTLE_US: u32 = 5_000;
-const POWER: usize = 0x0b;
-const HOST: usize = 0x0f;
 // DSI_HOST_DSI_CONTROL on T124 resets to RAW, CS and ECC enabled.
 const HOST_RESET: u32 = 0x43;
-const CONTROL: usize = 0x10;
-const TRIGGER: usize = 0x13;
-const STATUS: usize = 0x15;
 const PHY_TIMING: usize = 0x3c;
 const TIMEOUT: usize = 0x44;
-const TALLY: usize = 0x46;
-const GANGED: usize = 0x53;
-const CRC_RESET: u32 = 1 << 20;
-const LP_WRITE: u32 = (2 << 12) | 3;
-const IDLE: u32 = 1 << 10;
 
 /// Clock rates for one data lane and the panel reset timeout.
 #[derive(Clone, Copy, Debug)]
@@ -133,7 +123,7 @@ fn program(io: &impl Registers, link: Link, timing: Timing) -> Result<(), Error>
     };
     write(TIMEOUT, &timing.timeouts)?;
     io.write(4 * TALLY, 0);
-    if io.read(4 * TALLY) & 0x00ff_ffff != 0 {
+    if io.read(4 * TALLY) & host::TIMEOUT_COUNTERS != 0 {
         return Err(Error::Timing(link));
     }
     write(PHY_TIMING, &timing.phy)
@@ -165,9 +155,9 @@ fn enable(io: &impl Registers, link: Link, timer: &impl Timer) -> Result<(), Err
         return Err(Error::Control(link));
     }
     if !timer.wait(|| io.read(4 * STATUS) & IDLE != 0)
-        || io.read(4 * STATUS) & 0x31f != 0
+        || io.read(4 * STATUS) & (dsi::FIFO_FAULT | host::RX_COUNT) != 0
         || io.read(4 * TRIGGER) != 0
-        || io.read(4 * TALLY) & 0x00ff_ffff != 0
+        || io.read(4 * TALLY) & host::TIMEOUT_COUNTERS != 0
     {
         return Err(Error::Idle(link));
     }

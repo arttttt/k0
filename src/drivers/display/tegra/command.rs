@@ -4,22 +4,19 @@
 //! FIFOs and keeps their clocks on throughout the borrow. These registers
 //! alone cannot establish calibration, panel power or exclusive ownership.
 pub use super::Host as Link;
-use super::dsi::{self, FIFO_FAULT, HOST_ENABLE, IDLE, RX_COUNT};
+use super::dsi::{self, FIFO_FAULT, HOST_ENABLE, host::{self, CRC_RESET, IDLE, LP_WRITE, RX_COUNT, TRIGGER_HOST_TRANSFER}};
 use crate::drivers::{Registers, Timer, display::panel::DisplayCommandSetWriter};
 
 // Tegra DSI register numbers are word offsets.
 const WR_DATA: usize = 4 * 0x0a;
 const POWER: usize = 4 * dsi::POWER;
-const HOST_CONTROL: usize = 4 * 0x0f;
+const HOST_CONTROL: usize = 4 * host::HOST;
 const CONTROL: usize = 4 * dsi::CONTROL;
-const TRIGGER: usize = 4 * 0x13;
+const TRIGGER: usize = 4 * host::TRIGGER;
 const STATUS: usize = 4 * dsi::STATUS;
-const TALLY: usize = 4 * 0x46;
+const TALLY: usize = 4 * host::TALLY;
 const GANGED: usize = 4 * dsi::GANGED;
 
-const CRC_RESET: u32 = 1 << 20;
-const LP_WRITE: u32 = (2 << 12) | (1 << 1) | 1; // Host trigger, CS and ECC.
-const HOST_TRIGGER: u32 = 1 << 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
@@ -49,7 +46,7 @@ fn idle(io: &impl Registers) -> Result<bool, Step> {
         return Err(Step::Fifo);
     }
     // HTX, LRX and TA counters. Bit 24 is a separate reset status.
-    if io.read(TALLY) & 0x00ff_ffff != 0 {
+    if io.read(TALLY) & host::TIMEOUT_COUNTERS != 0 {
         return Err(Step::HardwareTimeout);
     }
     Ok(status & IDLE != 0)
@@ -74,7 +71,7 @@ fn ready(io: &impl Registers) -> Result<(), Step> {
 
 fn send(io: &impl Registers, timer: &impl Timer, packet: u32) -> Result<(), Step> {
     io.write(WR_DATA, packet);
-    io.write(TRIGGER, HOST_TRIGGER);
+    io.write(TRIGGER, TRIGGER_HOST_TRANSFER);
     // Observe acceptance before claiming completion. If a short transfer
     // finished before the first sample, retrying could duplicate a command.
     let mut trigger = io.read(TRIGGER);
@@ -84,7 +81,7 @@ fn send(io: &impl Registers, timer: &impl Timer, packet: u32) -> Result<(), Step
     let mut status = Ok(false);
     let complete = timer.wait(|| {
         status = match trigger {
-            HOST_TRIGGER => idle(io).map(|_| false),
+            TRIGGER_HOST_TRANSFER => idle(io).map(|_| false),
             0 => idle(io),
             _ => Err(Step::Busy),
         };
@@ -96,7 +93,7 @@ fn send(io: &impl Registers, timer: &impl Timer, packet: u32) -> Result<(), Step
     });
     status?;
     if !complete {
-        return Err(if trigger == HOST_TRIGGER {
+        return Err(if trigger == TRIGGER_HOST_TRANSFER {
             Step::TriggerTimeout
         } else {
             Step::IdleTimeout

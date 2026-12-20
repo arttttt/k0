@@ -87,6 +87,12 @@ fn commit(dc: &impl Registers, timer: &impl Timer, mask: u32) -> bool {
     timer.wait(|| dc.read(ACTIVATE) & mask == 0)
 }
 
+#[derive(Clone, Copy)]
+pub struct Resolution {
+    pub width: u16,
+    pub height: u16,
+}
+
 pub struct Display<'a, R, T> {
     io: &'a mut R,
     timer: &'a T,
@@ -94,11 +100,11 @@ pub struct Display<'a, R, T> {
 }
 
 impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
-    pub fn new(io: &'a mut R, timer: &'a T, width: u16, height: u16) -> Self {
+    pub fn new(io: &'a mut R, timer: &'a T, resolution: Resolution) -> Self {
         Self {
             io,
             timer,
-            mode: u32::from(height) << 16 | u32::from(width),
+            mode: u32::from(resolution.height) << 16 | u32::from(resolution.width),
         }
     }
 

@@ -1,7 +1,7 @@
 //! Read-only GPIO samples and display evidence during firmware handoff.
 use super::{Clocks, DIS, Mmio, Registers, Timer};
 use k0::drivers::display::tegra::{
-    Display,
+    Display, Resolution,
     car::{self, PllD},
     state::{HeadState, Inputs, Link, Links},
 };
@@ -26,7 +26,7 @@ impl Clocks {
     pub fn panel_state(
         &mut self,
         timer: &impl Timer,
-        mode: (u16, u16),
+        mode: Resolution,
     ) -> (Inputs, Option<HeadState>) {
         // SAFETY: the firmware entry keeps APB_MISC accessible.
         let misc = unsafe { Mmio::<0x7000_0000, 0x1000>::take() };
@@ -40,7 +40,7 @@ impl Clocks {
         };
         let mut head = None;
         self.with_display(timer, |io, ready, soc| {
-            let display = Display::new(io, timer, mode.0, mode.1);
+            let display = Display::new(io, timer, mode);
             let dc = display.snapshot();
             let links = if ready && inputs.dsib_routed() && display.video_matches(&dc) {
                 soc.video_links()
@@ -79,8 +79,8 @@ impl Clocks {
             )
         };
         Some(Links {
-            b: Link::read(&b),
             a: Link::read(&a),
+            b: Link::read(&b),
         })
     }
 }

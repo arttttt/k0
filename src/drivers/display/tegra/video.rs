@@ -4,19 +4,17 @@
 //! Keep the clocks and supplies active on failure until both hosts are safe.
 use super::{
     Mode,
+    dsi::host::{self, HOST, IDLE, TALLY, TRIGGER},
     command::{self, Commands, Link},
-    dsi::{self, CONTROL, GANGED, IDLE, POWER, RGB888_FOUR_LANES, SIZE, START, STATUS, VIDEO},
+    dsi::{self, CONTROL, GANGED, POWER, RGB888_FOUR_LANES, SIZE, START, STATUS, VIDEO},
 };
 use crate::drivers::{Registers, Timer};
 
 // DSI word offsets.
-const HOST: usize = 0x0f;
 const SOL: usize = 0x11;
 const THRESHOLD: usize = 0x12;
-const TRIGGER: usize = 0x13;
 const SEQUENCE: usize = 0x23;
 const LENGTH: usize = 0x34;
-const TALLY: usize = 0x46;
 
 // Each enabled 10-bit slot specifies the data type and a length index.
 const fn packet(id: u32, length: u32) -> u32 {
@@ -106,8 +104,8 @@ impl Plan {
             || io.read(4 * CONTROL) != VIDEO
             || io.read(4 * GANGED) != dsi::GANGED_ENABLE
             || io.read(4 * TRIGGER) != 0
-            || io.read(4 * STATUS) & (dsi::FIFO_FAULT | dsi::RX_COUNT) != 0
-            || io.read(4 * TALLY) & 0x00ff_ffff != 0
+            || io.read(4 * STATUS) & (dsi::FIFO_FAULT | host::RX_COUNT) != 0
+            || io.read(4 * TALLY) & host::TIMEOUT_COUNTERS != 0
         {
             return Err(Error::State(link));
         }
@@ -150,7 +148,7 @@ pub fn start(
 
 fn wait_idle(io: &impl Registers, timer: &impl Timer, link: Link) -> Result<(), Error> {
     if !timer.wait(|| io.read(4 * STATUS) & IDLE != 0)
-        || io.read(4 * STATUS) & (IDLE | dsi::FIFO_FAULT | dsi::RX_COUNT) != IDLE
+        || io.read(4 * STATUS) & (IDLE | dsi::FIFO_FAULT | host::RX_COUNT) != IDLE
         || io.read(4 * TRIGGER) != 0
     {
         return Err(Error::Idle(link));
@@ -164,14 +162,14 @@ fn restore_lp(io: &impl Registers, timer: &impl Timer, link: Link) -> Result<(),
     // POWER_CONTROL resets the state machines while keeping PHY timing.
     // The full module reset would destroy the calibrated host setup.
     write(io, link, POWER, 0)?;
-    if !timer.delay(300) {
+    if !timer.delay(host::RESET_HOLD_US) {
         return Err(Error::Timer(link));
     }
     write(io, link, POWER, dsi::POWER_ENABLE)?;
-    if !timer.delay(5000) {
+    if !timer.delay(host::HOST_SETTLE_US) {
         return Err(Error::Timer(link));
     }
-    io.write(4 * HOST, (1 << 20) | (2 << 12) | 3);
+    io.write(4 * HOST, host::CRC_RESET | host::LP_WRITE);
     write(io, link, CONTROL, dsi::HOST_ENABLE)?;
     wait_idle(io, timer, link)
 }

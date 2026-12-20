@@ -17,9 +17,11 @@ mod release;
 mod tree;
 
 #[cfg(feature = "display")]
-const RESOLUTION: (u16, u16) = (1536, 2048);
+use k0::drivers::display::tegra::{Display, Host, Resolution};
 #[cfg(feature = "display")]
-const LEFT_HOST: k0::drivers::display::tegra::Host = k0::drivers::display::tegra::Host::A;
+const RESOLUTION: Resolution = Resolution { width: 1536, height: 2048 };
+#[cfg(feature = "display")]
+const LEFT_HOST: Host = Host::A;
 
 const MEMORY: MemoryMap = MemoryMap {
     ram_start: 0x8000_0000,
@@ -77,12 +79,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             let mut _ram = _ram;
             #[cfg(feature = "display")]
             clocks.with_display(&timer, |io, dsi, soc| {
-                let display = k0::drivers::display::tegra::Display::new(
-                    io,
-                    &timer,
-                    RESOLUTION.0,
-                    RESOLUTION.1,
-                );
+                let display = Display::new(io, &timer, RESOLUTION);
                 match _fields.display {
                     DisplayRequest::Inspect => {
                         k0::probe::display::window(display, soc.display_translation(), &mut trace);

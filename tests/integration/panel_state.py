@@ -92,7 +92,7 @@ NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off", "so
           "busy", "inactive", "active-stopped", "mode", "shadow-mode", "selector-active",
           "mux-off", "pad-unreadable", "dsia-unreadable", *PLL_FAULTS, *CHANGES)
 RUNNING = ("live", "host-on", "backlight-low", "backlight-tristate", "inputs-disabled",
-           "lp-a-off", "lp-b-off", "lp-both-off", "lp-unknown", "entry-44f2cc2b")
+           "lp-a-off", "lp-b-off", "lp-both-off", "lp-unknown", "pad-other-fields", "entry-44f2cc2b")
 CASES = (*RUNNING, "reset-low", "reset-tristate", "vsp-tristate", "vsn-tristate", "vsp-floating",
          "vsn-muxed", "stream-off", "same-half", "swapped", "link-error", "invalid-power",
          "invalid-ganged", *NO_DC, *NO_DSI)
@@ -119,6 +119,8 @@ class Panel(Head):
             self.reg[GATES_W] = 0
         if case == "entry-44f2cc2b":
             self.reg.update(ENTRY)
+        if case == "pad-other-fields":
+            self.reg[PAD] |= 1  # unrelated pad selection
         if case == "selector-active":
             self.access = 1
         if case in PLL_FAULTS:
@@ -201,7 +203,8 @@ class Panel(Head):
                 and self.clocked(GATES_H, RESET_H, DSIA) and self.clocked(GATES_U, RESET_U, DSIB)
                 and self.reg[PLLD] & (BYPASS | ENABLE | REF_OFF | LOCK | ALT_SOURCE) == ENABLE | LOCK
                 and self.reg[MISC] & (SLOW | CLOCK | DIV_RESET | LOCK_DETECT) == CLOCK | LOCK_DETECT
-                and self.reg[PAD] == DSIB_MODE and not self.access and not self.pending
+                and self.reg[PAD] != 0xffffffff and self.reg[PAD] & DSIB_MODE
+                and not self.access and not self.pending
                 and streaming(self.active) and streaming(self.shadow))
 
     def read(self, cpu, off, size, base):

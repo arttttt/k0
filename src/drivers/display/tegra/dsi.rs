@@ -29,11 +29,24 @@ pub const RGB888_FOUR_LANES: u32 = (3 << 12) | ((4 - 1) << 4);
 pub const VIDEO: u32 = RGB888_FOUR_LANES | VIDEO_ENABLE;
 
 pub const FIFO_FAULT: u32 = (1 << 9) | (1 << 8);
-#[cfg(feature = "panel")]
-pub const IDLE: u32 = 1 << 10;
-#[cfg(feature = "panel")]
-pub const RX_COUNT: u32 = 0x1f;
 
 pub fn half_widths(columns: u32) -> u32 {
     (columns << 16) | columns
+}
+
+#[cfg(feature = "panel")]
+pub mod host {
+    // Word indices, as in the read-only register group.
+    pub const HOST: usize = 0x0f;
+    pub const TRIGGER: usize = 0x13;
+    pub const TALLY: usize = 0x46;
+    pub const HOST_SETTLE_US: u32 = 5_000;
+    pub const RESET_HOLD_US: u32 = 300;
+    pub const TRIGGER_HOST_TRANSFER: u32 = 1 << 1;
+    pub const CRC_RESET: u32 = 1 << 20;
+    pub const LP_WRITE: u32 = (2 << 12) | (1 << 1) | 1; // Host trigger, CS and ECC.
+    pub const IDLE: u32 = 1 << 10;
+    pub const RX_COUNT: u32 = 0x1f;
+    // HTX, LRX and TA counter bytes. Bit 24 is a separate reset status.
+    pub const TIMEOUT_COUNTERS: u32 = 0x00ff_ffff;
 }
