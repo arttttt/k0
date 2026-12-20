@@ -692,6 +692,8 @@ file and the expected version of kernel-1, run
 make MODULES="handoff split display fast-emmc" ZIMAGE="$BUILD/zImage"
 python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --no-probe \
     --kits kits.toml --select working --kit-handoff 7.3.9-smoke-f4277af8b3ed
+# Set PAIR to the printed output directory. Use the original signed ZIP fixture.
+python3 -B tests/integration/normal_boot.py "$PAIR" --kit-handoff
 ```
 
 For separate files add `--split` and use the two-digest tables described

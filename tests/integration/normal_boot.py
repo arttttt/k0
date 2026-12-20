@@ -123,21 +123,22 @@ def main(args):
             assert len(raw) == 512 * 2048 * 4
             frame = raw[896 * 2048:1984 * 2048]
             for case in ("valid", "stuck-restore"):
-                exercise(tmp, args.pair, image, disk, case, frame)
+                exercise(tmp, args.pair, image, disk, case, frame, full=args.kit_handoff)
             if args.marked_pair:
-                exercise(tmp, args.marked_pair, image, disk, "valid", frame, marked=True)
+                exercise(tmp, args.marked_pair, image, disk, "valid", frame, marked=True, full=args.kit_handoff)
         else:
             for case in ("valid", "io"):
-                exercise(tmp, args.pair, image, disk, case, None)
+                exercise(tmp, args.pair, image, disk, case, None, full=args.kit_handoff)
             assert disk.count(manifest) == 1
             index = disk.index(manifest) + manifest.index(b'"signature": "') + len(b'"signature": "')
             disk[index] = ord("A") if disk[index] != ord("A") else ord("B")
-            exercise(tmp, args.pair, image, disk, "signature", None)
+            exercise(tmp, args.pair, image, disk, "signature", None, full=args.kit_handoff)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pair", type=Path)
+    parser.add_argument("--kit-handoff", action="store_true", help="expect the signed kit's initramfs")
     parser.add_argument("--logo", type=Path, help="full reference RGBA from tools/logo.py")
     parser.add_argument("--marked-pair", type=Path, help="also check --logo --handoff with tracing")
     main(parser.parse_args())
