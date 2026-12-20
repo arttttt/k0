@@ -34,7 +34,7 @@ impl Timing {
 pub struct Mode {
     pub timing: Timing,
     pub max_hz: u32,
-    widths: [Option<Width>; 3],
+    pub(super) widths: [Option<Width>; 3],
 }
 
 const SDR_WIDTHS: [Option<Width>; 3] = [Some(Width::Eight), Some(Width::Four), Some(Width::One)];

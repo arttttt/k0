@@ -1,11 +1,16 @@
 //! SDHCI PIO transport for the firmware's powered, idle controller.
 use super::{Command, Error, Host, emmc};
 mod bus;
+mod phy;
 use crate::drivers::{Registers, Timer};
 use crate::storage::Block;
 pub use bus::Slot;
+pub use phy::Phy;
 
 pub trait Port: Registers {
+    fn phy(&self) -> impl Phy + '_ {
+        phy::Fixed
+    }
     /// Optional platform sample for diagnostic traces only.
     fn diagnostic(&self) -> u32 {
         0
@@ -86,6 +91,9 @@ pub struct Session<'a, R: Port, T: Timer> {
     timing: u16,
     start: u32,
     sd_transfer: bool,
+    advanced: bool,
+    source: u32,
+    hs200_timeout: Option<u16>,
     slot: Slot,
     changed: bool,
     outstanding: bool,
@@ -240,6 +248,9 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         if matches!(cmd, Switch(..) | SetBlockCount) {
             self.changed = true;
         }
+        if let Switch(emmc::Switch::Hs200, ms) = cmd {
+            self.hs200_timeout = Some(ms);
+        }
         self.io.write(COMMAND, flags);
         self.event(COMMAND_COMPLETE)?;
         let response = if cmd == Csd {
@@ -361,6 +372,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         if card.is_err() {
             self.status.cleanup_command = cleanup_command;
         }
+        let platform = self.restore_phy();
         self.io.write16(CLOCK, 0);
         self.io.write(IRQ, u32::MAX);
         self.io.write(ENABLE, 0);
@@ -368,7 +380,8 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         self.io.write16(TIMING, self.timing);
         let idle = bus::idle_clock(self.clock);
         self.io.write16(CLOCK, idle);
-        let restored = self.io.read(CONTROL) == self.control
+        let restored = platform.is_ok()
+            && self.io.read(CONTROL) == self.control
             && (self.io.read(HOST_CONTROL_2_WORD) >> 16) as u16 == self.timing
             && self.io.read(IRQ) == 0
             && self.io.read(ENABLE) == 0
@@ -493,6 +506,9 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
             timing,
             start: timer.now(),
             sd_transfer: false,
+            advanced: false,
+            source: self.slot.source_hz,
+            hs200_timeout: None,
             slot: self.slot,
             changed: false,
             outstanding: false,

@@ -1,6 +1,6 @@
 //! SDHCI host and slot limits. No board lookup or clock tree programming.
-use super::{CLOCK, CONTROL, Error, Port, Session, Timer};
-use crate::drivers::mmc::emmc::{EmmcHost, Limits, Setting, Timing, Width};
+use super::{CLOCK, CONTROL, Error, Phy, Port, Session, Timer};
+use crate::drivers::mmc::emmc::{EmmcHost, FastBus, Limits, Setting, Timing, Width};
 
 #[derive(Clone, Copy)]
 pub struct Slot {
@@ -19,7 +19,7 @@ const HIGH_SPEED: u32 = 1 << 2;
 const WIDE8: u32 = 1 << 5;
 const INTERNAL: u16 = 1;
 pub(super) const STABLE: u16 = 1 << 1;
-const CARD: u16 = 1 << 2;
+pub(super) const CARD: u16 = 1 << 2;
 const DIVIDER: u16 = 0xff << 8 | 3 << 6;
 const CLOCK_FIELDS: u16 = DIVIDER | CARD | STABLE | INTERNAL;
 const IDENTIFICATION_HZ: u32 = 400_000;
@@ -30,14 +30,14 @@ pub(super) fn idle_clock(saved: u16) -> u16 {
     saved & (DIVIDER | INTERNAL)
 }
 
-struct Clock {
+pub(super) struct Clock {
     hz: u32,
     encoded: u16,
 }
 
 impl Slot {
     // Divided-clock mode. Power-of-two ratios work on SDHCI v2 and v3.
-    fn clock(self, ceiling: u32) -> Option<Clock> {
+    pub(super) fn clock(self, ceiling: u32) -> Option<Clock> {
         let ceiling = ceiling.min(self.max_hz);
         if self.source_hz == 0 {
             return None;
@@ -54,7 +54,7 @@ impl Slot {
 }
 
 impl<R: Port, T: Timer> Session<'_, R, T> {
-    fn program_clock(&self, clock: Clock, high_speed: bool) -> Result<(), Error> {
+    pub(super) fn program_clock(&self, clock: Clock, high_speed: bool) -> Result<(), Error> {
         self.wait(super::PRESENT, super::INHIBIT, 0)?;
         self.io.write16(CLOCK, 0);
         let mut ctrl = self.io.read(CONTROL) & !HIGH_SPEED;
@@ -89,6 +89,35 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
 }
 
 impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
+    fn fast_bus(&self, timing: Timing, ceiling: u32) -> Option<FastBus> {
+        let caps = self.io.read(CAPABILITIES);
+        if caps == u32::MAX || caps & SUPPORTS_HIGH_SPEED == 0 || !super::long_timeout(self.io) {
+            return None;
+        }
+        let mut bus = self.io.phy().bus(timing, ceiling)?;
+        if caps & EIGHT_BIT == 0 {
+            bus.width = bus.width.min(Width::Four);
+        }
+        Some(bus)
+    }
+    fn enter(&mut self, setting: Setting) -> Result<(), Error> {
+        self.activate(setting)
+    }
+    fn tune(&mut self, width: Width) -> Result<(), Error> {
+        self.tune_hs200(width)
+    }
+    fn lower_hs200(&mut self) -> Result<Option<u16>, Error> {
+        if self.advanced
+            && self
+                .status
+                .setting
+                .is_some_and(|s| s.timing == Timing::Hs200)
+        {
+            self.program_clock(self.physical_clock(super::emmc::HS_SDR.max_hz)?, false)?;
+            return self.hs200_timeout.ok_or(Error::NotReady).map(Some);
+        }
+        Ok(None)
+    }
     fn limits(&self) -> Limits {
         let caps = self.io.read(CAPABILITIES);
         Limits {
@@ -125,8 +154,21 @@ impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
     }
 
     fn clock(&mut self, setting: Setting) -> Result<(), Error> {
-        let clock = self.slot.clock(setting.hz).ok_or(Error::NotReady)?;
-        self.program_clock(clock, setting.timing == Timing::HighSpeed)?;
+        if setting.timing.advanced() {
+            if !self.advanced {
+                return Err(Error::NotReady);
+            }
+            let clock = self.physical_clock(setting.hz)?;
+            if clock.hz != setting.hz {
+                return Err(Error::NotReady);
+            }
+            if setting.timing == Timing::Hs200 {
+                self.program_clock(clock, false)?;
+            }
+        } else {
+            let clock = self.slot.clock(setting.hz).ok_or(Error::NotReady)?;
+            self.program_clock(clock, setting.timing == Timing::HighSpeed)?;
+        }
         self.status.fast = setting.hz > IDENTIFICATION_HZ;
         self.status.setting = Some(setting);
         Ok(())
@@ -139,6 +181,7 @@ impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
     }
 
     fn identification_bus(&mut self) -> Result<(), Error> {
+        self.restore_phy()?;
         self.identification_clock()?;
         self.width(Width::One)?;
         self.status.fast = false;
