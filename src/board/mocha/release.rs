@@ -5,12 +5,12 @@ use core::ops::Range;
 use k0::{
     boot::buffers::Buffers,
     config::{
-        request::{MARKER, Profile, ReleaseMode, Verification},
+        request::{MARKER, Profile, RESULT_SIZE, ReleaseMode, Verification},
         source::BootSource,
     },
     drivers::{Timer, mmc::tegra::Port},
     linux::chosen,
-    loader::release::{Policy, fetch},
+    loader::release::{Policy, Prepared, fetch},
 };
 
 /// Only this module can construct a checked entry.
@@ -58,6 +58,7 @@ impl Job<'_, '_> {
         mut self,
         card: Card<'_, '_, R, T>,
         timer: &T,
+        #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
     ) -> Result<Checked, Failure> {
         let firmware = self.request.bootargs.ok_or(Failure::Fetch)?;
         let policy = Policy {
@@ -71,7 +72,41 @@ impl Job<'_, '_> {
         let expired = |since| timer.now().wrapping_sub(since) >= memory::VERIFY_TIMEOUT_US;
         #[cfg(feature = "split")]
         let mut record = [0; 512];
-        let mut prepared = if self.source.member().is_none() {
+        let linux = Linux {
+            firmware,
+            request: &self.request,
+            initrd: self.initrd.clone(),
+            marker: self.marker,
+        };
+        #[cfg(feature = "split")]
+        if self.request.signed_plan {
+            use k0::loader::release::{plan, report::Reason};
+            let checked = card
+                .read(|disk| {
+                    plan::load(disk, self.source, &policy, report, |disk, slot, result| {
+                        let Some(download) =
+                            plan::fetch(slot, disk, self.source, policy, &mut record, |sizes| {
+                                reserve(self.ram.lend(), self.initrd.clone(), sizes)
+                            })?
+                        else {
+                            return Ok(None);
+                        };
+                        let since = timer.now();
+                        let Some(prepared) = download.prepare(|| expired(since)) else {
+                            return Ok(None);
+                        };
+                        Ok(linux
+                            .prepare(prepared, result.as_ref(), || expired(since))
+                            .ok())
+                    })
+                })
+                .map_err(|_| {
+                    report.reason(Reason::Media);
+                    Failure::Fetch
+                })?;
+            return checked.ok_or(Failure::Fetch);
+        }
+        let prepared = if self.source.member().is_none() {
             #[cfg(not(feature = "split"))]
             return Err(Failure::Fetch);
             #[cfg(feature = "split")]
@@ -79,15 +114,6 @@ impl Job<'_, '_> {
                 let kit_sha256 = self.request.kit_sha256.as_ref();
                 let downloaded = card
                     .read(|disk| {
-                        if self.request.signed_plan {
-                            return k0::loader::release::plan::fetch(
-                                disk,
-                                self.source,
-                                policy,
-                                &mut record,
-                                |sizes| reserve(self.ram, self.initrd.clone(), sizes),
-                            );
-                        }
                         let Some(kit_sha256) = kit_sha256 else {
                             return Ok(None);
                         };
@@ -125,13 +151,31 @@ impl Job<'_, '_> {
                 )
                 .ok_or(Failure::Verify)?
         };
+        linux.prepare(prepared, None, || expired(start))
+    }
+}
+
+struct Linux<'a> {
+    firmware: &'a str,
+    request: &'a Verification<'a>,
+    initrd: Range<u32>,
+    marker: Option<&'a str>,
+}
+
+impl Linux<'_> {
+    fn prepare(
+        &self,
+        mut prepared: Prepared<'_>,
+        report: Option<&[u8; RESULT_SIZE]>,
+        expired: impl FnOnce() -> bool,
+    ) -> Result<Checked, Failure> {
         let buffers = &mut prepared.buffers;
         let [kernel, _, dt] = buffers.starts;
         let initrd = match self.request.mode {
             ReleaseMode::Inspect | ReleaseMode::Kit => buffers.ramdisk(),
             ReleaseMode::UsbControl => (self.initrd.start == memory::USB_INITRD.start
                 && self.initrd.end <= memory::USB_INITRD.end)
-                .then_some(self.initrd),
+                .then_some(self.initrd.clone()),
         };
         let mut command = [0; 512];
         let stdout = match self.request.profile {
@@ -141,15 +185,15 @@ impl Job<'_, '_> {
         let edited = args::compose(
             self.request.profile,
             prepared.command,
-            firmware,
+            self.firmware,
             &mut command,
         )
         .filter(|_| tree::compatible(buffers.parts[2], stdout))
         .and_then(|line| {
             let extra = self.marker.map(|value| (MARKER, value));
-            chosen::prepare_with(buffers.parts[2], line, initrd?, extra, stdout, None).ok()
+            chosen::prepare_with(buffers.parts[2], line, initrd?, extra, stdout, report).ok()
         })
-        .filter(|_| !expired(start));
+        .filter(|_| !expired());
         let Some(len) = edited else {
             buffers.clear();
             return Err(Failure::PrepareTree);

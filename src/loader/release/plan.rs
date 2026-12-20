@@ -1,6 +1,10 @@
 //! A signed plan names the only eligible split kits. Its location is
 //! supplied by the port. No directory enumeration or writable state.
-use super::{Policy, manifest, split};
+use super::{
+    Policy, manifest,
+    report::{Bytes, Reason, Report, Role},
+    split,
+};
 use crate::{
     boot::buffers::Buffers,
     config::source::BootSource,
@@ -14,7 +18,7 @@ const SIGNED: usize = 512;
 type Digest = [u8; 32];
 
 #[derive(Clone, Copy)]
-struct Slot<'a> {
+pub struct Slot<'a> {
     dir: &'a str,
     version: &'a str,
     archive: Digest,
@@ -42,7 +46,7 @@ fn slot(raw: &[u8]) -> Option<Slot<'_>> {
 }
 struct Plan<'a> {
     working: Slot<'a>,
-    manual: Option<Slot<'a>>,
+    trial: Option<Slot<'a>>,
 }
 
 fn parse<'a>(raw: &'a [u8; SIGNED], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
@@ -57,7 +61,7 @@ fn parse<'a>(raw: &'a [u8; SIGNED], policy: &Policy<'_>, partition: &str) -> Opt
     }
     let working = slot(&raw[128..320])?;
     let trial = &raw[320..];
-    let manual = match (raw[16], raw[17]) {
+    let trial = match (raw[16], raw[17]) {
         (0, 0) if trial == [0; 192] => None,
         (mode @ (1 | 2), limit) if (mode == 1) == (limit == 0) => {
             let candidate = slot(trial)?;
@@ -67,13 +71,11 @@ fn parse<'a>(raw: &'a [u8; SIGNED], policy: &Policy<'_>, partition: &str) -> Opt
             {
                 return None;
             }
-            // Automatic trials require a durable store and a verified watchdog.
-            // No physical port currently provides these capabilities.
-            (mode == 1).then_some(candidate)
+            Some(candidate)
         }
         _ => return None,
     };
-    Some(Plan { working, manual })
+    Some(Plan { working, trial })
 }
 
 fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
@@ -85,12 +87,53 @@ fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
         .filter(|s| fs::valid_path(s))
 }
 
+/// The same authenticated plan governs both candidates. Transport errors escape
+/// the loop immediately. A candidate failure releases its staging grant first.
+pub fn load<D: ReadBlocks, O>(
+    disk: &mut D,
+    source: &BootSource<'_>,
+    policy: &Policy<'_>,
+    report: &mut Report,
+    mut check: impl FnMut(&mut D, Slot<'_>, Option<Bytes>) -> Result<Option<O>, D::Error>,
+) -> Result<Option<O>, D::Error> {
+    let mut raw = [0; SIZE];
+    report.reason(Reason::Plan);
+    let Some((plan, forced)) = read(disk, source, policy, &mut raw)? else {
+        return Ok(None);
+    };
+    let (role, requested) = plan
+        .trial
+        .map_or((Role::Working, plan.working), |t| (Role::Trial, t));
+    report.requested(&raw, role, requested.record);
+    report.reason(Reason::Normal);
+    if let Some(trial) = plan.trial {
+        if forced {
+            report.reason(Reason::Override);
+        } else if raw[16] == 2 {
+            report.reason(Reason::Unavailable);
+        } else if let Some(target) = check(disk, trial, report.kit(Role::Trial, trial.record))? {
+            return Ok(Some(target));
+        } else {
+            report.reason(Reason::InvalidTrial);
+        }
+    }
+    let working = check(
+        disk,
+        plan.working,
+        report.kit(Role::Working, plan.working.record),
+    )?;
+    if working.is_none() {
+        report.reason(Reason::InvalidWorking);
+    }
+    Ok(working)
+}
+
 fn read<'a, D: ReadBlocks>(
     disk: &mut D,
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     raw: &'a mut [u8; SIZE],
-) -> Result<Option<Slot<'a>>, D::Error> {
+) -> Result<Option<(Plan<'a>, bool)>, D::Error> {
     let mut part = match gpt::open(disk, source.partition()) {
         Ok(p) => p,
         Err(gpt::Error::Io(e)) => return Err(e),
@@ -104,33 +147,30 @@ fn read<'a, D: ReadBlocks>(
     let Some(plan) = verify(raw, policy, source.partition()) else {
         return Ok(None);
     };
-    if let Some(trial) = plan.manual {
+    if plan.trial.is_some() {
         let mut name = [0; 255];
         let Some(marker) = path(&mut name, source.path(), ".working") else {
             return Ok(None);
         };
         let mut command = [0; 8];
         match fs::read_file(&mut part, marker, &mut command) {
-            Err(fs::Error::Missing) => return Ok(Some(trial)),
+            Err(fs::Error::Missing) => return Ok(Some((plan, false))),
             Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
             // Malformed or unreadable local overrides never opt into trial.
             _ => {}
         }
     }
-    Ok(Some(plan.working))
+    Ok(Some((plan, true)))
 }
 
 pub fn fetch<'a, D: ReadBlocks>(
+    choice: Slot<'_>,
     disk: &mut D,
     source: &BootSource<'_>,
     policy: Policy<'_>,
     record: &'a mut [u8; 512],
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
 ) -> Result<Option<split::Download<'a>>, D::Error> {
-    let mut raw = [0; SIZE];
-    let Some(choice) = read(disk, source, &policy, &mut raw)? else {
-        return Ok(None);
-    };
     let mut kernel = [0; 255];
     let mut manifest = [0; 255];
     let Some(kit) = path(&mut kernel, choice.dir, "/zImage")

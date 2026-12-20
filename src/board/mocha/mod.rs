@@ -84,6 +84,18 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             {
                 #[cfg(feature = "handoff")]
                 let recovery = inputs.recovery;
+                #[cfg(feature = "split")]
+                let (output, embedded, mut report) = {
+                    let profile = inputs
+                        .verification
+                        .as_ref()
+                        .map(|r| r.profile)
+                        .unwrap_or_default();
+                    let output = inputs.boot_result.take();
+                    let report =
+                        k0::loader::release::report::Report::new(profile, output.is_some());
+                    (output, _ram.embedded, report)
+                };
                 let destination = (|| {
                     #[cfg(feature = "sd")]
                     if inputs.device == k0::config::request::BootDevice::Sd {
@@ -101,7 +113,16 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                             .with_sd(host, |io| {
                                 let controller =
                                     k0::drivers::mmc::tegra::Controller::new(io, &timer);
-                                storage::run(controller, true, &timer, inputs, _ram, trace)
+                                storage::run(
+                                    controller,
+                                    true,
+                                    &timer,
+                                    inputs,
+                                    _ram,
+                                    trace,
+                                    #[cfg(feature = "split")]
+                                    &mut report,
+                                )
                             })
                             .unwrap_or(Destination::Embedded);
                     }
@@ -114,7 +135,16 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                             .with_sdmmc(emmc, |io, ready| {
                                 let controller =
                                     k0::drivers::mmc::tegra::Controller::new(io, &timer);
-                                storage::run(controller, ready, &timer, inputs, _ram, trace)
+                                storage::run(
+                                    controller,
+                                    ready,
+                                    &timer,
+                                    inputs,
+                                    _ram,
+                                    trace,
+                                    #[cfg(feature = "split")]
+                                    &mut report,
+                                )
                             })
                             .unwrap_or(Destination::Embedded);
                     }
@@ -124,6 +154,10 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 if recovery && matches!(destination, Destination::Embedded) {
                     clocks.request_bootloader();
                     return Err(Error::Recovery);
+                }
+                #[cfg(feature = "split")]
+                if let (Destination::Embedded, Some(out)) = (&destination, output) {
+                    *out = report.embedded(embedded);
                 }
                 Ok(destination)
             }

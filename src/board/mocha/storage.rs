@@ -20,6 +20,7 @@ pub(super) fn run<R: Port, T: Timer>(
     inputs: Handoff<'_>,
     _ram: EntryMemory<'_>,
     trace: Option<Trace<'_>>,
+    #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
 ) -> Destination {
     let fields = inputs.probe;
     #[cfg(feature = "verify")]
@@ -43,7 +44,12 @@ pub(super) fn run<R: Port, T: Timer>(
             ready,
             observer: observation.as_mut(),
         };
-        let result = job.check(card, _timer);
+        let result = job.check(
+            card,
+            _timer,
+            #[cfg(feature = "split")]
+            report,
+        );
         if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
             trace.storage(observation.host, observation.sectors);

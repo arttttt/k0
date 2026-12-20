@@ -17,6 +17,8 @@ pub struct PeripheralAccess(());
 #[cfg_attr(not(all(feature = "ext4", feature = "android")), allow(dead_code))]
 pub struct EntryMemory<'a> {
     image: &'a Image,
+    #[cfg(feature = "split")]
+    pub(crate) embedded: &'a [u8],
     tree: Range<u32>,
     #[cfg(any(feature = "stage", feature = "logo"))]
     free: Option<Range<u32>>,
@@ -54,6 +56,17 @@ impl EntryMemory<'_> {
 
 #[cfg(feature = "stage")]
 impl<'a> EntryMemory<'a> {
+    /// Reuse staging only once the previous borrow and all its slices ended.
+    #[cfg(feature = "split")]
+    pub fn lend(&mut self) -> EntryMemory<'_> {
+        EntryMemory {
+            image: self.image,
+            embedded: self.embedded,
+            tree: self.tree.clone(),
+            free: self.free.clone(),
+        }
+    }
+
     /// Split the grant before opening an archive. The upper half is
     /// permanently removed from the remaining section allocator.
     #[cfg(feature = "verify")]
@@ -191,6 +204,8 @@ impl<'a> Firmware<'a> {
         });
         let ram = EntryMemory {
             image: self.image,
+            #[cfg(feature = "split")]
+            embedded: payload,
             tree,
             #[cfg(any(feature = "stage", feature = "logo"))]
             free,

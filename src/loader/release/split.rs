@@ -160,7 +160,7 @@ pub fn fetch<'a, D: ReadBlocks>(
 }
 
 impl<'a> Download<'a> {
-    /// Run after closing the controller. Never hash the extra DTB edit space.
+    /// Never hash the extra DTB edit space.
     pub fn prepare(mut self, expired: impl Fn() -> bool) -> Option<Prepared<'a>> {
         let header = self.header;
         let valid = self.buffers.parts.iter().enumerate().all(|(i, part)| {
