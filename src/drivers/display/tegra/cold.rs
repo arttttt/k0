@@ -165,37 +165,70 @@ pub fn idle(dc: &impl Registers) -> bool {
     empty
 }
 
+/// A failed presentation can still own the head and the scanout memory.
+/// The caller retains the original frame and controller until stop succeeds.
+pub enum Failure<'a, R> {
+    NoPendingStop(Error),
+    Pending(PendingStop<'a, R>),
+}
+
+#[must_use = "retain the DC and frame until stop is confirmed"]
+pub struct PendingStop<'a, R> {
+    dc: &'a R,
+    events: u32,
+    pub cause: Error,
+}
+
+impl<'a, R: Registers> PendingStop<'a, R> {
+    /// The callback must confirm the same light session is now dark.
+    /// Keep ownership if confirmation fails or a commit is still pending.
+    pub fn retry(mut self, timer: &impl Timer, dark: impl FnOnce() -> bool) -> Result<(), Self> {
+        if !dark() {
+            return Err(self);
+        }
+        self.cause = Error::StopUnconfirmed;
+        if !timer.wait(|| self.dc.read(ACTIVATE) == 0) || stop(self.dc, timer, self.events).is_err()
+        {
+            return Err(self);
+        }
+        Ok(())
+    }
+}
+
 /// The pair must be in video mode. Call the light owner only after a fresh
 /// frame end. StopUnconfirmed and LightUnconfirmed prohibit reuse of RAM.
-pub fn present<R: Registers>(
-    dc: &mut R,
+pub fn present<'a, R: Registers>(
+    dc: &'a mut R,
     timer: &impl Timer,
     mode: Mode,
     shift: u8,
-    frame: &Frame<'_>,
+    frame: &'a Frame<'_>,
     on_frame: impl FnOnce(FrameEnd<'_, R>) -> Light,
-) -> Result<(), Error> {
+) -> Result<(), Failure<'a, R>> {
     let setup = Setup::new(
         mode,
         shift,
         frame.width,
         frame.height,
-        frame.address().ok_or(Error::Layout)?,
+        frame
+            .address()
+            .ok_or(Failure::NoPendingStop(Error::Layout))?,
     )
-    .ok_or(Error::Layout)?;
+    .ok_or(Failure::NoPendingStop(Error::Layout))?;
     run(dc, timer, setup, on_frame)
 }
 
-fn run<R: Registers>(
-    dc: &R,
+fn run<'a, R: Registers>(
+    dc: &'a R,
     timer: &impl Timer,
     setup: Setup,
     on_frame: impl FnOnce(FrameEnd<'_, R>) -> Light,
-) -> Result<(), Error> {
+) -> Result<(), Failure<'a, R>> {
     if !idle(dc) {
-        return Err(Error::Occupied);
+        return Err(Failure::NoPendingStop(Error::Occupied));
     }
     let events = dc.read(EVENTS);
+    let pending = |cause| Failure::Pending(PendingStop { dc, events, cause });
     dc.write(HEADER, 0x10);
     dc.write(EVENTS, events | WATCH);
     for (reg, value) in WINDOW_A.into_iter().zip(setup.window) {
@@ -218,12 +251,17 @@ fn run<R: Registers>(
     } else {
         match after_frame(dc, timer, on_frame) {
             Err(error) => Err(error),
-            Ok(Light::Unknown) => return Err(Error::LightUnconfirmed),
+            Ok(Light::Unknown) => return Err(pending(Error::LightUnconfirmed)),
             Ok(Light::FailedOff) => Err(Error::Light),
             Ok(Light::Off) if dc.read(STATUS) & FAULT != 0 => Err(Error::Frame),
             Ok(Light::Off) => Ok(()),
         }
     };
+    stop(dc, timer, events).map_err(pending)?;
+    result.map_err(Failure::NoPendingStop)
+}
+
+fn stop(dc: &impl Registers, timer: &impl Timer, events: u32) -> Result<(), Error> {
     dc.write(CMD, 0);
     dc.write(OPTIONS, 0);
     dc.write(OUT, 0);
@@ -239,7 +277,7 @@ fn run<R: Registers>(
     dc.write(STATUS, WATCH);
     dc.write(EVENTS, events);
     dc.write(HEADER, 0);
-    result
+    Ok(())
 }
 
 #[cfg(test)]
@@ -364,6 +402,10 @@ mod tests {
                 assert_eq!(a[0x700], ENABLE);
                 assert_eq!(a[CMD / 4], 0x20);
                 light
+            });
+            let result = result.map_err(|failure| match failure {
+                Failure::NoPendingStop(error) => error,
+                Failure::Pending(pending) => pending.cause,
             });
             assert_eq!(result, expected);
             assert_eq!(called, seen);

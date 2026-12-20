@@ -191,28 +191,23 @@ impl<B: Bus, T: Timer> Lit<'_, B, T> {
 }
 
 /// Resume cleanup only while the board holds the original EN and bus
-/// grants. Before a brightness request, never blank an inherited light.
+/// grants and has already issued a brightness request on a dark device.
 pub fn recover_dark<B: Bus, T: Timer>(
     bus: &mut B,
     timer: &T,
     config: Config<'_>,
     pwm: Pwm,
-    request_sent: bool,
 ) -> Result<(), Fault<B::Error>> {
     if !config.valid(pwm) {
         return Err(Fault::Configuration);
     }
-    let mut light = Lit {
+    Lit {
         bus,
         timer,
         device: config.device,
         control: config.control,
-    };
-    if request_sent {
-        light.disable()
-    } else {
-        light.check(config.rom)
     }
+    .disable()
 }
 
 #[cfg(test)]

@@ -123,7 +123,10 @@ impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B
         }
         if !pmic
             .state(Rail::Ldo5)
-            .map_err(|e| Error::Pmic(Rail::Ldo5, e))?
+            .map_err(|e| match e {
+                palmas::Error::SharedOff => Error::DsiSupplyOff,
+                other => Error::Pmic(Rail::Ldo5, other),
+            })?
             .enabled()
         {
             return Err(Error::DsiSupplyOff);

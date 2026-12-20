@@ -292,8 +292,9 @@ still needs hardware validation. Compare the fixed rail descriptions
 For the first independent startup, shut the display down before Linux.
 If brightness might have changed, read it again before attempting zero.
 A pending shutdown keeps its original I²C session. Before the first
-brightness write, recovery may verify a dark device but cannot adopt a
-lit one. After a confirmed zero, retry only the remaining enable-gate
+brightness write, return only the enable line raised by this session
+to its verified low state. This shuts down the part even if its ROM
+profile differs (TI SNVS871M §8.4.1). Never adopt an inherited high EN. After a confirmed zero, retry only the remaining enable-gate
 operation. If the controller faulted before transfer or during a packet,
 the exclusive port restores the controller before a fresh read. A write
 alone cannot trigger recovery.
@@ -312,6 +313,20 @@ wait fails, repeat it even if the latch is already low. Preserve shared
 regulators. On partial failure
 unwind only completed steps. Never release frame RAM on a timeout with
 unknown fetch state.
+
+When the light callback cannot confirm darkness, `cold::present` returns
+`Failure::Pending`. Keep that owner, the light session and frame memory.
+Call `pending.retry(timer, || session.retry_off().is_ok())`. A failure
+returns the owner again. Only after a successful stop may the caller
+stop both DSI links, issue sleep commands and power down the panel.
+
+The end-to-end host test requires a low static address for the ARM32 frame.
+Run it on the Linux build host with the following command.
+
+```sh
+RUSTFLAGS=-Crelocation-model=static cargo test --locked --no-default-features \
+  --features panel --test mocha_panel retry_light_then_stop -- --ignored
+```
 
 Keeping the logo on screen into Linux would need a separate contract.
 [lk2nd's simplefb path](https://github.com/msm8916-mainline/lk2nd/blob/main/lk2nd/display/simplefb.c) reserves the

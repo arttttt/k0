@@ -83,6 +83,7 @@ impl Level {
 pub enum Error<E> {
     Bus(E),
     Grant,
+    SharedOff,
     Configuration,
     Readback,
     Delay,
@@ -188,6 +189,7 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
         let owned = self.raised.for_rail(rail);
         let level = match (grant, value & mask != 0) {
             (Grant::SharedActiveHigh, true) => Level::SharedHigh,
+            (Grant::SharedActiveHigh, false) => return Err(Error::SharedOff),
             (Grant::ExclusiveActiveHigh, true) if *owned => Level::High,
             (Grant::ExclusiveActiveHigh, false) => {
                 *owned = false;
@@ -434,14 +436,19 @@ mod tests {
                         assert_eq!(pmic.drive(rail, false), Err(Error::Grant));
                         continue;
                     }
-                    let expected = if grant == SharedActiveHigh && active {
-                        Ok(Level::SharedHigh)
+                    let denied = if grant == SharedActiveHigh && !active {
+                        Error::SharedOff
                     } else {
-                        Err(Error::Grant)
+                        Error::Grant
                     };
-                    assert_eq!(pmic.state(rail), expected);
-                    assert_eq!(pmic.drive(rail, true), Err(Error::Grant));
-                    assert_eq!(pmic.drive(rail, false), Err(Error::Grant));
+                    if grant == SharedActiveHigh && active {
+                        assert_eq!(pmic.state(rail), Ok(Level::SharedHigh));
+                    } else {
+                        assert_eq!(pmic.state(rail).unwrap_err(), denied);
+                    }
+                    for high in [true, false] {
+                        assert_eq!(pmic.drive(rail, high).unwrap_err(), denied);
+                    }
                 }
             }
         }

@@ -305,7 +305,7 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
         HighPad(gpio::Pad),
         Tristate(gpio::Pad),
         UnknownGrant(Rail),
-        DsiOff,
+        DsiOff(Grant),
     }
     use Entry::*;
     for entry in [
@@ -317,7 +317,8 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
         Tristate(Pi4),
         Tristate(Ps2),
         Tristate(Pbb4),
-        DsiOff,
+        DsiOff(Grant::SharedActiveHigh),
+        DsiOff(Grant::ExclusiveActiveHigh),
         UnknownGrant(Rail::Ldo5),
         UnknownGrant(Rail::Ldo2),
         UnknownGrant(Rail::Gpio4),
@@ -331,9 +332,9 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
             HighPad(pad) => {
                 gpio.high.borrow_mut().insert(pad);
             }
-            DsiOff => {
+            DsiOff(grant) => {
                 bus.ldo5_off = true;
-                access.ldo5 = Grant::ExclusiveActiveHigh;
+                access.ldo5 = grant;
             }
             Tristate(pad) => mux = Mux::Tristate(pad),
             UnknownGrant(Rail::Ldo5) => access.ldo5 = Grant::Unknown,
@@ -368,7 +369,7 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
                 Pbb4 => Signal::Backlight,
             };
             let expected = match entry {
-                DsiOff => Error::DsiSupplyOff,
+                DsiOff(_) => Error::DsiSupplyOff,
                 HighPad(pin) => Error::Initial(signal(pin), Some(pin != Ph3)),
                 Tristate(pin) => Error::Initial(signal(pin), None),
                 UnknownGrant(rail) => Error::Pmic(rail, k0::drivers::pmic::palmas::Error::Grant),

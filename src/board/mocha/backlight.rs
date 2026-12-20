@@ -39,7 +39,6 @@ const ENABLE_SETTLE_US: u32 = 2000;
 pub(super) enum Phase {
     Off,
     Settling,
-    Check,
     Blank,
     Lower,
 }
@@ -106,7 +105,8 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> Session<'_, '_, G, M, B, T> {
         if self.level() != Some(true) {
             return Err(Fault::Gate);
         }
-        self.gate.phase.set(Phase::Check);
+        // EN was low at entry. Until a brightness request, only EN is ours to undo.
+        self.gate.phase.set(Phase::Lower);
         Ok(())
     }
 
@@ -160,7 +160,7 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> Session<'_, '_, G, M, B, T> {
                 }
                 Err(error) => {
                     self.gate.phase.set(match error.cleanup {
-                        lp8556::Cleanup::Untouched => Phase::Check,
+                        lp8556::Cleanup::Untouched => Phase::Lower,
                         lp8556::Cleanup::Unconfirmed(_) => Phase::Blank,
                         lp8556::Cleanup::ConfirmedZero => Phase::Lower,
                     });
@@ -183,18 +183,12 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> Session<'_, '_, G, M, B, T> {
                 self.settle()?;
             }
         }
-        if matches!(phase.get(), Phase::Blank | Phase::Check) {
+        if phase.get() == Phase::Blank {
             if self.level() != Some(true) {
                 return Err(Fault::Gate);
             }
-            lp8556::recover_dark(
-                self.bus,
-                self.timer,
-                BACKLIGHT,
-                lp8556::Pwm::HeldHigh,
-                phase.get() == Phase::Blank,
-            )
-            .map_err(Fault::Blank)?;
+            lp8556::recover_dark(self.bus, self.timer, BACKLIGHT, lp8556::Pwm::HeldHigh)
+                .map_err(Fault::Blank)?;
             phase.set(Phase::Lower);
         }
         if phase.get() == Phase::Lower && self.level() != Some(false) {

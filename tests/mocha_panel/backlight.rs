@@ -86,7 +86,7 @@ impl Bus for Device {
         assert_eq!(device, ADDRESS);
         Ok(match reg {
             BRT => self.brightness,
-            0x98 if core::mem::take(&mut self.bad_rom) => 0,
+            0x98 if self.bad_rom => 0,
             CONTROL => PWM_AND_REGISTER,
             STATUS => READY,
             _ => {
@@ -203,8 +203,120 @@ fn retry_every_light_failure_before_panel_shutdown() {
             session.retry_off().unwrap();
             pending.retry().unwrap();
         }
+        if point == Rom {
+            assert!(device.bad_rom);
+            device.events.expect(&[]);
+        }
         assert_eq!(device.brightness, 0);
         assert!(gpio.high.borrow().is_empty());
         assert!(!bus.ldo2_on);
     }
+}
+
+// Minimal DC model with independent active and assembly banks. The
+// register tests in cold.rs cover the individual latch failures.
+#[derive(Default)]
+struct Head {
+    active: RefCell<std::collections::BTreeMap<usize, u32>>,
+    shadow: RefCell<std::collections::BTreeMap<usize, u32>>,
+    frames: FrameEvents,
+    watching: Cell<bool>,
+    running: Rc<Cell<bool>>,
+}
+
+const DC_STATE_ACCESS: usize = 4 * 0x040;
+const DC_STATE_CONTROL: usize = 4 * 0x041;
+const DC_DISPLAY_COMMAND: usize = 4 * 0x032;
+const DC_INT_ENABLE: usize = 4 * 0x039;
+const UPDATE_BITS: u32 = 0xff00;
+
+impl Registers for Head {
+    fn read(&self, reg: usize) -> u32 {
+        if reg == DC_INT_STATUS && self.watching.get() {
+            return self.frames.read(reg);
+        }
+        let s = self.shadow.borrow();
+        if s.get(&DC_STATE_ACCESS) == Some(&1) {
+            self.active.borrow().get(&reg).copied().unwrap_or_default()
+        } else {
+            s.get(&reg).copied().unwrap_or_default()
+        }
+    }
+    fn write(&self, reg: usize, value: u32) {
+        if reg == DC_INT_STATUS {
+            self.watching.set(value == FRAME_END);
+            if self.watching.get() {
+                self.frames.write(reg, value);
+            }
+            return;
+        }
+        let mut s = self.shadow.borrow_mut();
+        if reg == DC_STATE_CONTROL && value & UPDATE_BITS == 0 {
+            assert_eq!(s.get(&reg), Some(&(value << 8)));
+            s.insert(reg, 0);
+            self.running.set(s[&DC_DISPLAY_COMMAND] != 0);
+            self.active.replace(s.clone());
+        } else {
+            s.insert(reg, value);
+        }
+    }
+}
+
+#[test]
+#[ignore = "run with RUSTFLAGS=-Crelocation-model=static so the frame fits the ARM32 DMA aperture"]
+fn retry_light_then_stop_head_links_and_panel() {
+    use k0::drivers::display::Frame;
+    use std::sync::Mutex;
+    #[repr(align(256))]
+    struct Surface([u8; 64]);
+    static PIXELS: Mutex<Surface> = Mutex::new(Surface([0; 64]));
+    let mut surface = PIXELS.lock().unwrap();
+    let frame = Frame::decode(16, 1, &[16, 0, 64, 128, 255, 255], &mut surface.0).unwrap();
+    let clock = Clock::default();
+    let mut gpio = Gpio::default();
+    let mut bus = Supplies::default();
+    let access = bus.grants();
+    let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
+    let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, MODEL).unwrap();
+    let (mut lines, gate) = power.split();
+    let mut calibration = MipiCalibration::default();
+    let mut left = DsiHost::reset();
+    let mut right = DsiHost::reset();
+    let timing = prepare::Timing::new(TIMING).unwrap();
+    let mut lp =
+        prepare::commands(&mut calibration, &mut left, &mut right, &clock, timing).unwrap();
+    let mut panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
+    panel.wake(&mut lp, panel::CABC).unwrap();
+    left.allow_video();
+    right.allow_video();
+    video::start(&mut left, &mut right, &clock, MODE).unwrap();
+    let mut device = Device::new(Timeline::default());
+    device.stuck = true;
+    let mut session = gate.bind(&mut device, &clock);
+    let mut dc = Head::default();
+    dc.write(DC_INT_ENABLE, 1);
+    let running = dc.running.clone();
+    const SHIFT_DIVIDER: u8 = 1;
+    let Err(cold::Failure::Pending(stop)) =
+        cold::present(&mut dc, &clock, MODE, SHIFT_DIVIDER, &frame, |event| {
+            assert!(running.get());
+            session.on_frame(event, Pwm::HeldHigh, || true)
+        })
+    else {
+        panic!("expected a retained scanout after failed blank")
+    };
+    assert_eq!(stop.cause, cold::Error::LightUnconfirmed);
+    let stop = stop.retry(&clock, || false).err().unwrap();
+    assert!(running.get());
+    assert!(stop.retry(&clock, || session.retry_off().is_ok()).is_ok());
+    assert!(!running.get());
+    assert!(cold::idle(&dc));
+    assert_eq!(dc.read(DC_INT_ENABLE), 1);
+    video::stop(&mut left, &mut right, &clock, MODE).unwrap();
+    let mut lp = Commands::new(&mut left, &mut right, &clock).unwrap();
+    panel.sleep(&mut lp).unwrap();
+    panel.power_off_after_video_stop().unwrap();
+    assert!(gpio.high.borrow().is_empty());
+    assert!(!bus.ldo2_on);
+    assert_eq!(device.brightness, 0);
 }
