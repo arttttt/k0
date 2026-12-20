@@ -271,8 +271,8 @@ the firmware command line.
 
 A failed transfer returns its cause and a separate reset result. Trace
 word 21 is 1 on success, 0 on ordinary failure and 2 for an unconfirmed
-reset, card recovery or host restore. After a mode change or counted
-read, reidentify at one line with CMD0 before gating the card clock.
+reset, card recovery or host restore. After any eMMC error, mode change or
+counted read, reidentify at one line with CMD0 before gating the card clock.
 Restore the saved host width, timing and divider, then verify readback. Initialization after the first configuration
 write uses the same cleanup. The single-use PIO session cannot retry or
 publish a downloaded image on either failure. No DMA addresses are armed.

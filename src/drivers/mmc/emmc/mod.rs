@@ -54,7 +54,9 @@ pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Error> {
     } else {
         host.identification_bus()?;
     }
-    initialize(host).map(|_| ())
+    select(host)?;
+    // Verify the bus independently of which area the card exposes.
+    read_ext(host, Timing::Legacy).map(|_| ())
 }
 
 pub(super) fn ready(host: &mut impl Host) -> Result<(), Error> {
@@ -93,6 +95,15 @@ pub(super) struct Identity {
     power: [u8; 4],
 }
 
+fn read_ext(host: &mut impl Host, timing: Timing) -> Result<Block, Error> {
+    let mut ext = [0; 512];
+    host.command(Command::ExtCsd, 0, Some(&mut ext))?;
+    if ext[EXT_CSD_REV] < 2 || ext[HS_TIMING] & 0xf != u8::from(timing == Timing::HighSpeed) {
+        return Err(Error::Card);
+    }
+    Ok(ext)
+}
+
 impl Identity {
     fn read(host: &mut impl Host, legacy_hz: u32, timing: Timing) -> Result<Self, Error> {
         const STRUCTURE: usize = 194;
@@ -103,13 +114,12 @@ impl Identity {
         const POWER_26_HIGH: usize = 203;
         const DEFAULT_SWITCH_MS: u16 = 500;
         const HC_ERASE_GRP_SIZE: usize = 224;
-        let mut ext = [0; 512];
-        host.command(Command::ExtCsd, 0, Some(&mut ext))?;
-        if ext[EXT_CSD_REV] < 2 || ext[PARTITION_CONFIG] & 7 != 0 || ext[DATA_SECTOR_SIZE] != 0 {
+        let ext = read_ext(host, timing)?;
+        if ext[PARTITION_CONFIG] & 7 != 0 || ext[DATA_SECTOR_SIZE] != 0 {
             return Err(Error::UnsupportedArea);
         }
         let sectors = u32::from_le_bytes(ext[SEC_COUNT..SEC_COUNT + 4].try_into().unwrap());
-        if sectors == 0 || ext[HS_TIMING] & 0xf != u8::from(timing == Timing::HighSpeed) {
+        if sectors == 0 {
             return Err(Error::Card);
         }
         Ok(Self {
@@ -202,7 +212,12 @@ impl Identity {
     }
 }
 
-pub(super) fn initialize(host: &mut impl Host) -> Result<Identity, Error> {
+fn initialize(host: &mut impl Host) -> Result<Identity, Error> {
+    let speed = select(host)?;
+    Identity::read(host, speed, Timing::Legacy)
+}
+
+fn select(host: &mut impl Host) -> Result<u32, Error> {
     use Command::*;
     host.command(Idle, 0, None)?;
     host.delay(2000)?;
@@ -228,7 +243,7 @@ pub(super) fn initialize(host: &mut impl Host) -> Result<Identity, Error> {
     host.command(Select, RCA, None)?;
 
     ready(host)?;
-    Identity::read(host, transfer_hz(csd as u8), Timing::Legacy)
+    Ok(transfer_hz(csd as u8))
 }
 
 impl<'a, H: EmmcHost> UserArea<'a, H> {

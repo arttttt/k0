@@ -31,17 +31,18 @@ class NarrowCard(Card):
             self.irq = 0
 
 
-def check(tmp, control, payload, bootloader, fail_command, stuck):
+def exercise(tmp, control, payload, bootloader, card, plan=None):
     kernel, initrd, tree = unpack(control)
     assert payload.endswith(kernel)
     request = REQUEST
     if bootloader:
         request = REQUEST.split("k0,boot-result")[0] + 'k0,on-failure = "bootloader";'
     tree = chosen_overlay(tmp, overlay(tree, request), initrd, BOOTARGS)
-    card = NarrowCard(fail_command, stuck)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
     cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
+    if plan:
+        cpu.mem_map(0x84000000, 32 * 1024 * 1024)
     cpu.mem_map(0x60006000, 4096)
     cpu.mem_map(0x7000e000, 4096)
     cpu.mem_write(0x60006010, struct.pack("<I", 1 << 15))
@@ -54,11 +55,8 @@ def check(tmp, control, payload, bootloader, fail_command, stuck):
     stop = BASE + payload.index(struct.pack("<II", 0xe320f003, 0xeafffffd), 0, 256)
     cpu.ctl_exits_enabled(True)
     cpu.ctl_set_exits([embedded, stop])
-    cpu.emu_start(BASE, 0, timeout=30_000_000)
+    cpu.emu_start(BASE, 0, timeout=240_000_000)
     assert card.commands.count(0) == 2
-    assert card.commands.count(17) == int(fail_command == 17)
-    assert not set(card.commands).intersection({6, 12, 18, 23})
-    assert card.commands[-1] == (0 if stuck else 8)
     assert not card.irq and card.word(0x2c) & 0xffff == 0x103
     assert cpu.reg_read(UC_ARM_REG_PC) == (stop if bootloader else embedded)
     assert cpu.reg_read(UC_ARM_REG_R0) == (7 if bootloader else 0)
@@ -67,7 +65,15 @@ def check(tmp, control, payload, bootloader, fail_command, stuck):
         assert cpu.mem_read(PMC, 4) == struct.pack("<I", 16)
     else:
         pos = output_offset(tree, b"k0,boot-result", 128)
-        assert cpu.mem_read(IN_TREE + pos, 128) == boot_result(None, 0, 3, kernel)
+        assert cpu.mem_read(IN_TREE + pos, 128) == boot_result(plan, 0, 3, kernel)
+
+
+def check(tmp, control, payload, bootloader, fail_command, stuck):
+    card = NarrowCard(fail_command, stuck)
+    exercise(tmp, control, payload, bootloader, card)
+    assert card.commands.count(17) == int(fail_command == 17)
+    assert not set(card.commands).intersection({6, 12, 18, 23})
+    assert card.commands[-1] == (0 if stuck else 8)
     print(f"CMD{fail_command} timeout, stuck={stuck}, bootloader={bootloader}", flush=True)
 
 

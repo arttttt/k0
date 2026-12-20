@@ -739,6 +739,11 @@ key, fills two 20 MiB split kits and damages the last trial DTB byte.
 
 ```sh
 python3 -B tests/integration/large_kit.py "$K0_CONTROL"
+for candidate in 1 2; do
+    for recovery in embedded bootloader; do
+        python3 -B tests/integration/large_kit.py "$K0_CONTROL" "$candidate" "$recovery"
+    done
+done
 ```
 
 ### Split kit model

@@ -70,14 +70,20 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             #[cfg(feature = "display")]
             let mut _ram = _ram;
             #[cfg(feature = "display")]
-            display::run(
-                &mut clocks,
-                &timer,
-                &mut _ram,
-                inputs.display,
-                inputs.verification.is_some(),
-                trace.as_mut(),
-            )?;
+            if inputs.display != k0::config::request::DisplayRequest::Off
+                || (inputs.probe.stage.is_none()
+                    && inputs.probe.sector.is_none()
+                    && inputs.probe.partition.is_none())
+            {
+                display::run(
+                    &mut clocks,
+                    &timer,
+                    &mut _ram,
+                    inputs.display,
+                    inputs.verification.is_some(),
+                    trace.as_mut(),
+                )?;
+            }
             if let Some(t) = trace.as_mut() {
                 t.after_display(timer.now());
             }

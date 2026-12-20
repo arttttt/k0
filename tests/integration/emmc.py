@@ -506,9 +506,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
             for (start, end), part in zip(STAGE_RANGES, STAGE_PARTS):
                 guard[start - low:end - low] = part if valid else bytes(len(part))
         assert cpu.mem_read(low, len(guard)) == guard, (fault, broken, initrd)
-    if fault == "area":
-        assert sector not in result and b"00000002 00000008 00000002" in result
-    elif fault == "clock" or speed == 0xff:
+    if fault in ("area", "clock") or speed == 0xff:
         assert sector not in result and b"00000000 00000008 00000002" in result
     elif fault == "read":
         status = b"00000002" if stuck_reset else b"00000000"

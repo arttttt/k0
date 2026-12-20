@@ -9,7 +9,8 @@ import normal_boot
 from plan_boot import boot_result, encode, REQUEST
 from probe_image import unpack
 from ram_pair import overlay, repack
-from release import make_volume
+from release import Card, make_volume
+import storage_recovery
 from split_kit import prepare_kits, signed_record
 
 LIMIT = 20 * 1024 * 1024
@@ -34,7 +35,31 @@ def expand(tmp, key, kit):
     return image
 
 
-def run(tmp, control):
+class ExpiringCard(Card):
+    """Advance the clock during hashing, after all section data is in RAM."""
+
+    def __init__(self, disk, candidate):
+        super().__init__(disk, False)
+        struct.pack_into("<I", self.reg, 0x100, 0x0004d00d)
+        self.transfer_clock = 0x0407
+        self.minimum = candidate * LIMIT // 512
+        self.ticks = self.at_expiry = 0
+
+    def command(self, value):
+        self.ticks = 0
+        super().command(value)
+
+    def timer(self, cpu, off, size, data):
+        if self.reads >= self.minimum and not self.at_expiry and not self.fifo:
+            self.ticks += 1
+            # Hashing polls once per 4 KiB without touching the controller.
+            if self.ticks == 64:
+                self.at_expiry = self.reads
+                self.now = 58_100_000
+        return super().timer(cpu, off, size, data)
+
+
+def run(tmp, control, expire):
     kernel, _, tree = unpack(control)
     (tmp / "zImage").write_bytes(kernel)
     signer, working, trial = prepare_kits(tmp, tmp)
@@ -51,6 +76,14 @@ def run(tmp, control):
     (tmp / "control.img").write_bytes(repack(control, kernel, tree))
     (tmp / "k0.img").write_bytes(repack(control, payload, tree))
     disk = make_volume(tmp, sectors=131072)
+    if expire:
+        candidate, recovery = expire
+        card = ExpiringCard(disk, int(candidate))
+        storage_recovery.exercise(tmp, control, payload, recovery == "bootloader", card, plan)
+        assert card.at_expiry == card.reads and card.minimum <= card.reads < card.minimum + 512
+        assert card.bus == {(0, 0, 0x0407)} and card.commands[-1] == 8
+        print(f"Expired hashing candidate {candidate}, {card.reads} sectors, {recovery}")
+        return
     read = normal_boot.exercise(tmp, tmp, image, disk, "valid", None, split=True,
                                 full=True, result=boot_result(plan, 1, 4, kernel))
     assert len(read) >= 2 * LIMIT // 4096
@@ -59,4 +92,4 @@ def run(tmp, control):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
-        run(Path(folder), Path(sys.argv[1]).read_bytes())
+        run(Path(folder), Path(sys.argv[1]).read_bytes(), sys.argv[2:])
