@@ -1,10 +1,18 @@
 BOARD ?= $(notdir $(patsubst %/board.mk,%,$(wildcard src/board/*/board.mk)))
+ifeq ($(MAKECMDGOALS),integration)
+ifneq ($(strip $(ZIMAGE)),)
+$(error The integration package contains k0 alone. Unset ZIMAGE)
+endif
+MODULES ?=
+else
 MODULES ?= storage display
+endif
 ifneq ($(filter-out storage display logo panel ext4 zip android fast-emmc stage verify handoff split,$(MODULES)),)
 $(error Unknown module in MODULES=$(MODULES))
 endif
 FEATURES := $(sort $(MODULES))
 OBJCOPY ?= llvm-objcopy
+LLVM_NM ?= llvm-nm
 CARGO ?= cargo
 export ZIMAGE
 # Pin one UTC date for Cargo and the build record, even across midnight.
@@ -26,6 +34,12 @@ include src/board/$(BOARD)/board.mk
 include src/hardware/arch/$(ARCH)/arch.mk
 
 OUT := out/$(BOARD)
+ifeq ($(MAKECMDGOALS),integration)
+OUT := $(OUT)/integration
+.PHONY: integration
+integration: all
+	python3 -B tools/integration.py $(OUT) $(BOARD) $(TARGET) "$(LLVM_NM)"
+endif
 CARGO_TARGET_DIR := $(CURDIR)/out/cargo
 export CARGO_TARGET_DIR
 RELEASE := $(CARGO_TARGET_DIR)/$(TARGET)/release

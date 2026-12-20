@@ -12,7 +12,14 @@ checks read eMMC, locate a named GPT partition,
 read files and stored ZIP members, stage Linux images in RAM and
 show a logo on a running display.
 
-- [First release scope and acceptance checks](docs/first-release.md)
+## Integrate k0
+
+Run `make integration` to build a standalone k0 package without Linux.
+The [integration guide](docs/first-release.md) shows how to combine it
+with a prebuilt ARM zImage using Python alone and pass the result to
+your image builder. Mocha is the first supported board.
+
+## Documentation
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
 - [Display ownership, hardware results and panel startup](docs/display.md)
@@ -134,9 +141,7 @@ An optional [split reader](tools/mocha/README.md#split-kit-model) loads
 a standalone zImage, initramfs and DTB directly into their destinations.
 The trusted selection pins both the original ZIP and the signed
 `kit.bin`. The two-role example uses a temporary key in an ARM model.
-The [calendar release test](docs/kit-layouts.md#reproduce) exercises the
-SmokeMainline publisher with a disposable key. Manager still installs
-the ZIP through LNX. Do not install k0 persistently with that updater.
+These storage experiments are independent of the integration package.
 
 There is no persistent installation or rollback state. Invalid mandatory
 firmware inputs leave the CPU waiting.

@@ -54,6 +54,9 @@ _start:
 
 .Lkernel:
     .word __kernel_offset
+@ Export the location of the size literal for the offline zImage packer.
+.global __image_size_word
+__image_size_word:
 .Lsize:
     .word __image_size
 

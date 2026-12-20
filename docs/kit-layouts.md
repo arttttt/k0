@@ -79,7 +79,7 @@ uses the numbered release identifier syntax. The profile fixes component
 `kernel` and peer `*`. The sequence is the channel counter. No tag,
 calendar revision, disk address, filename or algorithm choice is stored
 in the record. The original ZIP reader requires a numbered tag.
-**Calendar releases use only the split path in k0.**
+The model exercises the split reader with a locally generated record.
 
 | Offset | Length | Field |
 | ---: | ---: | --- |
@@ -107,36 +107,14 @@ The ZIP digest in the report identifies the signed release. The split
 reader never opens the ZIP or the module package. A release signer must
 bind the correct four artifacts to that identity.
 
-## Update and rollback
+## Scope of the experiment
 
-[Manager](https://github.com/arttttt/SmokeMainline/blob/167f69744a17578227f726afd7ac84a22c9e1b6e/rootfs/apps/mipad-manager/update.cpp#L363-L380)
-expects precisely `boot.img` and `smokemainline-kernel.deb` in the kernel ZIP.
-It [writes and checks LNX](https://github.com/arttttt/SmokeMainline/blob/167f69744a17578227f726afd7ac84a22c9e1b6e/rootfs/apps/mipad-manager/update.cpp#L420-L486).
-Installing k0 there would require changing that update path first.
-
-1. The [publisher](https://github.com/arttttt/SmokeMainline/blob/patches/PUBLISHING.md#kernel-releases-for-k0)
-   signs a separate `kit.bin` from the exact distributed ZIP for independent
-   kernels. The signed calendar catalog binds both files. The top-level
-   `size` and `sha256` cover the ZIP. `kit.size` and `kit.sha256` cover the
-   whole signed record. Fetch it beside the ZIP under the same signed tag.
-   Catalogs with an exact Mesa dependency or without a kit are ineligible
-   for k0 installation. An existing k0 installation must never fall back
-   to updating LNX when the kit is unavailable.
-2. A k0-aware Manager must verify both signatures, the ZIP length and
-   digest, matching release metadata, the extracted bytes and module
-   package identity, version and content. Stage into an inactive directory.
-   Retain the working kit and its matching installed modules. Validate
-   readback against the trusted inputs before publishing a trial selection.
-3. The current RAM probe puts both digests in the trusted firmware tree.
-   For persistent operation, keep them together in the
-   [installation plan](trials.md#proposed-automatic-trials) outside the
-   firmware image. Give each new plan a fresh epoch. Keep the first stage
-   unchanged on kernel updates. Define who may update the selection and
-   how to recover from interrupted writes before enabling it.
-4. Promote a trial only after Linux confirms that release and its modules.
-   Rollback selects the complete previous pair. Today's RAM probe uses
-   [manual selection](../tools/mocha/README.md#manual-kit-selection).
-   There is no persistent choice, retry counter or automatic rollback.
+The RAM probe supplies both digests in the trusted firmware tree and
+supports [manual selection](../tools/mocha/README.md#manual-kit-selection).
+The example below creates its own descriptor for the model. The
+[integration package](first-release.md) needs neither a signed record
+nor a particular distribution layout. Persistent selection, publication,
+updates and [automatic trials](trials.md) remain separate work.
 
 ## Reproduce
 
@@ -164,21 +142,6 @@ while the original ZIP digest remains the same.
 The ARM test creates its own isolated example, checks the firmware entry
 registers and replays kernel-1 through early Linux memory reservation.
 See the [model instructions](../tools/mocha/README.md#split-kit-model) for tools.
-
-To test a calendar release from the offline publisher, set `SOURCE` to a
-local kernel export containing `boot.img`, `kernel-release`,
-`smokemainline-kernel.deb` and `SHA256SUMS`. Use a trusted SmokeMainline
-checkout and the USB control build from the model instructions.
-
-```sh
-python3 -B tests/integration/published_kit.py ../SmokeMainline "$SOURCE" "$BUILD" "$MKBOOTIMG"
-```
-
-This test uses a disposable key and synthetic calendar tag. It verifies
-both signed descriptions, boots the extracted files without a ZIP on the
-simulated APP partition, runs the ARM decompressor and checks the Linux
-banner, initramfs and copied DTB. It then changes one ramdisk byte and
-expects the embedded entry. No GitHub release or device is involved.
 
 For the earlier unsigned comparison, include `dtc` and `mkfs.ext4` on PATH.
 

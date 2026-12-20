@@ -1,96 +1,110 @@
-# First usable k0 release
+# Integrating k0
 
-**Status: development.** The current RAM images are test inputs.
-Keep the existing boot image in LNX. The current Manager can still replace
-LNX during a kernel update.
+The first integration target is Xiaomi Mi Pad (`mocha`, ARMv7-A) with
+early firmware that has initialized RAM. The deliverable is a Python ZIP
+application containing k0. It carries no Linux image, keys, DTB, ramdisk
+or installer. Use it at image build time. The resulting raw payload is
+one input to your firmware image builder. **Do not flash the ZIP, the
+template or the raw payload.**
 
-The first supported configuration is a Xiaomi Mi Pad (Mocha) with stock
-early firmware, eMMC and an existing SmokeMainline Debian installation.
-The owner should be able to start Linux from power-off without a host,
-install a kernel update, recover a working system and remove k0.
-An independent computer and stock fastboot remain available for repair.
-No UART is required for acceptance.
+## Use a package
 
-## What must work
+Use a trusted package for your board. Verify its SHA-256 against a value
+obtained through your release process before running it. The ZIP contains
+executable Python code. A checksum printed by the tool identifies bytes
+and provides no authentication.
 
-| Step | Observable result | Current evidence and missing work |
-| --- | --- | --- |
-| Prepare a kernel | One release supplies a signed catalog, the unchanged ZIP and a signed descriptor for the same kernel, ramdisk, DTB and modules. | [Offline publisher test](kit-layouts.md#reproduce) uses temporary keys. Require the same checks against the chosen candidate. |
-| Install | Validate the board, layout, power, recovery path and available space. Save and verify the original LNX image off-device before replacing it. Read back the installed image. | Installation and removal need rehearsal on copies. No persistent install is approved by a RAM boot. |
-| Start | A cold boot with no cable starts the selected kernel, its DTB and its initramfs from APP. The installed modules match the running kernel. | The [USB control](../tools/mocha/README.md#signed-release) ran on Mocha. The [full kit](../tools/mocha/README.md#full-kit-handoff) ran on the ARM model. Selection is still fixed at packaging time. |
-| Update | Manager authenticates both records, stages an inactive kit, retains both module trees and verifies readback before publishing the new selection. LNX stays byte-identical. | Manager currently writes LNX. It needs a k0 path and interruption tests. Unrecognized or incomplete k0 state must stop the update. |
-| Recover | With a missing or damaged trial, the previous working kit remains selectable. A hung trial consumes a bounded attempt. Linux can confirm only its own healthy boot. | [Trial policy](trials.md) runs in host tests. Durable selection, watchdog operation and Linux confirmation still need implementation and hardware proof. |
-| Remove | Restore the saved LNX image for this device, verify it byte for byte and boot the previous system. | Rehearse on copies, then exercise the complete path on the test tablet. |
+With Python 3.9+ and a prebuilt standalone ARM zImage, run the following
+in a fresh output directory. Set `K0` to the absolute path of the ZIP.
 
-## Candidate contents
+```sh
+python3 -m zipfile -l "$K0"
+python3 "$K0" /path/to/zImage k0-linux.bin
+```
 
-The following is the proposed distribution for the first candidate.
-The current RAM packer does not produce this bundle.
+This step needs only the Python standard library. The command creates a
+new file and prints its SHA-256. Stop on any nonzero exit. Existing files
+are never replaced. Reuse the same ZIP with a new output path for the
+next kernel. No recompilation of k0 or Linux is required.
 
-| File | Purpose |
-| --- | --- |
-| `k0-mocha.img` | Firmware-loadable LNX image with a release key and recovery behavior. Never flash the raw `k0.bin`. |
-| `install`, `restore` | Device-specific preflight, backup, readback and restoration tools. |
-| `INSTALL.md`, `RECOVERY.md` | Supported versions, power and storage requirements, stock fastboot entry, installation and removal procedures. |
-| `release.json`, `SHA256SUMS`, `SHA256SUMS.sig` | CalVer, board, source revision, features, compatible Manager and kernel releases, and signed checksums for the delivery files. |
+1. Supply a standalone 32-bit ARM zImage. Its little-endian magic at byte
+   36 must be `0x016f2818` and the end minus start in its header must match
+   its byte length. Keep the DTB separate. A truncated file, appended DTB,
+   Android boot image or bare Image fails this check. Authenticate your
+   inputs separately. The header cannot prove a kernel will run.
+2. Pass **k0-linux.bin** as the entire kernel field of your existing
+   image builder. Keep the matching ramdisk, DTB and command line in
+   their normal fields. Recompute header sizes, alignment, checksums and
+   any signatures for the new container. Do not append the zImage again.
+3. For example, with the legacy Android v0 mkbootimg variant that accepts
+   `--dt`, the Mocha test layout uses the command below. Supply your own
+   executable, ramdisk, DTB and command line. These header offsets differ
+   from the physical RAM addresses chosen by firmware.
 
-Obtain the matching Manager and initial working kernel separately. The
-kernel release supplies `latest.json`, `kit.bin` and `kernel.zip`. Only
-the verified descriptor, `zImage`, `initramfs.cpio.gz` and `board.dtb`
-belong in the selected kit directory. Retain the matching module tree.
-The original LNX backup and its device identity and checksum are private
-per-device outputs of installation. Never distribute them with the release.
+```sh
+python3 "$MKBOOTIMG" --header_version 0 --base 0x10000000 --pagesize 2048 \
+  --kernel_offset 0x8000 --ramdisk_offset 0x02000000 --tags_offset 0x100 \
+  --kernel k0-linux.bin --ramdisk "$INITRAMFS" --dt "$DTB" \
+  --cmdline "$CMDLINE" --output boot.img
+```
 
-## When no kit can boot
+## Firmware contract
 
-The RAM probe currently starts an embedded USB test kernel on a failed
-read or verification. The installed candidate must have an independent
-route to stock fastboot or recovery when APP is unreadable, the selection
-is invalid or neither kit verifies. It must work without Linux, a usable
-display or files on APP. Reject a candidate that enters a reset loop,
-starts an unverified kit or exposes a diagnostic shell. Demonstrate the
-hardware recovery action before replacing LNX.
+- Enter the first byte in privileged ARM state with MMU and D-cache off.
+  Load the complete payload into writable, executable, 8-byte aligned RAM
+  in `[0x80000000, 0x88000000)`. The stack is part of the payload.
+- Pass the machine ID in r1 and an 8-byte aligned physical DTB address
+  in r2. The writable tree must fit in `[0x80000000, 0xfd000000)` and
+  be at most 2 MiB. Keep payload, tree, initramfs and decompressor
+  workspace disjoint. Check the actual firmware placement and kernel
+  workspace before use. The packer cannot infer them from the zImage.
+- Supply normal Linux boot arguments and any initramfs bounds through
+  the firmware tree. Omit k0 diagnostic and storage requests. In this
+  configuration k0 checks the kernel and tree, leaves the DTB unchanged
+  and enters the zImage with r0 zero, the original r1 and the original r2.
+  Invalid mandatory inputs stop before Linux. There is no recovery menu.
+- The minimal package does not access peripherals. APP selection, signed
+  kit experiments, operating system updates and persistent installation
+  are outside this interface. The consumer owns recovery and deployment.
 
-## Candidate checks
+## Build the package from k0 source
 
-1. **Trust and selection.** Use the release verification key and a clean
-   CalVer build. Record the source revision, enabled modules, supported
-   firmware, expected kernel version and SHA-256 of every delivered file.
-   Production images must exclude test keys, debug shells and probe
-   initramfs payloads. Validate the selected directory, generation and
-   both digests. A missing catalog entry or incompatible peer cannot
-   authorize an LNX update on a k0 device.
-2. **Failure before Linux.** Inject interrupted writes and read errors
-   while updating each kit component, installed modules and selection
-   state. Check both old and new bytes after restart. A failed trial must
-   leave the previous working kit and an independent recovery route.
-   Distinguish an I/O failure from an unconfirmed controller reset before
-   reusing the device. Never combine sections from different kits.
-3. **Failure after entry.** Force a trial hang before userspace, a missing
-   module set and an unhealthy system with a live watchdog feeder. Verify
-   attempt consumption, stale confirmation rejection and return to the
-   working kit. Test the manual recovery action independently of the trial
-   and of the normal display, including with a corrupt APP selection.
-4. **Tablet acceptance.** Start from a documented recovery baseline.
-   Record one control and the candidate on the same board. Compare boot
-   ID, release, module paths, root device, four CPUs, memory, eMMC, USB,
-   display, network, suspend and resume, reboot and new kernel errors.
-   Repeat from cold power with the cable disconnected. Check stock
-   fastboot and recovery before and after the install and removal cycle.
-5. **Release report.** Attach artifact hashes, logs, observed failures,
-   recovery steps, compatibility limits and a pass or fail for each step
-   to the exact candidate. A different binary or kernel needs its own
-   evidence. Publish only after the remaining failures are resolved.
+On a Linux build host use GNU Make, Python 3.9+, stable Rust with Cargo,
+`llvm-objcopy` and `llvm-nm`. From the repository root run
 
-## Storage boundary
+```sh
+rustup target add armv7a-none-eabi
+unset ZIMAGE K0_DEV_REVISION
+make integration BOARD=mocha MODULES=
+```
 
-The release initramfs can mount UDA read-write after recognizing Debian.
-Running it from RAM can change persistent files. Use the USB control when
-only observing handoff. A trial with the actual Debian init needs a
-deliberate decision about UDA writes and a recovery plan. Do not format
-UDA or change partition boundaries, stock early firmware, SOS, BKB or TOS.
-Installing k0 in LNX is a separate operation from installing a kernel.
+Make prints the ZIP hash and path under `out/mocha/integration/`. Use
+the exact path printed for this build. The filename includes the board
+and CalVer. Set `K0_VERSION` to pin the date or release number. The
+minimal configuration above is the reference profile. Use a separate
+build directory for concurrent jobs.
 
-The first release can rely on the inherited display and stock fastboot.
-Cold panel initialization, k0's own USB fastboot service, microSD and
-replacement of the early firmware can ship separately.
+The ZIP contains `INTEGRATION.md`, the Python entry `__main__.py`,
+`k0.template` and `k0.json`. The record identifies the board, Rust target,
+CalVer, enabled Cargo features, template size and SHA-256. The packer
+uses the linker-exported byte offset `size_word` to set the ARM entry's
+little-endian total size. The kernel starts immediately after the template.
+Concatenating the files by hand leaves the entry's size at the template
+length and k0 will stop.
+
+## Verify the result in the k0 checkout
+
+For the minimal profile set `K0` as above, `ZIMAGE` to the same input
+and `DTB` to a matching plain firmware tree. Install Unicorn 2.1.4 in a
+test environment. These commands exercise the integration without a device.
+
+```sh
+make BOARD=mocha MODULES= ZIMAGE="$ZIMAGE"
+python3 -B tests/integration/package.py "$K0" "$ZIMAGE" "$DTB" out/mocha/k0.bin
+```
+
+The test compares the packaged output with the directly linked image
+and runs the ARM entry at two load addresses without mapped peripherals.
+It checks the Linux entry registers, unchanged tree and kernel, and
+rejection of malformed inputs. It stops before the first Linux instruction.
+This does not validate the outer boot image, board firmware or Linux.
