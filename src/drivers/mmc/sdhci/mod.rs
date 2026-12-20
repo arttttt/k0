@@ -143,6 +143,10 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
         )
     }
 
+    fn expired(&self) -> bool {
+        self.check_deadline().is_err()
+    }
+
     fn max_blocks(&self) -> usize {
         MAX_BLOCKS
     }

@@ -47,6 +47,10 @@ pub trait Host {
     fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error>;
     fn delay(&self, us: u32) -> Result<(), Error>;
 
+    fn expired(&self) -> bool {
+        false
+    }
+
     fn max_blocks(&self) -> usize {
         1
     }
@@ -61,6 +65,13 @@ pub struct UserArea<'a, H> {
     sectors: u32,
     counted: bool,
     failed: Option<Error>,
+}
+
+impl<H: Host> UserArea<'_, H> {
+    /// Covers work between transfers, including verification inside a lease.
+    pub fn expired(&self) -> bool {
+        self.host.expired()
+    }
 }
 
 impl<H: Host> ReadBlocks for UserArea<'_, H> {

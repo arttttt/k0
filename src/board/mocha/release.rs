@@ -102,13 +102,17 @@ impl Job<'_, '_> {
                             else {
                                 return Ok(None);
                             };
-                            let since = timer.now();
-                            let Some(prepared) = download.prepare(|| expired(since)) else {
-                                return Ok(None);
-                            };
-                            Ok(linux
-                                .prepare(prepared, result.as_ref(), || expired(since))
-                                .ok())
+                            // Both candidates share a single storage lease. This
+                            // read-only port can never arm a trial watchdog.
+                            let target = download.prepare(|| disk.expired()).and_then(|prepared| {
+                                linux
+                                    .prepare(prepared, result.as_ref(), || disk.expired())
+                                    .ok()
+                            });
+                            if disk.expired() {
+                                return Err(k0::drivers::mmc::Error::Timeout);
+                            }
+                            Ok(target)
                         },
                     )
                 })
