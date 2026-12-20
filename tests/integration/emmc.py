@@ -283,7 +283,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     assert not stream or (file and archived and not inspect)
     assert not late or stream
     assert not stage_fault or stage
-    check_file = (file or stage) and (not fault or late or stage_fault) and not (corrupt or mismatch)
+    check_file = switch and (file or stage) and (not fault or late or stage_fault) and not (corrupt or mismatch)
     if check_file:
         path = ARCHIVE if archived else (IMAGE if inspect else FILE)
         assert (app or stage) and b"/" + path.encode() + b"\0" in tree

@@ -73,6 +73,8 @@ def variants(tree):
         return splice(tree, pos, pos + 8 + ((old + 3) & ~3), data)
 
     yield "original", tree
+    yield "one-line", replace(mmc[b"bus-width"],cells(1))
+    yield "four-lines", replace(mmc[b"bus-width"],cells(4))
     swapped = bytearray(tree)
     a, b = aliases[b"mmc0"] + 4, aliases[b"mmc2"] + 4
     assert tree.startswith(b"/mmc@700b0600\0", a + 4)
@@ -153,7 +155,7 @@ def exercise(case, tree, kernel, payload, nonce):
     incoming = cpu.mem_read(IN_TREE, len(tree))
     _, report = check_firmware(tree, incoming, nonce, embedded, len(payload))
     assert report == bytes(40), case
-    assert bool(reads) == (case in ("original", "swapped", "renumbered")), (case, reads)
+    assert bool(reads) == (case in ("original", "swapped", "renumbered", "one-line", "four-lines")), (case, reads)
     assert all(0x600 <= off and off + size <= 0x800 for off, size in reads), (case, reads)
     print(f"{case}: {len(reads)} SDMMC4 reads, embedded fallback")
 
