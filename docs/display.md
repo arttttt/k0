@@ -1,8 +1,11 @@
 # Display ownership and panel startup
 
-The [logo probe](../tools/mocha/README.md#boot-logo) borrows a running
-display. The panel stays powered and continues receiving pixels at the
-firmware timings. The [entry probe](../tools/mocha/README.md#panel-state)
+[Boot with a logo](../tools/mocha/README.md#boot-logo) borrows a running
+display. On verified boot k0 shows the mark and version during storage
+access and verification. Immediately before Linux entry it disables window
+A, leaving a black background until the next display owner draws a frame.
+The panel stays powered at firmware timings. The standalone probe still
+holds the image for three seconds and restores the original window. The [entry probe](../tools/mocha/README.md#panel-state)
 records the inherited state. [Independent startup](#independent-panel-startup)
 currently runs only against register models.
 
@@ -12,9 +15,10 @@ currently runs only against register models.
 layout. A changed firmware base address alone is enough to skip the logo.
 k0 never dereferences the old address or writes into the old image.
 
-| Window A | Firmware | k0 | After restore |
+| Window A | Firmware | k0 | Before Linux |
 | --- | --- | --- | --- |
-| Buffer | `0xad012000` | `0x84000000` | `0xad012000` |
+| Enabled | Yes | Yes | No on boot, yes after standalone probe |
+| Buffer register | `0xad012000` | `0x87de0000` | `0xad012000` |
 | Position | 0, 0 | 512, 896 | 0, 0 |
 | Size | 1536 × 2048 | 512 × 1088 | 1536 × 2048 |
 | Source width in bytes × height | 6144 × 2048 | 2048 × 1088 | 6144 × 2048 |
@@ -40,24 +44,33 @@ Windows B and C stay disabled.
    update. The board requires the CPU MMU and data cache off and a zero
    DC address-space register. The other two MC reads returned all ones.
    They cannot establish the global SMMU state.
-3. [Entry](../src/hardware/entry.rs) lends the first 2.125 MiB of staging
+3. [Entry](../src/hardware/entry.rs) lends the last 2.125 MiB of staging
    RAM only with known initrd bounds, an empty FDT reservation map and
    the whole staging region clear of the image, tree and initrd.
+   The exclusive interval `[0x87de0000, 0x88000000)` is removed before
+   any kernel, archive or fallback allocation. The archive still starts
+   at `0x86000000`. Its 20 MiB limit leaves the frame untouched.
    [ARM32](../src/hardware/arch/arm32/mod.rs) initializes the aligned
    buffer to opaque black in groups of eight words using STMIA. It
    refuses empty or partial blocks. [Frame](../src/drivers/display/frame.rs)
    validates every run and skips stores for pixels already black.
    The build host rasterizes the caption, so k0 needs no font renderer.
-4. Only five window fields change. k0 writes the assembly bank, requests
-   UPDATE and ACT_REQ for general state and A, verifies the active bank,
-   then holds the frame for three seconds. It restores the five fields
-   and checks them in the active bank even after a presentation timeout.
-   It also restores the window selector and releases the temporary clock.
+4. The [driver](../src/drivers/display/tegra/scanout.rs) programs the
+   assembly bank and requests UPDATE and ACT_REQ for general state and
+   A. It checks the active bank before returning a `Scanout` that owns
+   the frame. The board releases temporary HOST1X access between commits.
+5. The [board](../src/board/mocha/display.rs) chooses the lifetime.
+   The probe waits and restores the original frame. Verified boot starts
+   reading immediately. After storage closes, k0 reacquires display
+   access and checks that A still shows its frame. It submits the
+   original geometry and address with A **disabled** in one update.
+   The active and assembly banks must confirm the change before k0 can
+   enter either kernel or request recovery.
 
-A refusal before programming leaves the original frame running and
-allows embedded Linux to boot. If two attempts cannot confirm restoration,
-the board returns `Error::Scanout` and stops before Linux. Dropping a Rust
-borrow alone cannot stop a controller from fetching pixels.
+A refusal before programming leaves the original frame untouched. If
+presentation times out, k0 attempts to restore the previous window.
+An unconfirmed restore or disable after two attempts stops handoff with
+`Error::Scanout`. Dropping the Rust borrow cannot stop display DMA.
 
 ### ARM execution with a modeled display
 
@@ -65,12 +78,21 @@ borrow alone cannot stop a controller from fetching pixels.
 against a register model, captures window A from guest RAM and checks
 the bytes against the [reference frame](../tools/logo.py). For a successful
 presentation with the version, trace slots 30–34 should read
-`84000000 03800200 04400200 00000001 00000003`. Slot 35 measures scratch initialization
+`87de0000 03800200 04400200 00000001 00000003`. Slot 35 measures scratch initialization
 and decoding in hexadecimal microseconds. It excludes both display
 commits and the three-second hold. Only the tablet can supply the actual
 elapsed time.
 
+[The combined test](../tests/integration/boot_logo.py) checks the active
+window on every card command, compares guest pixels after staging and
+requires a disabled window on both disk and embedded handoff. It also
+models a missed update followed by recovery and two missed updates
+followed by a stop. The transition to a black background has been
+verified in the ARM model only.
+
 ### Measurements on Mocha
+
+These measurements predate the change of frame address and boot policy.
 
 RAM boots used the same `7.3.9-smoke-c2de5df13fb4` kernel and default
 logo. Slot 35 measures preparation only. Each row below reports one boot
@@ -215,7 +237,7 @@ panel. Distinguish three entry conditions.
 
 | Observed state | Permitted action |
 | --- | --- |
-| Known running firmware layout | Borrow the window and restore it as above. |
+| Known running firmware layout | Borrow window A and release it according to the boot or probe policy above. |
 | Known off, with exclusive control of the required resources | The board may construct the startup path below. Require explicit selection for the first experiments. |
 | Partially initialized, unknown or shared | Skip presentation. Record accessible state. Never power-cycle a panel as a fallback for an unfamiliar window. |
 

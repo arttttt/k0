@@ -49,15 +49,17 @@ It constructs `Display` with the panel size of 1536 × 2048.
 | Is the head accessible? | [Tegra124 clocks](../src/hardware/soc/tegra124/mod.rs) | Check DISP1, the display domain and HOST1X reset. Temporarily enable HOST1X if necessary. |
 | Which operation was requested? | [Board](../src/board/mocha/display.rs) | Dispatch the DTB request to inspection, colors or the optional logo. |
 | Can the controller use our scratch RAM? | [Logo](../src/board/mocha/logo.rs) and [entry](../src/hardware/entry.rs) | Check addressing and borrow a bounded buffer outside the live inputs. |
-| Can the current window be changed? | [Scanout](../src/drivers/display/tegra/scanout.rs) | Check both register banks and require a known linear window. Restore and verify it after presentation. |
+| Can the current window be changed? | [Scanout](../src/drivers/display/tegra/scanout.rs) | Check both register banks and require a known linear window. Check the active window after presentation and after release. |
 | Can RAM be reused? | [Board](../src/board/mocha/display.rs) | Stop before Linux if the display might still be reading the buffer. |
 
 The register borrow ends before HOST1X returns to its original state.
 The color check can run alongside SDMMC4. Window inspection, panel
 diagnostics and a standalone logo each skip storage. An explicit verified
-handoff can request a logo first. The frame and the kernel share staging
-RAM. An unconfirmed restore stops the boot before opening eMMC or handing
-any memory to Linux. A disabled head can skip presentation safely.
+handoff can request a logo first. The frame occupies the last 2.125 MiB
+of staging RAM while storage uses the remaining space. After closing the
+card, k0 disables window A and checks that the controller has stopped
+reading the frame before handing RAM to Linux. A disabled head can skip
+presentation safely.
 [Panel diagnostics](../src/hardware/soc/tegra124/panel.rs) read the
 [Mocha pins](../src/board/mocha/pins.rs) and both DSI banks when the
 power and clock checks permit it. The [Tegra124 pin table](../src/drivers/gpio/tegra/tegra124.rs)

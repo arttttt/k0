@@ -964,18 +964,23 @@ MMIO writes and checks the disabled-domain paths.
 
 For a combined boot, build `MODULES="handoff logo"` and
 add `--logo` to the [verified boot command](#boot-without-diagnostics).
-This sets `k0,display = <3>`. The logo must release the staging window
-before k0 opens the card. An unavailable head skips the logo. Failure
-to confirm restoration stops before either kernel can run.
+This sets `k0,display = <3>`. An unavailable head skips the logo. On a
+supported head k0 reads the card with the logo visible, without a timed
+hold. Immediately before entering either kernel k0 disables window A and
+leaves the background black. Failure to confirm disable stops handoff.
 
 Omit `--no-probe` to package a second pair with release diagnostics.
 The release owns the shared trace slots. Slot 38 alone reports the logo
 stage for this combination. Zero means skipped, 1 means programming
-started, 2 means the frame was confirmed and 3 means the hold completed.
-An error during restoration can prevent any trace from reaching Linux.
+started and 2 means the frame was confirmed. A failed disable can
+prevent any trace from reaching Linux.
 With the reference frame generated below, run both pairs through
 `python3 -B tests/integration/normal_boot.py "$PAIR" --logo out/expected.rgba --marked-pair "$MARKED_PAIR"`.
-The test also keeps the card unmapped during a simulated failed restore.
+The test checks every card command while the logo is active. To exercise
+both ZIP and split handoff with a temporary test key and a plain v0
+control, set `K0_TEST_MANIFEST` and `K0_TEST_ARCHIVE` as for the split
+tests, pin `K0_VERSION`, then run
+`python3 -B tests/integration/boot_logo.py "$K0_CONTROL"`.
 
 ### Standalone display probes
 

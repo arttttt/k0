@@ -227,7 +227,7 @@ even if it compiles.
 | Firmware inputs | The private entry creates one `Firmware`. Its `prepare(self, …)` consumes it, checks the RAM layout and validates the image and tree. | The callback returns. It cannot retain a mutable DTB field. |
 | Peripheral access | A single `PeripheralAccess` value grants the right to acquire devices. It implements neither `Copy` nor `Clone`. | Acquisition consumes the value. |
 | Registers and time | Borrow registers exclusively for the interval in which the device can be accessed. Share the timer by immutable reference. | The enclosing callback ends before the clock owner withdraws access. |
-| [Display frame](display.md) | The driver borrows a frame from scratch RAM. The display controller can still read it after CPU writes stop. | Confirm restoration by reading the active window before allowing Linux to reuse RAM. An unconfirmed restore stops handoff. |
+| [Display frame](display.md) | The board holds a scanout handle across storage. Its frame is excluded from all staging allocations. | Verify window disable on boot or restoration after a standalone probe. If the controller could still fetch the frame, stop before handoff. |
 | Storage controller state | The session owns cleanup of the state it changed. | The PIO session explicitly restores timing, control and clock, clears IRQ status and disables interrupts on success and failure. It reports the original error separately from reset, card and controller recovery. |
 | Storage | A partition borrows its parent and exposes offsets relative to its own start. The caller owns the output buffer. | The partition borrow ends before its parent is reused. Only a successful read defines a valid byte count. |
 
