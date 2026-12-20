@@ -112,10 +112,46 @@ r0 for a validation failure.
 | 3 | DTB overlap with the loaded image |
 | 4 | Kernel offset, ARM zImage magic and exact length |
 | 5 | DTB header, structure and chosen properties |
+| 6 | Display controller may still be reading the k0 frame |
+| 7 | Requested bootloader reset returned without entering Linux |
 
 An address overflow can stop in assembly before Rust returns a code.
 Reaching the first zImage instruction with the register values above
 confirms the handoff. Check the kernel's own output from that point.
+
+## Signed storage profile
+
+For a ZIP built with the Mocha preset, the outer image builder supplies
+the request in the firmware tree. This example assumes a new layout
+with the signed plan on the GPT partition named `APP`.
+
+```dts
+/ {
+    chosen {
+        k0,signed-plan;
+        k0,boot-source = "APP", "/kernels/boot-plan.bin";
+        k0,handoff = <2>;
+        k0,display = <3>;
+    };
+};
+```
+
+Merge the properties into the existing `/chosen` node. Omit
+`k0,display` to leave the display alone. With a compatible live display,
+the logo stays visible during reads. Window A is disabled before Linux
+entry and the screen stays black until the next display owner draws.
+
+The signed plan version selects the manifest in each kernel directory.
+K0PLAN v2 requires `kernel-manifest.bin`. K0PLAN v1 still requires
+`kit.bin` and accepts the old `/kernels/plan.bin` path. Keep the tree
+path in sync with the installed plan. Renaming a manifest alone will
+break that plan.
+
+For an optional K0BR v2 report with embedded fallback, reserve 176 zero
+bytes (44 cells) in `/chosen/k0,boot-result`. A 128-byte reservation
+keeps K0BR v1 on eMMC APP. Upgrade k0 and report readers first. Older
+k0 builds halt on the larger request even before embedded fallback.
+The plan and report versions can migrate independently.
 
 ## Build the package from k0 source
 
