@@ -200,7 +200,41 @@ class FastCard(release.Card):
             assert not self.taps and (POWER, CLASS) not in self.changes
         return self.reads
 
-def run(tmp, control):
+def rail_cases(tree, dtb):
+    """Replace one supply at a time without touching the actual regulator nodes."""
+    def put(*args):
+        subprocess.run(["fdtput", *args], check=True)
+
+    def number(node, key, value):
+        put("-p", "-t", "u", dtb, node, key, str(value))
+
+    handle = 65432
+    for supply, uv in (("vmmc-supply", 3_300_000), ("vqmmc-supply", 1_800_000)):
+        for fault in ("before", "after", "no-ref", "no-owner", "duplicate",
+                      "wrong", "variable", "off", "switchable"):
+            dtb.write_bytes(tree)
+            node = EMMC + "/test-rail" if fault == "after" else "/test-rail"
+            if fault == "no-ref":
+                put("-d", dtb, EMMC, supply)
+            else:
+                number(EMMC, supply, handle)
+            if fault != "no-owner":
+                number(node, "phandle", handle)
+                number(node, "regulator-min-microvolt", uv + int(fault == "wrong"))
+                number(node, "regulator-max-microvolt", uv + int(fault in ("variable", "wrong")))
+                if fault != "switchable":
+                    put(dtb, node, "regulator-always-on")
+                if fault == "off":
+                    put("-t", "s", dtb, node, "status", "disabled")
+                if fault == "duplicate":
+                    number("/other-rail", "phandle", handle)
+            if fault in ("before", "after"):
+                raw = dtb.read_bytes()
+                assert (raw.index(b"test-rail\0") < raw.index(EMMC[1:].encode() + b"\0")) == (fault == "before")
+            yield supply + "-" + fault, fault in ("before", "after")
+
+
+def run(tmp, control, rails_only):
     base = control.read_bytes()
     kernel, _, tree = unpack(base)
     (tmp / "zImage").write_bytes(kernel)
@@ -209,11 +243,15 @@ def run(tmp, control):
     pair = tmp / "1234abcd"
     pair.mkdir()
 
+    dtb = tmp / "incoming.dtb"
+
     def configure(*properties):
-        dtb = tmp / "incoming.dtb"
         dtb.write_bytes(tree)
         for prop in properties:
             subprocess.run(["fdtput", dtb, EMMC, prop], check=True)
+        select_tree()
+
+    def select_tree():
         chosen = overlay(dtb.read_bytes(), REQUEST.replace("00 " * 128, "00 " * 176))
         for filename, image in (("control.img", kernel), ("k0.img", binary)):
             (pair / filename).write_bytes(repack(base, image, chosen))
@@ -230,6 +268,15 @@ def run(tmp, control):
     root = tmp / "root"
     plan = encode(root, key, 1, "APP", working.path)
     path = root / "kernels/boot-plan.bin"
+    def rails():
+        for case, valid in rail_cases(tree, dtb):
+            select_tree()
+            boot(case, (WIDTH8, 2, HS) if valid else (0, 0, LEGACY))
+
+    if rails_only:
+        disk = release.make_volume(tmp, sectors=131072)
+        rails()
+        return
     path.write_bytes(plan)
     disk = release.make_volume(tmp, sectors=131072)
     configure()
@@ -255,10 +302,13 @@ def run(tmp, control):
     boot("ddr", (WIDTH8, 1, DDR))
     configure("no-1-8-v")
     boot("no-18", (0, 0, LEGACY))
+    rails()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("control", type=Path)
+    parser.add_argument("--rails-only", action="store_true")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        run(Path(work), parser.parse_args().control)
+        run(Path(work), args.control, args.rails_only)

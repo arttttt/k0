@@ -39,7 +39,7 @@ const TUNING: u16 = EXECUTE | SAMPLED;
 const CMD21: u32 = 21;
 const SHORT_CRC: u32 = 0x0a;
 const TUNING_TIMEOUT_US: u32 = 5_000;
-// R24.1 tegra_sdhci_execute_cmd() leaves SDCLK running while the
+// R24.1 sdhci_tegra_issue_tuning_cmd() leaves SDCLK running while the
 // tuning block drains, even when the command response was corrupted.
 const TUNING_DRAIN_US: u32 = 1_000;
 const COMMAND_ERRORS: u32 = 0xf << 16;
