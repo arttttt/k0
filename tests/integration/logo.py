@@ -108,7 +108,10 @@ class Head:
         if base == CAR:
             assert off in (0x320, 0x324) and value == HOST1X
             self.gates.append(off)
-            self.reg[CAR + 0x10] = DISP1 | (HOST1X if off == 0x320 else 0)
+            if off == 0x320:
+                self.reg[CAR + 0x10] |= HOST1X
+            else:
+                self.reg[CAR + 0x10] &= ~HOST1X
             return
         assert base == DC and self.reg[CAR + 0x10] & HOST1X
         reg = off // 4

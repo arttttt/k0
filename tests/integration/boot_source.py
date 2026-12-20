@@ -19,7 +19,7 @@ def check(directory, source):
     assert invalid != tree
     for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
         exercise(payload, prefix, tree, updated, base, dtb, peripherals=False)
-        exercise(payload, prefix, invalid, invalid, base, dtb, peripherals=False)
+        exercise(payload, prefix, invalid, invalid, base, dtb, accepted=False, peripherals=False)
     return payload
 
 

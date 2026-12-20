@@ -209,8 +209,8 @@ class Card:
         self.index = 0
         self.irq |= 32
 
-    def check(self, trace):
-        reads = int(trace[32], 16)
+    def check(self, trace=None):
+        reads = self.commands.count(17) if trace is None else int(trace[32], 16)
         assert self.commands == [0, 1, 2, 3, 9, 7, 13, 8] + [17] * reads
         assert self.clocks == [0, 0x4001, 0x4005, 0, 0x0401, 0x0405, 0, 0x0101]
         assert self.resets == ([6] if self.fault else [])
@@ -218,6 +218,8 @@ class Card:
         assert self.word(0x28) == 0xf20 and self.word(0x3c) == 4 << 16
         assert self.word(0x2c) & 0xffff == 0x103
         assert self.word(0x34) == self.word(0x38) == 0
+        if trace is None:
+            return reads
         assert int(trace[21], 16) == int(not self.fault)
         assert [int(t, 16) for t in trace[30:32]] == [0x32, 1]
         if self.fault:
@@ -253,8 +255,13 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
     assert cpu.mem_read(KERNEL, k) == image[page:page + k]
     if not handoff:
         assert cpu.mem_read(RAMDISK, r) == image[ram:ram + r]
-    digest, address, length = struct.unpack(">32sII", report)
-    assert digest.hex() == expected_digest and address == TREE and d < length <= d + 16384
+    if report is None:
+        address = TREE
+        length = struct.unpack(">I", cpu.mem_read(address + 4, 4))[0]
+    else:
+        digest, address, length = struct.unpack(">32sII", report)
+        assert digest.hex() == expected_digest and address == TREE
+    assert d < length <= d + 16384
     blob = cpu.mem_read(address, length)
     assert struct.unpack_from(">II", blob) == (0xd00dfeed, length)
     assert blob[40:56] == image[tree + 40:tree + 56]
@@ -266,12 +273,14 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
     chosen = dts.split("\n\tchosen {", 1)[1].split("\n\t};", 1)[0].strip().splitlines()
     args = image[64:576].split(b"\0", 1)[0].decode() + " " + platform
     start, end = (USB_INITRD, USB_INITRD + len(initrd)) if handoff else (RAMDISK, 0x84947981)
-    assert [line.strip() for line in chosen] == [
+    expected = [
         f'bootargs = "{args}";',
         f'linux,initrd-start = <{start:#x}>;',
         f'linux,initrd-end = <{end:#x}>;',
-        f'k0,probe = "1-{nonce}";',
-    ], chosen
+    ]
+    if nonce is not None:
+        expected.append(f'k0,probe = "1-{nonce}";')
+    assert [line.strip() for line in chosen] == expected, chosen
 
 
 def check_firmware(tree, incoming, nonce, embedded, payload_size):

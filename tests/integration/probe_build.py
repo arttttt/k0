@@ -18,7 +18,10 @@ def check(directory, source, error=None):
         assert result.returncode == 2 and error in result.stderr, result.stderr
     else:
         assert result.returncode == 0, result.stderr
-        assert "control=0-" in result.stdout and "k0=1-" in result.stdout
+        if "--no-probe" in source:
+            assert "without diagnostics" in result.stdout and "k0=1-" not in result.stdout
+        else:
+            assert "control=0-" in result.stdout and "k0=1-" in result.stdout
 
 
 def check_kits(work):
@@ -96,6 +99,11 @@ def main(zimage):
                 check(work, request, "missing features: " + missing)
             else:
                 check_kits(work)
+                check(work, ["--no-probe"])
+                check(work, ["--no-probe", *direct])
+                check(work, ["--no-probe", *verify], "requires --handoff")
+                for flag in ("--trace", "--entry-map", "--stage", "--read-app", "--panel-state"):
+                    check(work, ["--no-probe", flag], "excludes diagnostic requests")
                 for args in (plain, archive, stage, verify, direct):
                     check(work, args)
             with (output / "k0.bin").open("ab") as image:

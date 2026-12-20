@@ -20,7 +20,7 @@ def sections(path):
     return kernel, tree
 
 
-def exercise(payload, prefix, tree, expected, base, dtb, *, peripherals=True):
+def exercise(payload, prefix, tree, expected, base, dtb, *, accepted=True, peripherals=True):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_alignment)
     # Clocks and power domains off. Accesses to SDMMC or DC would fault.
@@ -38,7 +38,7 @@ def exercise(payload, prefix, tree, expected, base, dtb, *, peripherals=True):
     cpu.emu_start(base, entry, count=2000000)
     assert cpu.mem_read(dtb, len(tree)) == expected
     assert cpu.mem_read(entry, len(payload) - prefix) == payload[prefix:]
-    if tree == expected:
+    if not accepted:
         assert cpu.reg_read(UC_ARM_REG_PC) != entry
         assert cpu.reg_read(UC_ARM_REG_R0) != 0
     else:
@@ -54,6 +54,14 @@ def main(directory):
     assert payload.endswith(kernel) and tree == candidate_tree
     prefix = len(payload) - len(kernel)
     marker = b"0-" + directory.name.encode() + b"\0"
+    if b"k0,probe\0" not in tree:
+        assert all(key not in tree for key in (b"k0,trace\0", b"k0,verify\0", b"k0,handoff\0"))
+        for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
+            exercise(payload, prefix, tree, tree, base, dtb, peripherals=False)
+            bad = payload[:prefix + 36] + bytes(4) + payload[prefix + 40:]
+            exercise(bad, prefix, tree, tree, base, dtb, accepted=False, peripherals=False)
+        print("Embedded boot and invalid kernel checked without MMIO or DTB writes")
+        return
     assert tree.count(marker) == 1
     updated = tree.replace(marker, b"1" + marker[1:])
     empty = b"-------- " * 40
@@ -61,7 +69,8 @@ def main(directory):
     if b"k0,display\0" in tree:
         strings = struct.unpack_from(">I", tree, 12)[0]
         key = tree.index(b"k0,display\0", strings) - strings
-        if any(struct.pack(">IIII", 3, 4, key, request) in tree for request in (2, 3)):
+        if b"k0,handoff\0" not in tree and any(
+                struct.pack(">IIII", 3, 4, key, request) in tree for request in (2, 3)):
             # Standalone window and logo probes report a gated head in slot 7.
             snapshot = snapshot[:7 * 9] + b"00000001 " + snapshot[8 * 9:]
         if struct.pack(">IIII", 3, 4, key, 4) in tree:
@@ -79,24 +88,25 @@ def main(directory):
             words = (base, base + prefix, base + len(payload), dtb, struct.unpack_from(">I", tree, 4)[0])
             expected = updated.replace(prop, prop[:12] + struct.pack(">5I", *words))
             dirty = tree.replace(prop, prop[:-1] + b"\x01")
-            exercise(payload, prefix, dirty, dirty, base, dtb)
+            exercise(payload, prefix, dirty, dirty, base, dtb, accepted=False)
         exercise(payload, prefix, tree, expected, base, dtb)
-        exercise(payload, prefix, expected, expected, base, dtb)
+        exercise(payload, prefix, expected, expected, base, dtb, accepted=False)
         missing = tree.replace(b"k0,probe", b"no,probe")
-        exercise(payload, prefix, missing, missing, base, dtb)
+        exercise(payload, prefix, missing, missing, base, dtb,
+                 accepted=b"k0," not in missing)
         if b"k0,file-data\0" in tree:
             for name in (b"k0,file\0", b"k0,file-data\0", b"k0,partition\0"):
                 incomplete = tree.replace(name, b"no" + name[2:])
                 assert incomplete != tree
-                exercise(payload, prefix, incomplete, incomplete, base, dtb)
+                exercise(payload, prefix, incomplete, incomplete, base, dtb, accepted=False)
             # A stale output buffer must never be reported as a successful read.
             slot = struct.pack(">II", 3, 4100)
             assert tree.count(slot) == 1
             offset = tree.index(slot) + 12
             dirty = tree[:offset] + b"\x01" + tree[offset + 1:]
-            exercise(payload, prefix, dirty, dirty, base, dtb)
+            exercise(payload, prefix, dirty, dirty, base, dtb, accepted=False)
         bad = payload[:prefix + 36] + bytes(4) + payload[prefix + 40:]
-        exercise(bad, prefix, tree, tree, base, dtb)
+        exercise(bad, prefix, tree, tree, base, dtb, accepted=False)
     print(f"ARM handoff verified at two load addresses, prefix {prefix} bytes")
 
 

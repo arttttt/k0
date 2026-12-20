@@ -218,10 +218,11 @@ def load_payload(directory, args):
 
 
 def make_tree(obj, work, output, name, base, kernel, bootimg, nonce, extra=b""):
+    marker = b'k0,probe = "0-%s";' % nonce.encode() if nonce else b""
     overlay = b'''/dts-v1/; /plugin/;
     / { fragment@0 { target-path = "/chosen";
-        __overlay__ { k0,probe = "0-%s"; %s }; }; };
-    ''' % (nonce.encode(), extra)
+        __overlay__ { %s %s }; }; };
+    ''' % (marker, extra)
     dtc = obj / "scripts/dtc"
     run(dtc / "dtc", "-I", "dts", "-O", "dtb", "-o", work / "probe.dtbo",
         "-", input=overlay)
@@ -293,6 +294,8 @@ def main():
     parser.add_argument("build", type=Path, help="SmokeMainline output directory")
     parser.add_argument("mkbootimg", type=Path, help="legacy Python tool with --dt")
     parser.add_argument("--out", type=Path, default=Path("out/probe"))
+    parser.add_argument("--no-probe", action="store_true",
+                        help="boot without a marker, trace or diagnostic result fields")
     parser.add_argument("--entry-map", action="store_true", help="report inherited RAM ranges")
     parser.add_argument("--trace", action="store_true", help="capture firmware hardware state")
     parser.add_argument("--read-emmc", action="store_true", help="PIO read user LBA 1")
@@ -321,12 +324,17 @@ def main():
     parser.add_argument("--display-info", action="store_true", help="inspect active window A and address translation")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    combined = args.logo and args.handoff
+    if args.no_probe and (args.trace or args.entry_map or args.release_control or args.read_emmc
+                          or args.partition or args.stage or args.display or args.display_info
+                          or args.panel_state or (args.logo and not combined)):
+        parser.error("--no-probe excludes diagnostic requests")
     standalone = sum((args.display_info, args.logo, args.panel_state))
     if standalone:
-        if (args.display or args.read_emmc or args.partition or args.boot_source or args.kits
-                or standalone > 1):
+        if (args.display or args.read_emmc or args.partition or standalone > 1
+                or (not combined and (args.boot_source or args.kits))):
             parser.error("--panel-state, --logo and --display-info each require a standalone display probe")
-        args.trace = True
+        args.trace = not args.no_probe
     pin = kit_pin = None
     if args.kits is not None or args.select is not None or args.split:
         if not args.kits or not args.select:
@@ -344,11 +352,13 @@ def main():
             parser.error("--handoff requires --verify or --kits with --select")
         args.acm = True
     if args.verify is not None:
+        if args.no_probe and not args.handoff:
+            parser.error("--no-probe verification requires --handoff")
         if args.display or args.stage or not valid_path(args.verify):
             parser.error("verification needs an absolute manifest path and excludes --display and --stage")
         if not args.split and (not args.boot_source or args.boot_source[2:] != ["boot.img"]):
             parser.error("--verify needs --boot-source with boot.img")
-        args.trace = True
+        args.trace = not args.no_probe
     if args.stage and (not args.boot_source or args.display):
         parser.error("--stage requires --boot-source and excludes --display")
     if args.boot_source:
@@ -425,8 +435,9 @@ def main():
             print(f"kit_sha256={kit_pin.hex()}")
         if args.handoff:
             extra += b'k0,handoff = <1>;'
-        if args.verify:
+        if args.verify and not args.no_probe:
             extra += b'k0,verify = [' + b'00 ' * 40 + b'];'
+        if args.verify:
             extra += b'k0,manifest = "' + args.verify.encode("ascii") + b'";'
         if args.stage:
             extra += b'k0,stage = [' + b'00 ' * 120 + b'];'
@@ -456,7 +467,10 @@ def main():
             extra += b'k0,sections = <1>;'
         if args.member:
             extra += b'k0,member = "' + args.member.encode("ascii") + b'";'
-        dtb = make_tree(obj, work, output, "probe", build / tree, kernel, bootimg, nonce, extra)
+        dtb = build / tree
+        if extra or not args.no_probe:
+            dtb = make_tree(obj, work, output, "probe", dtb, kernel, bootimg,
+                            None if args.no_probe else nonce, extra)
         if args.release_control:
             from release_control import read_release
 
@@ -470,7 +484,10 @@ def main():
             print(version, "release-control=0-" + nonce)
         for name, program in (("control", kernel), ("k0", payload)):
             pack(args, bootimg, work, output, name, program, initrd, dtb, cmdline)
-    print(info["kernel_release"], "control=0-" + nonce, "k0=1-" + nonce)
+    if args.no_probe:
+        print(info["kernel_release"], "without diagnostics", output)
+    else:
+        print(info["kernel_release"], "control=0-" + nonce, "k0=1-" + nonce)
 
 
 if __name__ == "__main__":

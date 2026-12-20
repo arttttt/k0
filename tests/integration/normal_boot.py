@@ -1,0 +1,126 @@
+"""Boot the original release with a read-only firmware tree, optionally after a logo."""
+
+import argparse
+import io
+import os
+from pathlib import Path
+import struct
+import tempfile
+import zipfile
+
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
+from unicorn.arm_const import (
+    UC_ARM_REG_CP_REG, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+    UC_CPU_ARM_CORTEX_A15,
+)
+
+import logo
+from probe_image import sections
+import release
+from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, TREE, USB_INITRD
+
+
+class BootDisplay(logo.Head):
+    """Use the card's finer timer tick once the original window is active."""
+
+    def read(self, cpu, off, size, base):
+        if base == logo.TIMER and self.shown and self.active == self.initial:
+            self.now += 5
+            return (0xffff0000 + self.now) & 0xffffffff
+        return super().read(cpu, off, size, base)
+
+
+def exercise(tmp, pair, image, disk, case, frame):
+    kernel, initrd, tree = sections(pair / "control.img")
+    payload, other_initrd, other_tree = sections(pair / "k0.img")
+    assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
+    assert b"k0,handoff\0" in tree and b"k0,manifest\0" in tree
+    assert (b"k0,display\0" in tree) == (frame is not None)
+    for name in (b"k0,probe", b"k0,trace", b"k0,verify"):
+        assert name + b"\0" not in tree
+    tree = release.chosen_overlay(tmp, tree, initrd, BOOTARGS)
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
+    card = release.Card(disk, case == "io")
+    halted = case == "stuck-restore"
+    if not halted:
+        cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
+    if frame is not None:
+        sctlr = (15, 0, 0, 1, 0, 0, 0)
+        cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
+        head = BootDisplay("stuck-restore" if halted else "live", frame)
+        head.reg[logo.CAR + 0x10] |= 1 << 15
+        for base in (logo.DC, logo.CAR, logo.TIMER, logo.PMC, logo.MC):
+            cpu.mmio_map(base, 0x4000 if base == logo.DC else 4096,
+                         head.read, base, head.write, base)
+    else:
+        cpu.mmio_map(logo.TIMER, 4096, card.timer, None, None, None)
+        cpu.mem_map(logo.CAR, 4096)
+        cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
+        cpu.mem_write(logo.CAR + 0x164, struct.pack("<I", 14))
+    for base, data in ((BASE, payload), (IN_TREE, tree), (USB_INITRD, initrd)):
+        size = (len(data) + 4095) & ~4095
+        cpu.mem_map(base, size)
+        cpu.mem_write(base, data)
+        if base != BASE:
+            cpu.mem_protect(base, size, UC_PROT_READ)
+    cpu.mem_map(KERNEL, 0x84961000 - KERNEL)
+    if not halted:
+        cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
+    cpu.reg_write(UC_ARM_REG_R1, 0x1234)
+    cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
+    embedded = BASE + len(payload) - len(kernel)
+    stop = BASE + payload.index(struct.pack("<II", 0xe320f003, 0xeafffffd), 0, 256)
+    cpu.ctl_exits_enabled(True)
+    cpu.ctl_set_exits([embedded, KERNEL, stop])
+    cpu.emu_start(BASE, 0, timeout=180_000_000)
+    assert cpu.mem_read(IN_TREE, len(tree)) == tree
+    assert cpu.mem_read(embedded, len(kernel)) == kernel
+    pc = cpu.reg_read(UC_ARM_REG_PC)
+    if frame is not None:
+        assert head.capture == frame and head.gates == [0x320, 0x324]
+        assert head.shadow == head.original_shadow
+        if halted:
+            assert pc == stop and head.active == head.logo and not card.commands
+            assert cpu.mem_read(KERNEL, len(frame)) == frame
+            print("Unconfirmed restore stops before eMMC and staging")
+            return
+        assert head.active == head.initial and len(head.commits) == 2
+    direct = case == "valid"
+    assert pc == (KERNEL if direct else embedded), (case, hex(pc))
+    assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
+    assert cpu.reg_read(UC_ARM_REG_R2) == (TREE if direct else IN_TREE)
+    reads = card.check()
+    if direct:
+        release.check_release(cpu, tmp, image, None, None, True, initrd, release.SHA256, release.PLATFORM)
+    print(f"{case}: PC {pc:#x}, {reads} CMD17, input DTB read-only")
+
+
+def main(args):
+    archive = Path(os.environ["K0_TEST_ARCHIVE"]).read_bytes()
+    manifest = Path(os.environ["K0_TEST_MANIFEST"]).read_bytes()
+    with zipfile.ZipFile(io.BytesIO(archive)) as package:
+        image = package.read("boot.img")
+    with tempfile.TemporaryDirectory() as work:
+        tmp = Path(work)
+        disk = release.volume(tmp, manifest, archive)
+        if args.logo:
+            raw = args.logo.read_bytes()
+            assert len(raw) == 512 * 2048 * 4
+            frame = raw[896 * 2048:1984 * 2048]
+            for case in ("valid", "stuck-restore"):
+                exercise(tmp, args.pair, image, disk, case, frame)
+        else:
+            for case in ("valid", "io"):
+                exercise(tmp, args.pair, image, disk, case, None)
+            assert disk.count(manifest) == 1
+            index = disk.index(manifest) + manifest.index(b'"signature": "') + len(b'"signature": "')
+            disk[index] = ord("A") if disk[index] != ord("A") else ord("B")
+            exercise(tmp, args.pair, image, disk, "signature", None)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pair", type=Path)
+    parser.add_argument("--logo", type=Path, help="full reference RGBA from tools/logo.py")
+    main(parser.parse_args())
