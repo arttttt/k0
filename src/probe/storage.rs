@@ -226,7 +226,12 @@ impl Trace<'_> {
         };
         let status = transfer.status;
         // A storage-only probe can use the unused display sample slots.
-        if self.0[12 * 9..20 * 9].chunks_exact(9).all(|s| s[0] == b'-') {
+        if self.0[12 * 9..20 * 9]
+            .as_chunks::<9>()
+            .0
+            .iter()
+            .all(|s| s[0] == b'-')
+        {
             use crate::drivers::mmc::{
                 emmc::{Timing, Width},
                 sdhci::Cleanup,
