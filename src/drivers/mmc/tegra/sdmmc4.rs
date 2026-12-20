@@ -1,5 +1,8 @@
 //! Tegra K1 TRM 29.7.1, 29.7.2 and 29.7.9. Only SDMMC4 is owned.
-//! The parent PLL, voltage rails and pad calibration remain firmware-owned.
+//! The parent PLL and voltage rails are outside the controller lease.
+use super::pads::{
+    AUTO_CAL_CONFIG, AUTO_CAL_INTERVAL, AUTO_CAL_STATUS, Calibration, PAD_CONTROL, Pads,
+};
 use super::{SDR_TRIM, TAP, TRIM, VENDOR_CLOCK};
 use crate::drivers::{
     Registers, Timer,
@@ -20,16 +23,6 @@ const INITIAL_TAP: u32 = 4 << TAP_SHIFT;
 const VENDOR_MISC: usize = 0x120;
 const ENABLE_SDR104: u32 = 1 << 3;
 const ENABLE_DDR50: u32 = 1 << 9;
-const PAD_CONTROL: usize = 0x1e0;
-const VREF: u32 = 0xf;
-const VREF_DEFAULT: u32 = 7;
-const AUTO_CAL_INTERVAL: usize = 0x1e8;
-const AUTO_CAL_CONFIG: usize = 0x1e4;
-const AUTO_CAL_STATUS: usize = 0x1ec;
-const CAL_ENABLE: u32 = 1 << 29;
-const CAL_OVERRIDE: u32 = 1 << 30;
-const CAL_ACTIVE: u32 = 1 << 31;
-const OFFSETS: u32 = 0x7f7f;
 const MHZ: u32 = 1_000_000;
 const SOURCE_SETTLE_US: u32 = 2;
 
@@ -40,7 +33,7 @@ pub struct Wiring {
     pub hs200_hz: u32,
     pub ddr_hz: u32,
     pub power_class: u8,
-    pub calibration_offsets: u16,
+    pub calibration: Option<Calibration>,
 }
 
 #[derive(Clone, Copy)]
@@ -48,16 +41,6 @@ struct Snapshot {
     source: u32,
     clock: u32,
     misc: u32,
-}
-
-// A zeroed status word also has ACTIVE clear. Require generated and applied
-// pull-up and pull-down codes to be present before using inherited calibration.
-fn calibration_codes_present(status: u32) -> bool {
-    const CODE: u8 = 0x7f;
-    status
-        .to_le_bytes()
-        .iter()
-        .all(|field| !matches!(field & CODE, 0 | CODE))
 }
 
 /// Separate instance per eMMC lease. No CAR capability is given to SD.
@@ -68,6 +51,7 @@ pub struct Sdmmc4<'a, R, C, T> {
     width: Width,
     wiring: Wiring,
     saved: Cell<Option<Snapshot>>,
+    pads: Pads,
 }
 
 impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
@@ -79,6 +63,7 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
             width,
             wiring,
             saved: Cell::new(None),
+            pads: Pads::default(),
         }
     }
 
@@ -89,17 +74,8 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
         }
         let clock = self.io.read(VENDOR_CLOCK);
         let misc = self.io.read(VENDOR_MISC);
-        let cal = self.io.read(AUTO_CAL_CONFIG);
-        let status = self.io.read(AUTO_CAL_STATUS);
-        let mask = CAL_ACTIVE | CAL_OVERRIDE | CAL_ENABLE | OFFSETS;
-        let expected = CAL_ENABLE | u32::from(self.wiring.calibration_offsets);
-        if clock == u32::MAX
-            || misc == u32::MAX
-            || self.io.read(PAD_CONTROL) & VREF != VREF_DEFAULT
-            || cal & mask != expected
-            || status & CAL_ACTIVE != 0
-            || !calibration_codes_present(status)
-        {
+        let profile = self.wiring.calibration.ok_or(Rejection::Wiring)?;
+        if clock == u32::MAX || misc == u32::MAX || !self.pads.available(self.io, profile) {
             return Err(Rejection::Calibration);
         }
         Ok(Snapshot {
@@ -183,6 +159,11 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
             max_power_class: self.wiring.power_class,
         })
     }
+    fn prepare(&self) -> Result<(), Error> {
+        self.state().map_err(|_| Error::NotReady)?;
+        let profile = self.wiring.calibration.ok_or(Error::NotReady)?;
+        self.pads.prepare(self.io, self.timer, profile)
+    }
     fn activate(&self, setting: Setting) -> Result<u32, Error> {
         let (hz, divider) = self
             .plan(setting.timing, setting.hz)
@@ -191,6 +172,9 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
             return Err(Error::NotReady);
         }
         let old = self.state().map_err(|_| Error::NotReady)?;
+        if self.io.read(AUTO_CAL_CONFIG) & super::pads::CAL_ENABLE == 0 {
+            return Err(Error::NotReady);
+        }
         let source = car::PLLP_OUT0_HZ / divider;
         let (phase, cap) = match setting.timing {
             Timing::Hs200 => (INITIAL_TAP | SDR_TRIM, ENABLE_SDR104),
@@ -225,6 +209,7 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
         sweep(sample)
     }
     fn restore(&self) -> Result<(), Error> {
+        let pads = self.pads.restore(self.io);
         if let Some(old) = self.saved.get() {
             // Try all three even when one readback fails. Retain the snapshot
             // until the final session cleanup has confirmed restoration.
@@ -236,7 +221,7 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
             }
             self.saved.set(None);
         }
-        Ok(())
+        pads
     }
 }
 
@@ -315,7 +300,8 @@ mod tests {
         const PLLP_MISC: usize = 0xac;
         const LOCK_DETECTION: u32 = 1 << 18;
         const EBT_CLOCK: u32 = 0x0004_d00d;
-        const OFFSETS_18V: u16 = 0x0202;
+        use super::super::pads::{CAL_ENABLE, VREF_DEFAULT};
+        const OFFSETS_18V: u32 = 0x0202;
         const RATE: u32 = 81_600_000;
         for reg in [car::SDMMC4_SOURCE, VENDOR_CLOCK, VENDOR_MISC] {
             for restoring in [false, true] {
@@ -329,10 +315,10 @@ mod tests {
                 io.write(PAD_CONTROL, VREF_DEFAULT);
                 const VALID_PAD_CODES: u32 = 0x1212_1010;
                 io.write(AUTO_CAL_STATUS, VALID_PAD_CODES);
-                io.write(AUTO_CAL_CONFIG, CAL_ENABLE | u32::from(OFFSETS_18V));
+                io.write(AUTO_CAL_CONFIG, CAL_ENABLE | OFFSETS_18V);
                 let wiring = Wiring {
                     hs200_hz: RATE,
-                    calibration_offsets: OFFSETS_18V,
+                    calibration: Calibration::new(OFFSETS_18V),
                     ..Wiring::default()
                 };
                 let port = Sdmmc4::new(&mut io, &mut car, &timer, Width::Eight, wiring);

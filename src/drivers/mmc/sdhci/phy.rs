@@ -11,6 +11,10 @@ pub trait Phy {
     fn bus(&self, _timing: Timing, _ceiling: u32) -> Result<FastBus, Rejection> {
         Err(Rejection::Host)
     }
+    /// Prepare signaling with SDCLK gated and the internal clock stable.
+    fn prepare(&self) -> Result<(), Error> {
+        Ok(())
+    }
     /// Return the resulting SDHCI input rate, in Hz.
     fn activate(&self, _setting: Setting) -> Result<u32, Error> {
         Err(Error::NotReady)
@@ -68,8 +72,17 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             _ => return Err(Error::NotReady),
         };
         self.wait(super::PRESENT, super::INHIBIT, 0)?;
-        self.gate()?;
+        let clock = self.io.read(super::CLOCK) as u16;
+        self.io.write16(super::CLOCK, bus::idle_clock(clock));
+        self.wait(super::CLOCK, super::CLOCK_ENABLES, super::INTERNAL_STABLE)?;
         self.advanced = true;
+        if let Err(error) = self.io.phy().prepare() {
+            self.status
+                .rejected
+                .get_or_insert((setting.timing, Rejection::Calibration));
+            return Err(error);
+        }
+        self.gate()?;
         let source = self.io.phy().activate(setting)?;
         self.set_mode((self.timing & !super::UHS_TUNING_PRESET) | SIGNAL_18 | mode)?;
         self.delay_us(5)?;

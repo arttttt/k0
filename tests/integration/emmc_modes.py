@@ -19,6 +19,10 @@ from split_kit import prepare_kits
 
 VENDOR_CLOCK, VENDOR_MISC, PAD_CONTROL, CAL_CONFIG, CAL_STATUS = 0x100, 0x120, 0x1e0, 0x1e4, 0x1ec
 PLLP_BASE, PLLP_MISC, SOURCE = 0xa0, 0xac, 0x164
+CAL_INTERVAL, CAL_ACTIVE, CAL_START, CAL_ENABLE = 0x1e8, 1 << 31, 1 << 31, 1 << 29
+PAD_POWER, VREF, VREF_MASK = 1 << 31, 7, 0xf
+CAL_STEP, OFFSETS, CODES = 1 << 16, 0x0202, 0x12121010
+STATIC_PAD, EBT_MISC = 0xa9318007, 0xffff0099
 INHERITED, SDR_PROFILE = 0x0004d00d, 4 << 24
 FAST_SOURCE, ORIGINAL_SOURCE = 8, 14
 COMMAND_CRC, SWITCH_FAILED = 0x28000, 0x980
@@ -49,6 +53,18 @@ class FastCard(release.Card):
         self.put(PAD_CONTROL, 7)
         self.put(CAL_STATUS, 0 if name == "no-codes" else 0x12121010)
         self.put(CAL_CONFIG, 0 if name == "uncalibrated" else (1 << 29) | 0x0202)
+        self.misc = EBT_MISC if name.startswith("cal-") else 0
+        self.calibrations = 0
+        self.busy = False
+        if name.startswith("cal-"):
+            self.put(VENDOR_MISC, self.misc)
+            self.put(PAD_CONTROL, STATIC_PAD if name != "cal-other" else STATIC_PAD & ~(PAD_POWER | VREF_MASK))
+            self.put(CAL_CONFIG, CAL_STEP)
+            self.put(CAL_STATUS, 0)
+            if name == "cal-periodic":
+                self.put(CAL_INTERVAL, 1)
+        self.initial_pad = self.word(PAD_CONTROL)
+        self.initial_config = self.word(CAL_CONFIG)
         if name == "four":
             self.put(0x40, 1 << 21)
 
@@ -79,6 +95,13 @@ class FastCard(release.Card):
 
         cpu.hook_add(UC_HOOK_MEM_WRITE, change, begin=base, end=base + 4095)
 
+    def read(self, cpu, off, size, data):
+        if off == 0x600 + CAL_STATUS and self.busy:
+            self.busy = False
+            self.put(CAL_STATUS, CODES)
+            return CAL_ACTIVE
+        return super().read(cpu, off, size, data)
+
     def write(self, cpu, off, size, value, data):
         reg = off - 0x600
         if self.pending_sample is not None and reg in (0x2f, 0x2c, 0x0c):
@@ -86,6 +109,19 @@ class FastCard(release.Card):
             assert self.word(0x2c) & 4
             assert (self.now - self.pending_sample) & 0xffffffff >= 1000
             self.pending_sample = None
+        if reg in (PAD_CONTROL, CAL_CONFIG):
+            assert self.name.startswith("cal-") and size == 4 and not self.word(0x2c) & 4
+            if reg == CAL_CONFIG and value & CAL_START:
+                assert self.word(0x2c) & 7 == 3
+                assert value == CAL_ENABLE | CAL_STEP | OFFSETS | CAL_START
+                assert self.word(PAD_CONTROL) == (self.initial_pad & ~VREF_MASK) | VREF | PAD_POWER
+                self.calibrations += 1
+                if self.name == "cal-lost":
+                    return
+                value &= ~CAL_START
+                self.busy = self.name != "cal-empty"
+            self.put(reg, value)
+            return
         if reg in (VENDOR_CLOCK, VENDOR_MISC):
             assert not self.word(0x2c) & 4 and size == 4
             if self.name in ("cleanup-error", "restore-misc") and reg == VENDOR_MISC and not value:
@@ -123,6 +159,10 @@ class FastCard(release.Card):
             else:
                 assert not mode and self.source() == 14
         if cmd in (17, 18):
+            if self.name.startswith("cal-") and self.high_speed:
+                assert self.calibrations and self.word(CAL_STATUS) == CODES
+                assert self.word(CAL_CONFIG) == CAL_ENABLE | CAL_STEP | OFFSETS
+                assert not self.word(PAD_CONTROL) & PAD_POWER
             self.bus.add((self.width, self.high_speed, clock))
 
     def command(self, value):
@@ -239,8 +279,11 @@ class FastCard(release.Card):
             return self.reads
         assert not self.power and not self.high_speed and not self.width
         assert self.source() == 14 and self.word(VENDOR_CLOCK) == self.inherited
-        assert self.word(VENDOR_MISC) == 0 and self.word(0x3c) == 4 << 16
+        assert self.word(VENDOR_MISC) == self.misc and self.word(0x3c) == 4 << 16
         assert self.word(0x28) == 0xf20 and self.word(0x2c) == 0xe0103
+        assert self.word(PAD_CONTROL) == self.initial_pad and self.word(CAL_CONFIG) == self.initial_config
+        if self.name.startswith("cal-"):
+            assert self.calibrations == int(self.name != "cal-periodic")
         if self.name == "exit-status":
             assert self.exit_fault and self.commands.count(0) == 2
             assert self.commands[-8:] == [0, 1, 2, 3, 9, 7, 13, 8]
@@ -382,6 +425,7 @@ def run(tmp, control, rails_only):
     marked = tmp / "marked"
     kit_pair(marked, control, tmp / "out/mocha/k0.bin", working,
              working.record_digest(tmp), True, False, True)
+    boot("cal-hs200", (WIDTH8, 2, HS), plan)
     for fault in RESTORE_FAULTS:
         print(f"Testing {fault}")
         normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
@@ -395,6 +439,9 @@ def run(tmp, control, rails_only):
                          model=FastCard(disk, "no-window", (WIDTH8, 1, DDR)))
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
+    boot("cal-other", (WIDTH8, 2, HS))
+    for fault in ("cal-lost", "cal-empty", "cal-periodic"):
+        boot(fault, (0, 0, LEGACY))
     boot("exit-status", (WIDTH8, 2, HS))
     boot("enter-car", (WIDTH8, 1, DDR))
     boot("ddr-switch-error", (WIDTH8, 1, REDUCED))
@@ -410,7 +457,7 @@ def run(tmp, control, rails_only):
     boot("ddr", (WIDTH8, 1, DDR))
     subprocess.run(["fdtput", "-d", dtb, EMMC, "mmc-hs200-1_8v"], check=True)
     select_tree()
-    boot("ddr-by-tree", (WIDTH8, 1, DDR))
+    boot("cal-ddr-by-tree", (WIDTH8, 1, DDR))
     configure("no-1-8-v")
     boot("no-18", (0, 0, LEGACY))
     rails()

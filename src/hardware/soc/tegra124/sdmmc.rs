@@ -1,7 +1,7 @@
 //! Resolve the supported Tegra124 eMMC wiring from the firmware tree.
 //! A register tuple can only select a known window. It never becomes a pointer.
 use super::{CAR_BASE, CAR_SIZE};
-use k0::drivers::mmc::tegra::Wiring;
+use k0::drivers::mmc::tegra::{Calibration, Wiring};
 use k0::drivers::{clock::tegra124 as gates, mmc::emmc::Width};
 use k0::linux::{Node, visit_nodes};
 
@@ -258,7 +258,7 @@ impl Sdmmc {
             sdr = Some(cell(slow)?.min(max));
             wiring.hs200_hz = if allows_hs200 { max } else { 0 };
             wiring.ddr_hz = if allows_ddr { cell(limit)?.min(max) } else { 0 };
-            wiring.calibration_offsets = cell(offsets)?.try_into().ok()?;
+            wiring.calibration = Some(Calibration::new(cell(offsets)?)?);
             wiring.power_class = cell(class)?.try_into().ok()?;
             if wiring.power_class > 15 {
                 return None;
