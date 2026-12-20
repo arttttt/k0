@@ -2,6 +2,7 @@
 //! Offsets are relative to the operational register bank. The port owns
 //! the PHY, control endpoint, reset events and coherent DMA queue heads.
 pub mod dma;
+pub mod link;
 use crate::drivers::{Registers, Timer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +22,8 @@ impl Direction {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Busy,
+    Reset,
+    SetupPending,
     Unavailable,
     Length,
     Disconnected,
@@ -48,6 +51,7 @@ pub struct Controller<'a, R, T, Q> {
     packet: usize,
     base: usize,
     failed: bool,
+    observe_events: bool,
 }
 const RX_ENABLE: u32 = 1 << 7;
 const TX_ENABLE: u32 = 1 << 23;
@@ -71,6 +75,14 @@ pub enum Layout {
     Classic,
     LowPower,
 }
+impl Layout {
+    fn prime(self) -> usize {
+        match self {
+            Self::Classic => 0x70,
+            Self::LowPower => 0xdc,
+        }
+    }
+}
 impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
     /// Accept only a configured, idle pair. Never replace a live queue.
     pub fn claim(
@@ -80,10 +92,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
         layout: Layout,
         packet: usize,
     ) -> Result<Self, Error> {
-        let base = match layout {
-            Layout::Classic => 0x70,
-            Layout::LowPower => 0xdc,
-        };
+        let base = layout.prime();
         if !matches!(packet, 64 | 512)
             || !queues.connected()
             || regs.read(base + EP1) & MASK != CONTROL
@@ -104,6 +113,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
             packet,
             base,
             failed: false,
+            observe_events: false,
         })
     }
 
@@ -123,9 +133,20 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
         self.queues.flushed(dir);
         error
     }
+    fn interrupted(&self) -> Option<Error> {
+        if self.observe_events {
+            link::pending(self.regs, self.base)
+        } else {
+            None
+        }
+    }
+
     fn transfer(&mut self, dir: Direction, data: &[u8], length: usize) -> Result<usize, Error> {
         if self.failed || !self.queues.connected() {
             return Err(Error::Disconnected);
+        }
+        if let Some(reason) = self.interrupted() {
+            return Err(reason);
         }
         if length > self.packet {
             return Err(Error::Length);
@@ -136,11 +157,16 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
             return Err(Error::Busy);
         }
         self.regs.write(self.base + PRIME, bit);
-        let done = self
-            .timer
-            .wait(|| !self.queues.connected() || self.regs.read(self.base + COMPLETE) & bit != 0);
+        let done = self.timer.wait(|| {
+            self.interrupted().is_some()
+                || !self.queues.connected()
+                || self.regs.read(self.base + COMPLETE) & bit != 0
+        });
         if !self.queues.connected() {
             return Err(self.abort(dir, Error::Disconnected));
+        }
+        if let Some(reason) = self.interrupted() {
+            return Err(self.abort(dir, reason));
         }
         if !done {
             return Err(self.abort(dir, Error::Timeout));

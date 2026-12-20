@@ -113,7 +113,11 @@ impl<'a, P: Page> Ring<'a, P> {
     fn word(&mut self, offset: usize, value: u32) {
         self.page.write(offset, &value.to_le_bytes());
     }
-    fn size(&self, ep: Endpoint) -> usize {
+    pub(super) fn cleared(&mut self) {
+        self.active.fill(false);
+        self.received = 0;
+    }
+    pub(super) fn size(&self, ep: Endpoint) -> usize {
         if ep == Endpoint::Control {
             CONTROL_PACKET
         } else {

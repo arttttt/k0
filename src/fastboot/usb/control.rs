@@ -140,7 +140,7 @@ impl<'a> Device<'a> {
         let length = u16::from_le_bytes([ll, lh]);
         let mut out = [0; 64];
         let change = match (kind, op, value, index, length) {
-            (0x80, 6, _, _, _) => {
+            (0x80, 6, _, _, 1..) => {
                 let Some(n) = self.descriptor(value, index, &mut out) else {
                     return ep.stall();
                 };
@@ -181,5 +181,66 @@ impl<'a> Device<'a> {
             self.reset(self.speed);
         }
         outcome
+    }
+}
+
+use crate::drivers::{
+    Registers, Timer,
+    usb::chipidea::{Error, dma::Page, link::Link},
+};
+
+impl Speed {
+    fn packet(self) -> usize {
+        match self {
+            Self::Full => 64,
+            Self::High => 512,
+        }
+    }
+}
+
+impl<R: Registers, T: Timer, P: Page> EndpointZero for Link<'_, '_, R, T, P> {
+    type Error = Error;
+    fn reply(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.reply(bytes)
+    }
+    fn address(&mut self, address: u8) -> Result<(), Error> {
+        self.address(address)
+    }
+    fn configure(&mut self, speed: Option<Speed>) -> Result<(), Error> {
+        self.configure(speed.map(Speed::packet))
+    }
+    fn stall(&mut self) -> Result<(), Error> {
+        self.stall();
+        Ok(())
+    }
+}
+
+impl Device<'_> {
+    /// Service a setup request or one bulk packet. An error revokes all
+    /// downloads and requires the port to check the link before reuse.
+    pub fn service<R: Registers, T: Timer, P: Page>(
+        &mut self,
+        port: &mut Link<'_, '_, R, T, P>,
+        stage: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<Option<Exit>, Failure<Error>> {
+        let result = (|| {
+            if self.speed.packet() != port.packet() {
+                return Err(Failure::Transport(Error::Unavailable));
+            }
+            if let Some(request) = port.setup().map_err(Failure::Transport)? {
+                self.setup(port, request).map_err(Failure::Transport)?;
+                return Ok(None);
+            }
+            if !self.configured {
+                return Ok(None);
+            }
+            let mut bus = port.bulk().map_err(Failure::Transport)?;
+            self.transfer(&mut bus, stage)
+        })();
+        if !matches!(result, Ok(None)) {
+            self.reset(self.speed);
+            port.stop().map_err(Failure::Transport)?;
+        }
+        result
     }
 }
