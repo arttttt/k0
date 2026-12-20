@@ -302,8 +302,11 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
         expected.append(f'k0,probe = "1-{nonce}";')
     if result is not None:
         assert len(result) == 128 and blob.count(result) == 1
-        words = " ".join(f"{n:#x}" for n in struct.unpack(">32I", result))
-        expected.append(f'k0,boot-result = <{words}>;')
+        prop = chosen[len(expected)].strip()
+        assert prop.startswith("k0,boot-result = <") and prop.endswith(">;")
+        words = prop.split("<")[1][:-2].split()
+        assert struct.pack(">32I", *(int(n, 0) for n in words)) == result
+        expected.append(prop)
         if result[82] == 1:
             expected.append('stdout-path = "serial0:115200n8";')
     assert [line.strip() for line in chosen] == expected, (chosen, expected)
