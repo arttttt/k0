@@ -1,14 +1,13 @@
 //! Bind the selected card protocol to its one-shot host session.
 use crate::hardware::soc::tegra124::Sdmmc;
 use k0::drivers::mmc::{
-    emmc::{HS_SDR, LEGACY, Mode},
+    emmc::{DDR52, HS_SDR, HS200, LEGACY, Mode},
     sdhci::Slot,
     tegra,
 };
 
-// Only SDR on the firmware's already powered and calibrated bus.
-// No tuning, voltage changes or CAR reparenting during this boot.
-const MODES: &[Mode] = &[HS_SDR, LEGACY];
+// The order expresses board preference. Both endpoints must grant each mode.
+const MODES: &[Mode] = &[HS200, DDR52, HS_SDR, LEGACY];
 
 #[cfg(feature = "sd")]
 const SD_MAX_HZ: u32 = tegra::LEGACY_HZ;

@@ -49,7 +49,13 @@ pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Error> {
     } else {
         Ok(())
     };
-    if stopped.is_err() {
+    let synchronized = stopped.and_then(|()| {
+        if let Some(ms) = host.lower_hs200()? {
+            Switch::HighSpeed.apply(host, ms)?;
+        }
+        Ok(())
+    });
+    if synchronized.is_err() {
         host.restart()?;
     } else {
         host.identification_bus()?;
@@ -93,12 +99,14 @@ pub(super) struct Identity {
     erase_group: u8,
     switch_ms: u16,
     power: [u8; 4],
+    hs200_power: [u8; 2],
+    ddr_power: [u8; 2],
 }
 
 fn read_ext(host: &mut impl Host, timing: Timing) -> Result<Block, Error> {
     let mut ext = [0; 512];
     host.command(Command::ExtCsd, 0, Some(&mut ext))?;
-    if ext[EXT_CSD_REV] < 2 || ext[HS_TIMING] & 0xf != u8::from(timing == Timing::HighSpeed) {
+    if ext[EXT_CSD_REV] < 2 || ext[HS_TIMING] & 0xf != timing.hs_timing() {
         return Err(Error::Card);
     }
     Ok(ext)
@@ -112,6 +120,10 @@ impl Identity {
         const POWER_26_LOW: usize = 201;
         const POWER_52_HIGH: usize = 202;
         const POWER_26_HIGH: usize = 203;
+        const POWER_200_LOW: usize = 236;
+        const POWER_200_HIGH: usize = 237;
+        const POWER_DDR_LOW: usize = 238;
+        const POWER_DDR_HIGH: usize = 239;
         const DEFAULT_SWITCH_MS: u16 = 500;
         const HC_ERASE_GRP_SIZE: usize = 224;
         let ext = read_ext(host, timing)?;
@@ -134,6 +146,8 @@ impl Identity {
             } else {
                 DEFAULT_SWITCH_MS
             },
+            hs200_power: [ext[POWER_200_LOW], ext[POWER_200_HIGH]],
+            ddr_power: [ext[POWER_DDR_LOW], ext[POWER_DDR_HIGH]],
             power: [
                 ext[POWER_26_LOW],
                 ext[POWER_26_HIGH],
@@ -146,7 +160,21 @@ impl Identity {
     fn max_hz(self, timing: Timing) -> u32 {
         const HS_26: u8 = 1;
         const HS_52: u8 = 2;
+        const DDR_18V: u8 = 1 << 2;
+        const HS200_18V: u8 = 1 << 4;
+        const MMC_4_4: u8 = 5;
+        const MMC_4_5: u8 = 6;
         match timing {
+            Timing::Ddr52
+                if self.revision >= MMC_4_4
+                    && self.device_type & (DDR_18V | HS_52) == (DDR_18V | HS_52) =>
+            {
+                DDR52.max_hz
+            }
+            Timing::Hs200 if self.revision >= MMC_4_5 && self.device_type & HS200_18V != 0 => {
+                HS200.max_hz
+            }
+            Timing::Ddr52 | Timing::Hs200 => 0,
             Timing::Legacy => self.legacy_hz,
             Timing::HighSpeed if self.device_type & HS_52 != 0 => 52_000_000,
             Timing::HighSpeed if self.device_type & HS_26 != 0 => 26_000_000,
@@ -171,18 +199,59 @@ impl Identity {
         required & mask == 0
     }
 
+    // Never request an unbudgeted current increase. The power class
+    // table is indexed by the NAND supply (VCC), not the I/O rail.
+    fn fast_power(self, bus: FastBus, timing: Timing, width: Width) -> bool {
+        let classes = match timing {
+            Timing::Hs200 => self.hs200_power,
+            Timing::Ddr52 => self.ddr_power,
+            _ => return false,
+        };
+        let byte = match bus.vcc {
+            Supply::Low => classes[0],
+            Supply::High => classes[1],
+        };
+        match width {
+            Width::Four => byte & 0x0f == 0,
+            Width::Eight => byte & 0xf0 == 0,
+            Width::One => false,
+        }
+    }
+
     fn configure(self, host: &mut impl EmmcHost, modes: &[Mode]) -> Result<Setting, Error> {
         let limits = host.limits();
         for mode in modes {
             if mode.timing == Timing::HighSpeed && !limits.high_speed {
                 continue;
             }
-            let ceiling = mode.max_hz.min(limits.max_hz).min(self.max_hz(mode.timing));
-            let Some(hz) = host.rate(ceiling).filter(|hz| *hz != 0 && *hz <= ceiling) else {
+            let ceiling = mode.max_hz.min(self.max_hz(mode.timing));
+            if ceiling == 0 {
                 continue;
+            }
+            let (hz, wired, bus) = if mode.timing.advanced() {
+                let Some(b) = host.fast_bus(mode.timing, ceiling) else {
+                    continue;
+                };
+                if b.hz == 0
+                    || b.hz > ceiling
+                    || (mode.timing == Timing::Hs200 && b.hz <= HS_SDR.max_hz)
+                {
+                    continue;
+                }
+                (b.hz, b.width, Some(b))
+            } else {
+                let ceiling = ceiling.min(limits.max_hz);
+                let Some(hz) = host.rate(ceiling).filter(|hz| *hz != 0 && *hz <= ceiling) else {
+                    continue;
+                };
+                (hz, limits.width, None)
             };
-            for width in mode.widths {
-                if width > limits.width || !self.power_allowed(width, hz) {
+            for width in mode.widths.into_iter().flatten() {
+                let powered = match bus {
+                    Some(b) => self.fast_power(b, mode.timing, width),
+                    None => self.power_allowed(width, hz),
+                };
+                if width > wired || !powered {
                     continue;
                 }
                 let candidate = Setting {

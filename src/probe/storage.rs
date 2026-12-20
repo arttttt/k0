@@ -246,7 +246,12 @@ impl Trace<'_> {
                     12,
                     [
                         lanes,
-                        u32::from(setting.timing == Timing::HighSpeed),
+                        match setting.timing {
+                            Timing::Legacy => 0,
+                            Timing::HighSpeed => 1,
+                            Timing::Ddr52 => 2,
+                            Timing::Hs200 => 3,
+                        },
                         setting.hz,
                         status.multiple,
                     ],

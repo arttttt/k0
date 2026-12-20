@@ -1,4 +1,4 @@
-//! JESD84 EXT_CSD BUS_WIDTH and HS_TIMING in SDR operation.
+//! JESD84 EXT_CSD BUS_WIDTH and HS_TIMING for volatile bus transitions.
 use super::{Command, Error, Host};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -12,16 +12,44 @@ pub enum Width {
 pub enum Timing {
     Legacy,
     HighSpeed,
+    Ddr52,
+    Hs200,
+}
+
+impl Timing {
+    pub fn hs_timing(self) -> u8 {
+        match self {
+            Self::Legacy => 0,
+            Self::HighSpeed | Self::Ddr52 => 1,
+            Self::Hs200 => 2,
+        }
+    }
+
+    pub fn advanced(self) -> bool {
+        matches!(self, Self::Ddr52 | Self::Hs200)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mode {
     pub timing: Timing,
     pub max_hz: u32,
-    pub widths: [Width; 3],
+    widths: [Option<Width>; 3],
 }
 
-const SDR_WIDTHS: [Width; 3] = [Width::Eight, Width::Four, Width::One];
+const SDR_WIDTHS: [Option<Width>; 3] = [Some(Width::Eight), Some(Width::Four), Some(Width::One)];
+const WIDE: [Option<Width>; 3] = [Some(Width::Eight), Some(Width::Four), None];
+
+pub const HS200: Mode = Mode {
+    timing: Timing::Hs200,
+    max_hz: 200_000_000,
+    widths: WIDE,
+};
+pub const DDR52: Mode = Mode {
+    timing: Timing::Ddr52,
+    max_hz: 52_000_000,
+    widths: WIDE,
+};
 pub const HS_SDR: Mode = Mode {
     timing: Timing::HighSpeed,
     max_hz: 52_000_000,
@@ -48,7 +76,35 @@ pub struct Setting {
     pub hz: u32,
 }
 
+/// A host may grant a separate 1.8 V path. Its limits are independent
+/// of the inherited SDR clock and wiring restrictions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FastBus {
+    pub width: Width,
+    pub hz: u32,
+    pub vcc: Supply,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Supply {
+    Low,
+    High,
+}
+
 pub trait EmmcHost: Host {
+    fn fast_bus(&self, _timing: Timing, _ceiling: u32) -> Option<FastBus> {
+        None
+    }
+    fn enter(&mut self, _setting: Setting) -> Result<(), Error> {
+        Err(Error::NotReady)
+    }
+    fn tune(&mut self, _width: Width) -> Result<(), Error> {
+        Err(Error::NotReady)
+    }
+    /// Only a synchronized HS200 card can use an orderly HS downgrade.
+    fn lower_hs200(&mut self) -> Result<Option<u16>, Error> {
+        Ok(None)
+    }
     fn limits(&self) -> Limits;
     /// Return a realizable clock at or below the requested ceiling without I/O.
     fn rate(&self, ceiling: u32) -> Option<u32>;
@@ -65,6 +121,9 @@ pub trait EmmcHost: Host {
 pub enum Switch {
     Width(Width),
     HighSpeed,
+    DdrFour,
+    DdrEight,
+    Hs200,
 }
 
 impl Switch {
@@ -83,11 +142,14 @@ impl Switch {
                 },
             ),
             Self::HighSpeed => (HS_TIMING, 1),
+            Self::Hs200 => (HS_TIMING, 2),
+            Self::DdrFour => (BUS_WIDTH, 5),
+            Self::DdrEight => (BUS_WIDTH, 6),
         };
         WRITE_BYTE | (index << 16) | (value << 8)
     }
 
-    fn apply(self, host: &mut impl EmmcHost, timeout_ms: u16) -> Result<(), Error> {
+    pub(super) fn apply(self, host: &mut impl EmmcHost, timeout_ms: u16) -> Result<(), Error> {
         host.command(Command::Switch(self, timeout_ms), 0, None)?;
         super::ready(host)
     }
@@ -108,9 +170,33 @@ impl Setting {
                 return Err(Error::Card);
             }
         }
-        if self.timing == Timing::HighSpeed {
-            Switch::HighSpeed.apply(host, card.switch_ms)?;
+        let transition = match self.timing {
+            Timing::Legacy => None,
+            Timing::HighSpeed => {
+                Switch::HighSpeed.apply(host, card.switch_ms)?;
+                None
+            }
+            Timing::Ddr52 => {
+                Switch::HighSpeed.apply(host, card.switch_ms)?;
+                Some(match self.width {
+                    Width::Eight => Switch::DdrEight,
+                    Width::Four => Switch::DdrFour,
+                    Width::One => return Err(Error::NotReady),
+                })
+            }
+            Timing::Hs200 => Some(Switch::Hs200),
+        };
+        if let Some(field) = transition {
+            // Complete R1b on the previous clock. Match host signaling to
+            // the new card mode before CMD13, then raise the transfer clock.
+            host.command(Command::Switch(field, card.switch_ms), 0, None)?;
+            host.enter(self)?;
+            super::ready(host)?;
         }
-        host.clock(self)
+        host.clock(self)?;
+        if self.timing == Timing::Hs200 {
+            host.tune(self.width)?;
+        }
+        Ok(())
     }
 }
