@@ -1,12 +1,6 @@
 use super::Trace;
-use crate::drivers::{
-    Timer,
-    mmc::{
-        UserArea,
-        tegra::{Controller, Port, Status},
-    },
-};
-use crate::linux::PartitionProbe;
+use crate::config::request::PartitionProbe;
+use crate::drivers::mmc::tegra::Observation;
 use crate::storage::{Block, ReadBlocks, gpt};
 
 #[cfg(feature = "ext4")]
@@ -128,7 +122,7 @@ fn read_member<D: ReadBlocks>(
 #[cfg(feature = "ext4")]
 fn read_file<D: ReadBlocks>(
     part: &mut gpt::Partition<'_, D>,
-    file: crate::linux::FileProbe<'_>,
+    file: crate::config::request::FileProbe<'_>,
 ) -> Result<Option<[u32; 3]>, D::Error> {
     use crate::fs::{self, Error as FileError};
     let (word, data) = file.result.split_at_mut(4);
@@ -222,60 +216,33 @@ pub fn read<D: ReadBlocks>(
     Ok(None)
 }
 
-pub fn inspect<R: Port, T: Timer>(
-    controller: Controller<'_, R, T>,
-    clock_ready: bool,
-    sector: Option<&mut Block>,
-    partition: Option<PartitionProbe<'_>>,
-    trace: &mut Trace<'_>,
-) -> Option<[u32; 3]> {
-    let active = clock_ready && (sector.is_some() || partition.is_some());
-    with_disk(controller, active, trace, |disk, trace| {
-        read(disk, sector, partition, trace)
-    })
-    .flatten()
-}
-
-pub fn with_disk<R: Port, T: Timer, O>(
-    mut controller: Controller<'_, R, T>,
-    active: bool,
-    trace: &mut Trace<'_>,
-    run: impl FnOnce(
-        &mut UserArea<'_, crate::drivers::mmc::tegra::Session<'_, R, T>>,
-        &mut Trace<'_>,
-    ) -> Result<O, crate::drivers::mmc::Error>,
-) -> Option<O> {
-    trace.record_many(7, controller.snapshot());
-    if !active {
-        return None;
-    }
-    trace.record(29, controller.timing());
-    let mut status = Status::default();
-    let mut sectors = 0;
-    let mut output = None;
-    let result = controller.with_host(&mut status, |host| {
-        let mut disk = UserArea::identify(host)?;
-        sectors = disk.sectors();
-        output = Some(run(&mut disk, trace)?);
-        Ok(())
-    });
-    trace.record_many(
-        21,
-        [
-            u32::from(result.is_ok()),
-            status.command,
-            status.irq,
-            status.response,
-            sectors,
-        ],
-    );
-    trace.record_many(26, controller.final_state());
-    // An active color test owns slots 30–34. Preserve its measurements.
-    if trace.0[30 * 9] == b'-' {
-        trace.record_many(
-            30,
-            [status.csd_speed.into(), status.fast.into(), status.reads],
+impl Trace<'_> {
+    pub fn storage(&mut self, observation: Observation) {
+        if let Some(initial) = observation.initial {
+            self.record_many(7, initial);
+        }
+        let Some(transfer) = observation.transfer else {
+            return;
+        };
+        let status = transfer.status;
+        self.record(29, transfer.timing);
+        self.record_many(
+            21,
+            [
+                u32::from(transfer.completed),
+                status.command,
+                status.irq,
+                status.response,
+                transfer.sectors,
+            ],
         );
+        self.record_many(26, transfer.restored);
+        // An active color test owns slots 30–34. Preserve its measurements.
+        if self.0[30 * 9] == b'-' {
+            self.record_many(
+                30,
+                [status.csd_speed.into(), status.fast.into(), status.reads],
+            );
+        }
     }
-    output
 }

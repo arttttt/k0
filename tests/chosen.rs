@@ -54,7 +54,12 @@ fn tree(count: usize, properties: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 fn populate(blob: &mut [u8]) -> Result<usize, Error> {
-    prepare(blob, "quiet", 0x8100_0000..0x8112_3456, MARKER)
+    prepare(
+        blob,
+        "quiet",
+        0x8100_0000..0x8112_3456,
+        Some((c"k0,probe", MARKER)),
+    )
 }
 
 #[test]
@@ -119,11 +124,14 @@ fn validates_callers_strings_and_initrd() {
     blob.extend([0; 256]);
     let before = blob.clone();
     for (args, marker) in [("a\0b", MARKER), ("ok", "a\0b"), ("ok", "")] {
-        assert_eq!(prepare(&mut blob, args, 1..2, marker), Err(Error::String));
+        assert_eq!(
+            prepare(&mut blob, args, 1..2, Some((c"k0,probe", marker))),
+            Err(Error::String)
+        );
         assert_eq!(blob, before);
     }
     for start in [0, 2, 3] {
-        let result = prepare(&mut blob, "ok", start..2, MARKER);
+        let result = prepare(&mut blob, "ok", start..2, Some((c"k0,probe", MARKER)));
         assert_eq!(result, Err(Error::Initrd));
         assert_eq!(blob, before);
     }

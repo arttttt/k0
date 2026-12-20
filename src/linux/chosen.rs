@@ -1,5 +1,5 @@
 //! Populate an empty /chosen in a separate, writable copy of a release DTB.
-use core::ops::Range;
+use core::{ffi::CStr, ops::Range};
 
 const MAX_TREE: usize = 2 * 1024 * 1024;
 
@@ -175,26 +175,42 @@ pub fn prepare(
     tree: &mut [u8],
     bootargs: &str,
     initrd: Range<u32>,
-    marker: &str,
+    extra: Option<(&CStr, &str)>,
 ) -> Result<usize, Error> {
     if initrd.is_empty() || initrd.start == 0 {
         return Err(Error::Initrd);
     }
-    if bootargs.contains('\0') || marker.contains('\0') || marker.is_empty() {
+    if bootargs.contains('\0') {
         return Err(Error::String);
     }
     let (size, structure, strings, offset) = layout(tree, |_, _| true)?;
     let start = initrd.start.to_be_bytes();
     let end = initrd.end.to_be_bytes();
-    let props: [(&[u8], &[u8], bool); 4] = [
+    let mut props: [(&[u8], &[u8], bool); 4] = [
         (b"bootargs\0", bootargs.as_bytes(), true),
         (b"linux,initrd-start\0", &start, false),
         (b"linux,initrd-end\0", &end, false),
-        (b"k0,probe\0", marker.as_bytes(), true),
+        (&[], &[], false),
     ];
+    let props = if let Some((key, value)) = extra {
+        let name = key.to_bytes();
+        if name.is_empty()
+            || name.len() > 127
+            || !name.iter().copied().all(name_char)
+            || props[..3].iter().any(|p| p.0 == key.to_bytes_with_nul())
+            || value.contains('\0')
+            || value.is_empty()
+        {
+            return Err(Error::String);
+        }
+        props[3] = (key.to_bytes_with_nul(), value.as_bytes(), true);
+        &props[..]
+    } else {
+        &props[..3]
+    };
     let mut grow = 0;
     let mut names = 0;
-    for (key, value, text) in props {
+    for &(key, value, text) in props {
         if value.len() > MAX_TREE {
             return Err(Error::Space);
         }
@@ -212,7 +228,7 @@ pub fn prepare(
     tree[offset..offset + grow].fill(0);
     let mut pos = offset;
     let mut key_pos = size + grow;
-    for (key, value, text) in props {
+    for &(key, value, text) in props {
         let len = value.len() + usize::from(text);
         put(tree, pos, 3);
         put(tree, pos + 4, len);

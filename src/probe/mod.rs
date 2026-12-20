@@ -33,6 +33,22 @@ impl<'a> Trace<'a> {
     }
 
     #[cfg(feature = "verify")]
+    pub fn verified(
+        &mut self,
+        out: &mut [u8; 40],
+        digest: &[u8; 32],
+        tree: u32,
+        length: u32,
+        now: u32,
+    ) {
+        out[..32].copy_from_slice(digest);
+        out[32..36].copy_from_slice(&tree.to_be_bytes());
+        out[36..].copy_from_slice(&length.to_be_bytes());
+        self.after_hash(now);
+        self.release_progress(4);
+    }
+
+    #[cfg(feature = "verify")]
     pub fn release_progress(&mut self, phase: u32) {
         self.record(39, phase);
     }

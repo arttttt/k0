@@ -1,12 +1,8 @@
 pub mod chosen;
 mod fdt;
 
-#[cfg(feature = "ext4")]
-pub use fdt::FileProbe;
-pub use fdt::{
-    DisplayRequest, Handoff, Node, PartitionProbe, Probe, Verification, mark_handoff, tree_size,
-    visit_nodes,
-};
+pub(crate) use fdt::scan_chosen;
+pub use fdt::{Node, tree_size, visit_nodes};
 
 pub fn valid_zimage(image: &[u8]) -> bool {
     zimage_header(image, image.len() as u32)

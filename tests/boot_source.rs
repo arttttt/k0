@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use k0::linux::mark_handoff;
+use k0::config::request::parse;
 
 fn tree(properties: &[(&str, &[u8])]) -> Vec<u8> {
     let mut blob = vec![0; 56];
@@ -79,7 +79,7 @@ fn separate_location_from_probe_buffers() {
     ] {
         let mut blob = tree(&[MARKER, (SOURCE, value)]);
         let original = blob.clone();
-        let result = mark_handoff(&mut blob);
+        let result = parse(&mut blob);
         if cfg!(feature = "ext4") && (member.is_none() || cfg!(feature = "zip")) {
             let inputs = result.unwrap();
             let source = inputs.source.unwrap();
@@ -109,7 +109,7 @@ fn reject_invalid_or_ambiguous_sources_before_marking() {
             tree(&[property, valid, MARKER]),
         ] {
             let original = blob.clone();
-            assert!(mark_handoff(&mut blob).is_err());
+            assert!(parse(&mut blob).is_err());
             assert_eq!(blob, original);
         }
     }
@@ -128,7 +128,7 @@ fn reject_invalid_or_ambiguous_sources_before_marking() {
     ] {
         let mut blob = tree(&[MARKER, (SOURCE, value)]);
         let original = blob.clone();
-        assert!(mark_handoff(&mut blob).is_err());
+        assert!(parse(&mut blob).is_err());
         assert_eq!(blob, original);
     }
 }
@@ -141,7 +141,7 @@ fn initrd_requires_one_representable_ordered_pair() {
     let b = (end.0, end.1.as_slice());
     let mut blob = tree(&[MARKER, a, b]);
     assert_eq!(
-        mark_handoff(&mut blob).unwrap().initrd,
+        parse(&mut blob).unwrap().initrd,
         Some(0x8200_0000..0x820b_b424)
     );
     for mut blob in [
@@ -153,7 +153,7 @@ fn initrd_requires_one_representable_ordered_pair() {
         tree(&[MARKER, a, (b.0, &[1; 8])]),
         tree(&[MARKER, (a.0, &[0; 3]), b]),
     ] {
-        assert!(mark_handoff(&mut blob).unwrap().initrd.is_none());
+        assert!(parse(&mut blob).unwrap().initrd.is_none());
     }
 }
 
@@ -179,15 +179,17 @@ fn bootargs_are_bounded_by_the_property_and_invalid_input_preserves_fallback() {
             ("bootargs", args),
         ];
         let mut blob = tree(&properties);
-        let v = mark_handoff(&mut blob).unwrap().verification.unwrap();
-        assert_eq!(v.marker, "1-0123abcd");
-        assert_eq!(v.args_info[0], status);
+        let inputs = parse(&mut blob).unwrap();
+        assert_eq!(inputs.probe.marker, Some("1-0123abcd"));
+        let v = inputs.verification.unwrap();
+        assert_eq!(inputs.probe.args_info[0], status);
         assert_eq!(v.bootargs, (status == 1).then_some("mem=1"));
         let mut duplicate = properties.to_vec();
         duplicate.push(("bootargs", b"mem=2\0"));
         let mut blob = tree(&duplicate);
-        let v = mark_handoff(&mut blob).unwrap().verification.unwrap();
-        assert_eq!(v.args_info[0], 2);
+        let inputs = parse(&mut blob).unwrap();
+        let v = inputs.verification.unwrap();
+        assert_eq!(inputs.probe.args_info[0], 2);
         assert!(v.bootargs.is_none());
     }
 }
@@ -207,14 +209,14 @@ fn archive_pin_requires_a_single_digest_and_verification() {
     pinned.push(pin);
     let mut blob = tree(&pinned);
     if cfg!(feature = "verify") {
-        let v = mark_handoff(&mut blob).unwrap().verification.unwrap();
+        let v = parse(&mut blob).unwrap().verification.unwrap();
         assert_eq!(v.archive_sha256, Some([0x73; 32]));
         assert!(!v.handoff);
     } else {
-        assert!(mark_handoff(&mut blob).is_err());
+        assert!(parse(&mut blob).is_err());
     }
     let mut blob = tree(&[MARKER, pin]);
-    assert!(mark_handoff(&mut blob).is_err());
+    assert!(parse(&mut blob).is_err());
     for bytes in [&[][..], &[0; 31], &[0; 33], pin.1] {
         let mut props = request.to_vec();
         if bytes == pin.1 {
@@ -223,7 +225,7 @@ fn archive_pin_requires_a_single_digest_and_verification() {
         props.push((name, bytes));
         let mut blob = tree(&props);
         let original = blob.clone();
-        assert!(mark_handoff(&mut blob).is_err());
+        assert!(parse(&mut blob).is_err());
         assert_eq!(blob, original);
     }
 }
@@ -244,17 +246,17 @@ fn split_requires_both_pins_and_rejects_a_kit_pin_on_other_requests() {
     pinned.extend([archive, kit]);
     let mut blob = tree(&pinned);
     if cfg!(feature = "split") {
-        let v = mark_handoff(&mut blob).unwrap().verification.unwrap();
+        let v = parse(&mut blob).unwrap().verification.unwrap();
         assert_eq!(v.archive_sha256, Some([0x73; 32]));
         assert_eq!(v.kit_sha256, Some([0x42; 32]));
     } else {
-        assert!(mark_handoff(&mut blob).is_err());
+        assert!(parse(&mut blob).is_err());
         assert_eq!(blob, tree(&pinned));
     }
     let reject = |props: &[(&str, &[u8])]| {
         let mut blob = tree(props);
         let original = blob.clone();
-        assert!(mark_handoff(&mut blob).is_err());
+        assert!(parse(&mut blob).is_err());
         assert_eq!(blob, original);
     };
     reject(&[MARKER, kit]);
@@ -282,7 +284,7 @@ fn split_requires_both_pins_and_rejects_a_kit_pin_on_other_requests() {
 #[cfg(feature = "display")]
 #[test]
 fn standalone_display_requests_require_their_own_trace() {
-    use k0::linux::DisplayRequest;
+    use k0::config::request::DisplayRequest;
     let trace = ("k0,trace", [0; 361].as_slice());
     for (code, expected) in [
         (2u32, DisplayRequest::Inspect),
@@ -292,7 +294,7 @@ fn standalone_display_requests_require_their_own_trace() {
         let value = code.to_be_bytes();
         let request = ("k0,display", value.as_slice());
         let mut blob = tree(&[MARKER, trace, request]);
-        let result = mark_handoff(&mut blob);
+        let result = parse(&mut blob);
         if code == 3 && !cfg!(feature = "logo") {
             assert!(result.is_err());
         } else {
@@ -304,15 +306,15 @@ fn standalone_display_requests_require_their_own_trace() {
             tree(&[MARKER, trace, request, (SOURCE, b"APP\0/file\0")]),
         ] {
             let original = invalid.clone();
-            assert!(mark_handoff(&mut invalid).is_err());
+            assert!(parse(&mut invalid).is_err());
             assert_eq!(invalid, original);
         }
         #[cfg(feature = "storage")]
         {
             let mut mixed = tree(&[MARKER, trace, request, ("k0,sector", &[0; 512])]);
-            assert!(mark_handoff(&mut mixed).is_err());
+            assert!(parse(&mut mixed).is_err());
         }
     }
     let mut invalid = tree(&[MARKER, trace, ("k0,display", &5u32.to_be_bytes())]);
-    assert!(mark_handoff(&mut invalid).is_err());
+    assert!(parse(&mut invalid).is_err());
 }

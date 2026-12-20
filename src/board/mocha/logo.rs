@@ -23,9 +23,11 @@ pub(super) fn show<R: Registers, T: Timer>(
     mut display: Display<'_, R, T>,
     translation: [u32; 3],
     ram: &mut EntryMemory<'_>,
-    trace: &mut Trace<'_>,
+    mut trace: Option<&mut Trace<'_>>,
 ) -> bool {
-    trace.display_state(display.snapshot(), translation);
+    if let Some(t) = trace.as_deref_mut() {
+        t.display_state(display.snapshot(), translation);
+    }
     // Global MC fields can read as all ones on this entry. Require the
     // observed disabled DC ASID, and identity addressing from the CPU.
     if translation[2] != 0 || !physical_access() {
@@ -47,6 +49,8 @@ pub(super) fn show<R: Registers, T: Timer>(
         let surface = ram.scratch_words(u32::from(WIDTH) * u32::from(HEIGHT), BLACK)?;
         Frame::compose(WIDTH, HEIGHT, &bands, BLACK, surface)
     });
-    trace.presentation(&report);
+    if let Some(t) = trace {
+        t.presentation(&report);
+    }
     report.stage == 0 || report.restored
 }

@@ -4,14 +4,13 @@ use crate::hardware::EntryMemory;
 use core::ops::Range;
 use k0::{
     boot::buffers::Buffers,
-    config::source::BootSource,
+    config::{request::Verification, source::BootSource},
     drivers::{
         Timer,
-        mmc::tegra::{Controller, Port},
+        mmc::tegra::{Controller, Observation, Port},
     },
-    linux::{Verification, chosen},
+    linux::chosen,
     loader::release::{Policy, fetch},
-    probe::{Trace, storage::with_disk},
 };
 
 /// Only this module can construct a checked entry.
@@ -26,8 +25,23 @@ impl Target {
     }
 }
 
+/// A successful inspection need not authorize transfer of control.
+pub(super) struct Checked {
+    pub target: Option<Target>,
+    pub digest: [u8; 32],
+    pub tree: u32,
+    pub length: u32,
+}
+
+pub(super) enum Failure {
+    Fetch,
+    Verify,
+    PrepareTree,
+}
+
 pub(super) struct Job<'a, 'b> {
     pub request: Verification<'a>,
+    pub marker: Option<&'a str>,
     pub source: &'b BootSource<'a>,
     pub ram: EntryMemory<'b>,
     pub initrd: Range<u32>,
@@ -45,11 +59,9 @@ impl Job<'_, '_> {
         controller: Controller<'_, R, T>,
         ready: bool,
         timer: &T,
-        trace: &mut Trace<'_>,
-    ) -> Option<Target> {
-        trace.firmware_args(self.request.args_info);
-        trace.release_progress(1);
-        let firmware = self.request.bootargs?;
+        observer: Option<&mut Observation>,
+    ) -> Result<Checked, Failure> {
+        let firmware = self.request.bootargs.ok_or(Failure::Fetch)?;
         let policy = Policy {
             key: include_bytes!(env!("K0_PUBLIC_KEY")),
             device: "mocha",
@@ -62,72 +74,76 @@ impl Job<'_, '_> {
         let mut record = [0; 512];
         let mut prepared = if self.source.member().is_none() {
             #[cfg(not(feature = "split"))]
-            return None;
+            return Err(Failure::Fetch);
             #[cfg(feature = "split")]
             {
-                let kit_sha256 = self.request.kit_sha256.as_ref()?;
-                let downloaded = with_disk(controller, ready, trace, |disk, _| {
-                    k0::loader::release::split::fetch(
-                        disk,
-                        self.source,
-                        self.request.manifest,
-                        policy,
-                        kit_sha256,
-                        &mut record,
-                        |sizes| reserve(self.ram, self.initrd.clone(), sizes),
-                    )
-                })??;
-                trace.release_progress(2);
+                let kit_sha256 = self.request.kit_sha256.as_ref().ok_or(Failure::Fetch)?;
+                let downloaded = controller
+                    .with_disk(ready, observer, |disk| {
+                        k0::loader::release::split::fetch(
+                            disk,
+                            self.source,
+                            self.request.manifest,
+                            policy,
+                            kit_sha256,
+                            &mut record,
+                            |sizes| reserve(self.ram, self.initrd.clone(), sizes),
+                        )
+                    })
+                    .map_err(|_| Failure::Fetch)?
+                    .ok_or(Failure::Fetch)?;
                 start = timer.now();
-                downloaded.prepare(|| expired(start))?
+                downloaded
+                    .prepare(|| expired(start))
+                    .ok_or(Failure::Verify)?
             }
         } else {
-            let downloaded = with_disk(controller, ready, trace, |disk, _| {
-                fetch(disk, self.source, self.request.manifest, policy, |size| {
-                    self.ram.archive(size)
+            let downloaded = controller
+                .with_disk(ready, observer, |disk| {
+                    fetch(disk, self.source, self.request.manifest, policy, |size| {
+                        self.ram.archive(size)
+                    })
                 })
-            })??;
-            trace.release_progress(2);
+                .map_err(|_| Failure::Fetch)?
+                .ok_or(Failure::Fetch)?;
             start = timer.now();
-            downloaded.prepare(
-                |sizes| reserve(self.ram, self.initrd.clone(), sizes),
-                || expired(start),
-            )?
+            downloaded
+                .prepare(
+                    |sizes| reserve(self.ram, self.initrd.clone(), sizes),
+                    || expired(start),
+                )
+                .ok_or(Failure::Verify)?
         };
-        trace.release_progress(3);
         let buffers = &mut prepared.buffers;
         let [_, rd, dt] = buffers.starts;
+        // The current handoff profile keeps the trusted firmware initramfs.
         let initrd = if self.request.handoff {
-            // The one-shot diagnostic always keeps the trusted USB initramfs.
-            // Its location is inherited from firmware, never from the kit.
-            if self.initrd.start != 0x8200_0000 || self.initrd.end > 0x8340_0000 {
-                buffers.clear();
-                return None;
-            }
-            self.initrd
+            (self.initrd.start == 0x8200_0000 && self.initrd.end <= 0x8340_0000)
+                .then_some(self.initrd)
         } else {
-            rd..rd.checked_add(buffers.parts[1].len() as u32)?
+            rd.checked_add(buffers.parts[1].len() as u32)
+                .map(|end| rd..end)
         };
         let mut command = [0; 512];
         let edited = args::compose(prepared.command, firmware, &mut command)
             .filter(|_| tree::compatible(buffers.parts[2]))
             .and_then(|line| {
-                chosen::prepare(buffers.parts[2], line, initrd, self.request.marker).ok()
+                let extra = self.marker.map(|value| (c"k0,probe", value));
+                chosen::prepare(buffers.parts[2], line, initrd?, extra).ok()
             })
             .filter(|_| !expired(start));
         let Some(len) = edited else {
             buffers.clear();
-            return None;
+            return Err(Failure::PrepareTree);
         };
-        trace.release_progress(4);
-        let out = self.request.result;
-        out[..32].copy_from_slice(&prepared.digest);
-        out[32..36].copy_from_slice(&dt.to_be_bytes());
-        out[36..].copy_from_slice(&(len as u32).to_be_bytes());
-        trace.after_hash(timer.now());
-        self.request.handoff.then_some(Target {
-            kernel: buffers.starts[0],
+        Ok(Checked {
+            target: self.request.handoff.then_some(Target {
+                kernel: buffers.starts[0],
+                tree: dt,
+            }),
+            digest: prepared.digest,
             tree: dt,
+            length: len as u32,
         })
     }
 }

@@ -32,7 +32,12 @@ fn prepare_mocha_tree() {
         &mut buffer,
     )
     .unwrap();
-    let size = k0::linux::chosen::prepare(&mut copy, command, 0x84794000..0x84947981, "1-01234567")
-        .unwrap();
+    let size = k0::linux::chosen::prepare(
+        &mut copy,
+        command,
+        0x84794000..0x84947981,
+        Some((c"k0,probe", "1-01234567")),
+    )
+    .unwrap();
     std::fs::write(std::env::var("K0_TEST_OUTPUT").unwrap(), &copy[..size]).unwrap();
 }

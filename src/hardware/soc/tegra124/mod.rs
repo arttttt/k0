@@ -72,12 +72,18 @@ impl Clocks {
     }
 
     #[cfg(feature = "storage")]
-    pub fn with_sdmmc(&mut self, host: Sdmmc, run: impl FnOnce(&mut Sdmmc4, bool)) {
+    pub fn with_sdmmc<O>(
+        &mut self,
+        host: Sdmmc,
+        run: impl FnOnce(&mut Sdmmc4, bool) -> O,
+    ) -> Option<O> {
         if self.live(1 << host.gate()) {
             // SAFETY: SDMMC4 is clocked and out of reset. Active reads
             // additionally require the 51 MHz source assumed by the divider.
             let mut io = unsafe { Sdmmc4::take() };
-            run(&mut io, self.car.read(0x164) == 14);
+            Some(run(&mut io, self.car.read(0x164) == 14))
+        } else {
+            None
         }
     }
 

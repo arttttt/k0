@@ -1,7 +1,7 @@
 //! SDMMC4 PIO transport for the firmware's powered, idle controller.
-use super::{Command, Error, Host};
+use super::{Command, Error, Host, UserArea};
 use crate::drivers::{Registers, Timer};
-use crate::storage::Block;
+use crate::storage::{Block, ReadBlocks};
 
 pub trait Port: Registers {
     fn write8(&self, offset: usize, value: u8);
@@ -168,6 +168,21 @@ impl<R: Port, T: Timer> Drop for Session<'_, R, T> {
     }
 }
 
+/// Optional observations, separate from the result of reading the disk.
+#[derive(Default)]
+pub struct Observation {
+    pub initial: Option<[u32; 5]>,
+    pub transfer: Option<Transfer>,
+}
+
+pub struct Transfer {
+    pub timing: u32,
+    pub status: Status,
+    pub sectors: u32,
+    pub completed: bool,
+    pub restored: [u32; 3],
+}
+
 pub struct Controller<'a, R, T> {
     io: &'a mut R,
     timer: &'a T,
@@ -178,23 +193,58 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         Self { io, timer }
     }
 
-    pub fn snapshot(&self) -> [u32; 5] {
+    /// Identify the card and lend its user area for exactly one session.
+    /// Drop restores the controller before we sample it or return the result.
+    pub fn with_disk<O>(
+        mut self,
+        active: bool,
+        mut observer: Option<&mut Observation>,
+        run: impl FnOnce(&mut UserArea<'_, Session<'_, R, T>>) -> Result<O, Error>,
+    ) -> Result<O, Error> {
+        if let Some(out) = observer.as_deref_mut() {
+            out.initial = Some(self.snapshot());
+            out.transfer = None;
+        }
+        if !active {
+            return Err(Error::NotReady);
+        }
+        let timing = observer.as_ref().map(|_| self.timing());
+        let mut status = Status::default();
+        let mut sectors = 0;
+        let result = self.with_host(&mut status, |host| {
+            let mut disk = UserArea::identify(host)?;
+            sectors = disk.sectors();
+            run(&mut disk)
+        });
+        if let (Some(out), Some(timing)) = (observer, timing) {
+            out.transfer = Some(Transfer {
+                timing,
+                status,
+                sectors,
+                completed: result.is_ok(),
+                restored: self.final_state(),
+            });
+        }
+        result
+    }
+
+    fn snapshot(&self) -> [u32; 5] {
         [PRESENT, CONTROL, CLOCK, IRQ, 0x100].map(|reg| self.io.read(reg))
     }
 
-    pub fn timing(&self) -> u32 {
+    fn timing(&self) -> u32 {
         self.io.read(0x3c)
     }
 
-    pub fn final_state(&self) -> [u32; 3] {
+    fn final_state(&self) -> [u32; 3] {
         [self.io.read(PRESENT), self.io.read(CLOCK), self.timer.now()]
     }
 
-    pub fn with_host(
+    fn with_host<O>(
         &mut self,
         status: &mut Status,
-        run: impl FnOnce(&mut Session<'_, R, T>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        run: impl FnOnce(&mut Session<'_, R, T>) -> Result<O, Error>,
+    ) -> Result<O, Error> {
         *status = Status::default();
         let io = &*self.io;
         let timer = self.timer;

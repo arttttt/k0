@@ -1,7 +1,8 @@
 //! Trusted RAM entry. Keep physical pointers out of the boot library.
 use core::{ops::Range, slice};
 use k0::boot::{Error, Image, MemoryMap};
-use k0::linux::{Handoff, mark_handoff, tree_size, valid_zimage};
+use k0::config::request::{self, Handoff};
+use k0::linux::{tree_size, valid_zimage};
 
 #[cfg(embedded_kernel)]
 #[used]
@@ -139,12 +140,12 @@ impl<'a> Firmware<'a> {
         }
     }
 
-    pub fn prepare<D>(
+    pub fn prepare<D, O>(
         self,
         memory: MemoryMap,
         describe: impl FnOnce(&[u8]) -> D,
-        inspect: impl FnOnce(Handoff<'_>, PeripheralAccess, EntryMemory<'_>, D),
-    ) -> Result<(), Error> {
+        run: impl FnOnce(Handoff<'_>, PeripheralAccess, EntryMemory<'_>, D) -> Result<O, Error>,
+    ) -> Result<O, Error> {
         let (size, room) = memory.check(self.image, self.kernel, self.dtb)?;
         // SAFETY: the checked payload follows the live stack in the loaded image.
         let payload = unsafe { slice::from_raw_parts(self.kernel as *const u8, size) };
@@ -163,7 +164,7 @@ impl<'a> Firmware<'a> {
             tree[16..20] == 40u32.to_be_bytes() && tree.get(40..56) == Some(&[0; 16]);
         // Finish all immutable device discovery before borrowing /chosen mutably.
         let devices = describe(tree);
-        let mut inputs = mark_handoff(tree)?;
+        let mut inputs = request::parse(tree)?;
         if let Some(record) = inputs.probe.entry_map.take() {
             let words = [
                 self.image.start,
@@ -192,7 +193,6 @@ impl<'a> Firmware<'a> {
             #[cfg(any(feature = "stage", feature = "logo"))]
             free,
         };
-        inspect(inputs, PeripheralAccess(()), ram, devices);
-        Ok(())
+        run(inputs, PeripheralAccess(()), ram, devices)
     }
 }

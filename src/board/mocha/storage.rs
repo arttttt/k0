@@ -1,0 +1,116 @@
+//! The selected release owns the boot decision. Diagnostics can only observe it.
+use super::Destination;
+use crate::hardware::EntryMemory;
+use k0::{
+    config::request::Handoff,
+    drivers::{
+        Timer,
+        mmc::tegra::{Controller, Observation, Port},
+    },
+    probe::Trace,
+};
+
+pub(super) fn run<R: Port, T: Timer>(
+    controller: Controller<'_, R, T>,
+    ready: bool,
+    _timer: &T,
+    inputs: Handoff<'_>,
+    _ram: EntryMemory<'_>,
+    trace: Option<Trace<'_>>,
+) -> Destination {
+    let fields = inputs.probe;
+    #[cfg(feature = "verify")]
+    if let Some(request) = inputs.verification {
+        use super::release::{Failure, Job};
+        let (Some(source), Some(initrd)) = (inputs.source.as_ref(), inputs.initrd) else {
+            return Destination::Embedded;
+        };
+        let job = Job {
+            request,
+            marker: fields.marker,
+            source,
+            ram: _ram,
+            initrd,
+        };
+        let mut observation = trace.as_ref().map(|_| Observation::default());
+        let result = job.check(controller, ready, _timer, observation.as_mut());
+        if let (Some(mut trace), Some(observation)) = (trace, observation) {
+            trace.firmware_args(fields.args_info);
+            trace.storage(observation);
+            match &result {
+                Ok(checked) => {
+                    if let Some(out) = fields.verification {
+                        trace.verified(
+                            out,
+                            &checked.digest,
+                            checked.tree,
+                            checked.length,
+                            _timer.now(),
+                        );
+                    }
+                }
+                Err(Failure::Fetch) => trace.release_progress(1),
+                Err(Failure::Verify) => trace.release_progress(2),
+                Err(Failure::PrepareTree) => trace.release_progress(3),
+            }
+            trace.stack_used(crate::hardware::stack_used());
+        }
+        return result
+            .ok()
+            .and_then(|checked| checked.target)
+            .map_or(Destination::Embedded, Destination::Release);
+    }
+
+    let Some(mut trace) = trace else {
+        return Destination::Embedded;
+    };
+    let mut observation = Observation::default();
+    #[cfg(feature = "stage")]
+    if let (Some(out), Some(source)) = (fields.stage, inputs.source.as_ref()) {
+        let staged = controller.with_disk(ready, Some(&mut observation), |disk| {
+            k0::loader::stage::read(disk, source, |sizes| {
+                let plan =
+                    super::memory::plan(_ram.image(), _ram.tree(), inputs.initrd?, sizes).ok()?;
+                _ram.reserve(plan, sizes)
+            })
+        });
+        trace.storage(observation);
+        if let Ok(Some(parts)) = staged {
+            let start = _timer.now();
+            k0::probe::stage::report(parts, out, || {
+                _timer.now().wrapping_sub(start) >= 120_000_000
+            });
+            trace.after_hash(_timer.now());
+        }
+        trace.stack_used(crate::hardware::stack_used());
+        return Destination::Embedded;
+    }
+
+    #[cfg(feature = "ext4")]
+    let measure = fields.display == k0::config::request::DisplayRequest::Off
+        && fields
+            .partition
+            .as_ref()
+            .and_then(|part| part.file.as_ref())
+            .is_some_and(|file| file.stream);
+    let active = ready && (fields.sector.is_some() || fields.partition.is_some());
+    let _sizes = controller.with_disk(active, Some(&mut observation), |disk| {
+        k0::probe::storage::read(disk, fields.sector, fields.partition, &mut trace)
+    });
+    trace.storage(observation);
+    #[cfg(all(feature = "ext4", feature = "android"))]
+    if let (Some(out), Some(initrd), Ok(Some(sizes))) = (fields.plan, inputs.initrd, _sizes)
+        && let Ok(plan) = super::memory::plan(_ram.image(), _ram.tree(), initrd, sizes)
+    {
+        let ranges = [plan.kernel, plan.ramdisk, plan.tree];
+        for (dst, range) in out.as_chunks_mut::<8>().0.iter_mut().zip(ranges) {
+            dst[..4].copy_from_slice(&range.start.to_be_bytes());
+            dst[4..].copy_from_slice(&range.end.to_be_bytes());
+        }
+    }
+    #[cfg(feature = "ext4")]
+    if measure {
+        trace.stack_used(crate::hardware::stack_used());
+    }
+    Destination::Embedded
+}

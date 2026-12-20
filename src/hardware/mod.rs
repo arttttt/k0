@@ -11,5 +11,5 @@ pub(crate) use arch::physical_access;
 #[cfg(feature = "ext4")]
 pub(crate) use arch::stack_used;
 
-#[cfg(any(feature = "verify", feature = "logo"))]
+#[cfg(any(feature = "storage", feature = "display"))]
 pub(crate) use entry::EntryMemory;
