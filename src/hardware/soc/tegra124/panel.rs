@@ -3,11 +3,10 @@ use super::{Clocks, DIS, Mmio, Registers, Timer};
 use k0::drivers::display::tegra::{
     Display, Resolution,
     car::{self, PllD},
-    state::{HeadState, Inputs, Link, Links, Skip},
+    state::{HeadState, Inputs, Link, Links, MIPI_PAD_CTRL, Skip},
 };
 
 const SOR: u32 = 1 << 17;
-const MIPI_PAD_CTRL: usize = 0x820;
 
 impl Clocks {
     pub fn panel_state(

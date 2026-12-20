@@ -64,6 +64,21 @@ impl Clocks {
         k0::drivers::reset::tegra124::bootloader(&mut self.pmc);
     }
 
+    #[cfg(feature = "wdt-probe")]
+    pub fn watchdog_probe(&mut self, clock: &Counter, service: bool) {
+        k0::drivers::reset::tegra124::bootloader_after(&mut self.pmc, || {
+            // SAFETY: TIMER5 and WDT0 are distinct always-on windows,
+            // disjoint from TIMERUS. Only used on the terminal RAM probe.
+            let (mut timer5, mut watchdog) = unsafe {
+                (
+                    Mmio::<0x6000_5060, 8>::take(),
+                    Mmio::<0x6000_5100, 0x10>::take(),
+                )
+            };
+            k0::drivers::watchdog::tegra124::expire(&mut timer5, &mut watchdog, clock, service);
+        });
+    }
+
     #[cfg(any(feature = "sd", feature = "display"))]
     pub fn sample_pin(&self, pin: Pin) -> Sample {
         // SAFETY: GPIO and pinmux stay accessible on this entry. No

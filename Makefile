@@ -7,7 +7,7 @@ MODULES ?=
 else
 MODULES ?= storage display
 endif
-ifneq ($(filter-out storage display logo panel ext4 zip android fast-emmc sd stage verify handoff split trial-model,$(MODULES)),)
+ifneq ($(filter-out storage display logo panel ext4 zip android fast-emmc sd stage verify handoff split wdt-probe trial-model,$(MODULES)),)
 $(error Unknown module in MODULES=$(MODULES))
 endif
 FEATURES := $(sort $(MODULES))
@@ -64,7 +64,7 @@ host-test:
 
 ifneq ($(filter panel,$(FEATURES)),)
 ifeq ($(shell uname -s),Linux)
-	RUSTFLAGS="$(RUSTFLAGS) -Crelocation-model=static" $(CARGO) test --locked --no-default-features --features panel --test mocha_panel backlight::retry_light_then_stop_head_links_and_panel -- --ignored --exact
+	RUSTFLAGS="$(RUSTFLAGS) -Crelocation-model=static" $(CARGO) test --locked --no-default-features --features panel --test mocha_panel backlight:: -- --ignored
 endif
 endif
 

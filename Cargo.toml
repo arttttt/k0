@@ -27,6 +27,7 @@ panel = ["display"]
 stage = ["ext4", "zip", "android", "dep:sha2"]
 verify = ["stage", "dep:ed25519-dalek", "dep:base64ct"]
 handoff = ["verify"]
+wdt-probe = ["handoff"]
 split = ["verify"]
 trial-model = ["split"]
 

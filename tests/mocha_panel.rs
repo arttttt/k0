@@ -22,6 +22,8 @@ mod panel;
 mod pins;
 #[path = "mocha_panel/prepare.rs"]
 mod preparation;
+#[path = "mocha_panel/startup.rs"]
+mod startup;
 #[path = "mocha_panel/supplies.rs"]
 mod supplies;
 

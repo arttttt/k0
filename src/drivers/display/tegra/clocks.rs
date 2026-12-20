@@ -6,7 +6,7 @@ use super::car::{self, PllD};
 use crate::drivers::Registers;
 
 const OSC_CTRL: usize = 0x50;
-const LP_DIVIDER: u32 = 10;
+pub(super) const LP_DIVIDER: u32 = 10;
 const PLLP_HZ: u32 = 408_000_000;
 const BITS_PER_PIXEL_PER_LANE: u32 = 24 / (2 * 4); // RGB888, two four-lane links.
 const DDR_EDGES: u32 = 2;
@@ -80,6 +80,14 @@ pub fn audit(car: &impl Registers, pixel_hz: u32) -> Result<Rates, Error> {
             return Err(Error::Domain);
         }
     }
+    let rates = parent_rates(car, pixel_hz)?;
+    if !lp_ready(car) {
+        return Err(Error::LowPower);
+    }
+    Ok(rates)
+}
+
+pub(super) fn parent_rates(car: &impl Registers, pixel_hz: u32) -> Result<Rates, Error> {
     let reference = reference_khz(car.read(OSC_CTRL))?;
     let pll = PllD::read(car);
     if !pll.running() {
@@ -87,9 +95,6 @@ pub fn audit(car: &impl Registers, pixel_hz: u32) -> Result<Rates, Error> {
     }
     if !pll.feeds_dsi() || !car::display_uses_plld(car) {
         return Err(Error::Source);
-    }
-    if !lp_ready(car) {
-        return Err(Error::LowPower);
     }
 
     // Linux pll_d_params bounds the comparison frequency and VCO.

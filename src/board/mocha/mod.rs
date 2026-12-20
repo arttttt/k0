@@ -60,6 +60,11 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 return Ok(Destination::Embedded);
             }
             let (mut clocks, timer) = crate::hardware::soc::tegra124::acquire(_access);
+            #[cfg(feature = "wdt-probe")]
+            if let Some(service) = inputs.watchdog {
+                clocks.watchdog_probe(&timer, service);
+                return Err(Error::Recovery);
+            }
             let mut trace = inputs
                 .probe
                 .trace

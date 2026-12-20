@@ -12,6 +12,10 @@ const MODES: u32 = RECOVERY | BOOTLOADER | RCM;
 /// A return never permits Linux entry. Do not retry a rejected reset or
 /// a request still pending on a subsequent entry.
 pub fn bootloader(pmc: &mut impl Registers) {
+    bootloader_after(pmc, || {});
+}
+
+pub fn bootloader_after(pmc: &mut impl Registers, before_reset: impl FnOnce()) {
     let old = pmc.read(SCRATCH0);
     let control = pmc.read(CONTROL);
     if old == u32::MAX || old & MODES != 0 || control == u32::MAX || control & MAIN_RESET != 0 {
@@ -20,6 +24,7 @@ pub fn bootloader(pmc: &mut impl Registers) {
     let next = old | BOOTLOADER;
     pmc.write(SCRATCH0, next);
     if pmc.read(SCRATCH0) == next {
+        before_reset();
         pmc.write(CONTROL, control | MAIN_RESET);
         pmc.read(CONTROL);
     }

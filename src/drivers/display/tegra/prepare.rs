@@ -100,7 +100,7 @@ pub enum Error {
     Command(command::Error),
 }
 
-fn stopped(io: &impl Registers, link: Link) -> Result<(), Error> {
+pub(super) fn stopped(io: &impl Registers, link: Link) -> Result<(), Error> {
     if !matches!(io.read(4 * HOST), 0 | HOST_RESET) {
         return Err(Error::Active(link));
     }

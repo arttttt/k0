@@ -1,6 +1,7 @@
 //! Mocha's independent power path. Only the board model constructs this
 //! until a cold entry can grant the required GPIO, bus and supply ownership.
 pub mod backlight;
+pub mod first_frame;
 use super::pins::{Line, PANEL};
 use backlight::{Backlight, Phase};
 use core::cell::Cell;

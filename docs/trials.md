@@ -141,3 +141,11 @@ physical eMMC write guarantees.
   A temporary RAM boot cannot prove the next reset re-enters k0.
 - Keep a working recovery path independent of the trial state. Verify
   the two module sets can coexist and that updates preserve k0.
+
+### Watchdog experiment
+
+The optional `wdt-probe` module isolates a reset experiment from normal
+boots. On Mocha the first observed USB identity after a temporary RAM
+test was Mi Pad Charging. USB observation alone does not establish
+whether the watchdog expired, when reset occurred, which path caused it,
+or whether Linux can take over servicing. Keep automatic trials disabled.

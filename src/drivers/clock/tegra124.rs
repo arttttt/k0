@@ -8,6 +8,11 @@ pub const GATES_L: usize = 0x10;
 pub const GATES_H: usize = 0x14;
 pub const GATES_U: usize = 0x18;
 pub const GATES_W: usize = 0x364;
+pub const ASSERT_H: usize = 0x308;
+pub const RELEASE_H: usize = 0x30c;
+pub const ASSERT_U: usize = 0x310;
+pub const RELEASE_U: usize = 0x314;
+pub const SET_W: usize = 0x448;
 pub const SET_L: usize = 0x320;
 pub const CLEAR_L: usize = 0x324;
 pub fn enabled(car: &impl Registers, reg: usize, mask: u32) -> bool {

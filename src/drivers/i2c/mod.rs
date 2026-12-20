@@ -1,4 +1,5 @@
 //! Transactions with one-byte register addresses and 7-bit device addresses.
+pub mod recovery;
 pub mod tegra;
 
 pub trait Bus {

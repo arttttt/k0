@@ -387,3 +387,18 @@ asymmetric visible frame, independent link and backlight checks, bounded
 failure tests for each step, confirmed shutdown and a fresh Linux boot
 with working display. A restart of an already powered panel exercises a
 different transition and should be recorded separately.
+
+### Cold-start model coverage
+
+The [PMU bus model](../src/drivers/i2c/recovery.rs) requires exclusive
+access to the pads and I2C controller. The
+[DSI startup sequence](../src/drivers/display/tegra/startup.rs) checks
+clock and reset state before preparing both links. It assumes a stable
+PLLD. A live firmware display cannot grant that cold state.
+
+The [Mocha composition](../src/board/mocha/panel/first_frame.rs) exercises
+both links and a split RGB888 frame. The test waits for FRAME_END before
+enabling the backlight and for STOP before releasing frame memory.
+Run `make MODULES=panel host-test` on Linux. Physical startup remains
+disabled pending a board revision, R1103/S1100 population and measured
+IOVCC, VSP and VSN transitions during power-up and shutdown.

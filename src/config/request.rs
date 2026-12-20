@@ -55,6 +55,7 @@ pub struct Handoff<'a> {
     pub source: Option<BootSource<'a>>,
     pub device: BootDevice,
     pub recovery: bool,
+    pub watchdog: Option<bool>,
     pub display: DisplayRequest,
     pub probe: Probe<'a>,
 }
@@ -103,6 +104,7 @@ struct Fields {
     source: Option<Range<usize>>,
     device: Option<BootDevice>,
     recovery: bool,
+    watchdog: Option<bool>,
     storage_probe: bool,
     diagnostic: bool,
     trace: Option<Range<usize>>,
@@ -216,7 +218,16 @@ impl Fields {
                 }
                 self.entry_map = Some(offset..offset + data.len());
             }
-            b"k0,wdt-probe" => return None,
+            b"k0,wdt-probe" => {
+                if !cfg!(feature = "wdt-probe") || self.watchdog.is_some() {
+                    return None;
+                }
+                self.watchdog = Some(match data {
+                    b"expire\0" => false,
+                    b"service\0" => true,
+                    _ => return None,
+                });
+            }
             b"k0,on-failure" => {
                 if !cfg!(feature = "handoff") || self.recovery || data != b"bootloader\0" {
                     return None;
@@ -341,6 +352,11 @@ impl Fields {
             return Err(Error::Tree);
         }
         let kit = self.mode == ReleaseMode::Kit;
+        if self.watchdog.is_some()
+            && (!self.recovery || self.display != DisplayRequest::Off || self.signed_plan)
+        {
+            return Err(Error::Tree);
+        }
         if self.recovery && (!kit || self.marker.is_some()) {
             return Err(Error::Tree);
         }
@@ -545,6 +561,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     Ok(Handoff {
         device: fields.device.unwrap_or_default(),
         recovery: fields.recovery,
+        watchdog: fields.watchdog,
         verification,
         initrd,
         source,

@@ -3,6 +3,8 @@
 use super::{DSI, Host, car::PllD, dsi};
 use crate::drivers::Registers;
 
+pub const MIPI_PAD_CTRL: usize = 0x820;
+pub const DSIB_MODE: u32 = 1 << 1;
 pub struct Inputs {
     pub reset_h: u32,
     pub reset_u: u32,
@@ -15,7 +17,6 @@ pub struct Inputs {
 
 impl Inputs {
     pub fn dsib_routed(&self) -> bool {
-        const DSIB_MODE: u32 = 1 << 1;
         self.pad != u32::MAX && self.pad & DSIB_MODE != 0
     }
 }

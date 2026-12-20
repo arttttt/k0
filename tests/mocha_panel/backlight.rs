@@ -323,3 +323,85 @@ fn retry_light_then_stop_head_links_and_panel() {
     assert!(!bus.ldo2_on);
     assert_eq!(device.brightness, 0);
 }
+
+#[test]
+#[ignore = "the ARM32 display head requires a low static address"]
+fn cold_pair_shows_a_pattern_and_releases_it_only_after_darkness() {
+    use k0::drivers::display::tegra::{pattern, startup::Resources};
+    use panel::first_frame::{Display, Error};
+    use std::sync::Mutex;
+    const PIXELS: usize = 512 * 256;
+    #[repr(align(256))]
+    struct Surface([u32; PIXELS]);
+    static PIXEL_RAM: Mutex<Surface> = Mutex::new(Surface([0; PIXELS]));
+    let mut surface = PIXEL_RAM.lock().unwrap();
+    for stuck in [false, true] {
+        let timer = Clock::default();
+        let mut car = startup::Bank::cold();
+        let mut pads = startup::Bank::default();
+        let mut owner = startup::Owner(true);
+        let mut resources = Resources {
+            clocks: &mut car,
+            misc: &mut pads,
+            owner: &mut owner,
+        };
+        let mut gpio = Gpio::default();
+        let mut bus = Supplies::default();
+        let grants = bus.grants();
+        let mut pmic = Palmas::new(&mut bus, &timer, grants.requirements());
+        let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, MODEL).unwrap();
+        let (mut lines, gate) = power.split();
+        let mut head = Head::default();
+        let mut left = DsiHost::reset();
+        let mut right = DsiHost::reset();
+        left.allow_video();
+        right.allow_video();
+        let ready = resources
+            .prepare(&head, &left, &right, &timer, 214_824_000, TIMING)
+            .unwrap();
+        let mut calibration = MipiCalibration::default();
+        let display = Display {
+            head: &mut head,
+            left: &mut left,
+            right: &mut right,
+            calibration: &mut calibration,
+            timer: &timer,
+            mode: MODE,
+            ready,
+        };
+        let frame = pattern(&mut surface.0).unwrap();
+        let mut device = Device::new(Timeline::default());
+        device.stuck = stuck;
+        let mut light = gate.bind(&mut device, &timer);
+        let seen = Cell::new(false);
+        let outcome = display.exercise(
+            &mut lines,
+            &mut light,
+            Pwm::HeldHigh,
+            &frame,
+            || {
+                seen.set(true);
+                true
+            },
+            |e| panic!("unresolved hardware {e:?}"),
+        );
+        assert!(seen.get());
+        assert_eq!(
+            outcome,
+            if stuck {
+                Err(Error::Frame(cold::Error::LightUnconfirmed))
+            } else {
+                Ok(())
+            }
+        );
+        assert_eq!(calibration.starts.get(), 2); // Independent groups A and B.
+        for host in [&left, &right] {
+            host.expect_packets(&dsi::PANEL_CYCLE);
+        }
+        assert!(cold::idle(&head));
+        assert_eq!(device.brightness, 0);
+        assert!(gpio.high.borrow().is_empty());
+        assert!(!bus.ldo2_on);
+        surface.0.fill(0);
+    }
+}

@@ -22,6 +22,8 @@ pub mod command;
 mod pattern;
 #[cfg(feature = "panel")]
 pub mod prepare;
+#[cfg(feature = "panel")]
+pub mod startup;
 pub mod state;
 #[cfg(feature = "panel")]
 pub mod video;
