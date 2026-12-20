@@ -393,9 +393,7 @@ impl Fields {
         if (self.profile.is_some() || self.boot_result.is_some()) && !self.signed_plan {
             return Err(Error::Tree);
         }
-        if self.boot_result.is_some()
-            && (self.recovery || self.device.unwrap_or_default() != BootDevice::Emmc)
-        {
+        if self.boot_result.is_some() && self.recovery {
             return Err(Error::Tree);
         }
         if self.signed_plan {
@@ -532,9 +530,6 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     } else {
         Some(boot_source(source).ok_or(Error::Tree)?)
     };
-    if !boot_result.is_empty() && source.as_ref().is_none_or(|s| s.partition() != "APP") {
-        return Err(Error::Tree);
-    }
     // A verified standalone source requires both pins. Archive requests
     // and ordinary file probes cannot consume a kit.bin digest.
     if fields.signed_plan

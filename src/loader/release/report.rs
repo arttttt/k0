@@ -28,17 +28,24 @@ pub enum Reason {
     Commit = 9,
 }
 
+/// The port must establish this mapping before requesting a v1 report.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum KitSource {
+    EmmcApp = 1,
+}
+
 pub struct Report {
     bytes: Bytes,
-    enabled: bool,
+    source: Option<KitSource>,
 }
 impl Report {
-    pub fn new(profile: Profile, enabled: bool) -> Self {
+    pub fn new(profile: Profile, source: Option<KitSource>) -> Self {
         let mut bytes = [0; RESULT_SIZE];
         bytes[..5].copy_from_slice(b"K0BR\x01");
         bytes[7] = Reason::Media as u8;
         bytes[82] = profile as u8;
-        Self { bytes, enabled }
+        Self { bytes, source }
     }
 
     pub(super) fn requested(&mut self, plan: &[u8; super::plan::SIZE], role: Role, kit: Hash) {
@@ -59,18 +66,17 @@ impl Report {
         self.bytes[7] = reason as u8;
     }
 
-    fn encode(&self, role: Role, digest: Hash) -> Bytes {
+    fn encode(&self, source: u8, role: Role, digest: Hash) -> Bytes {
         let mut out = self.bytes;
-        const APP: u8 = 1;
-        const LNX: u8 = 2;
-        out[5] = if role == Role::Embedded { LNX } else { APP };
+        out[5] = source;
         out[6] = role as u8;
         out[16..48].copy_from_slice(&digest);
         out
     }
 
     pub fn embedded(&self, kernel: &[u8]) -> Bytes {
-        self.encode(Role::Embedded, Sha256::digest(kernel).into())
+        const EMBEDDED_LNX: u8 = 2;
+        self.encode(EMBEDDED_LNX, Role::Embedded, Sha256::digest(kernel).into())
     }
 
     pub(super) fn pending(&self, hash: Hash, watchdog_ms: u32) -> Option<Bytes> {
@@ -81,6 +87,7 @@ impl Report {
     }
 
     pub(super) fn kit(&self, role: Role, hash: Hash) -> Option<Bytes> {
-        self.enabled.then(|| self.encode(role, hash))
+        self.source
+            .map(|source| self.encode(source as u8, role, hash))
     }
 }

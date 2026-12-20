@@ -2,6 +2,10 @@
 
 use k0::config::request::{ReleaseMode, parse};
 
+#[cfg(feature = "split")]
+#[path = "../src/board/mocha/reporting.rs"]
+mod reporting;
+
 fn tree(properties: &[(&str, &[u8])]) -> Vec<u8> {
     let mut blob = vec![0; 56];
     let mut names = Vec::new();
@@ -565,6 +569,8 @@ fn signed_result_needs_an_exclusive_zeroed_field_and_embedded_fallback() {
     let before = blob.clone();
     if cfg!(all(feature = "split", feature = "handoff")) {
         let inputs = parse(&mut blob).unwrap();
+        #[cfg(feature = "split")]
+        reporting::for_request(&inputs).unwrap();
         let request = inputs.verification.unwrap();
         assert_eq!(request.profile, Profile::Dev);
         assert_eq!(request.trial_state, Some(TrialState::AppTailV1));
@@ -584,15 +590,13 @@ fn signed_result_needs_an_exclusive_zeroed_field_and_embedded_fallback() {
         fields[4],
         fields[5],
         ("k0,on-failure", b"bootloader\0"),
-        ("k0,boot-device", b"sd\0"),
     ] {
         let mut props = fields.to_vec();
         props.push(extra);
         invalid(&props);
     }
     for (index, data) in [
-        (0, b"UDA\0/kernels/plan.bin\0".as_slice()),
-        (3, b"dev"),
+        (3, b"dev".as_slice()),
         (3, b"Dev\0"),
         (4, &[1; RESULT_SIZE]),
         (4, &[0; RESULT_SIZE - 1]),
@@ -608,5 +612,39 @@ fn signed_result_needs_an_exclusive_zeroed_field_and_embedded_fallback() {
     invalid(&props);
     for field in &fields[3..] {
         invalid(&[*field]);
+    }
+}
+
+#[cfg(all(feature = "split", feature = "handoff"))]
+#[test]
+fn mocha_report_checks_the_medium_and_partition_without_pinning_a_path() {
+    use k0::config::request::RESULT_SIZE;
+    for (location, device, supported) in [
+        (b"APP\0/new/plan\0".as_slice(), b"emmc\0".as_slice(), true),
+        (b"OS-B\0/boot/next\0", b"emmc\0", false),
+        (b"APP\0/new/plan\0", b"sd\0", false),
+    ] {
+        if device == b"sd\0" && !cfg!(feature = "sd") {
+            continue;
+        }
+        let mut props = vec![
+            (SOURCE, location),
+            ("k0,boot-device", device),
+            ("k0,handoff", &[0, 0, 0, 2]),
+            ("k0,signed-plan", &[]),
+        ];
+        for report in [false, true] {
+            if report {
+                props.push(("k0,boot-result", &[0; RESULT_SIZE]));
+            }
+            let mut blob = tree(&props);
+            let before = blob.clone();
+            let inputs = parse(&mut blob).unwrap();
+            assert_eq!(
+                reporting::for_request(&inputs).is_ok(),
+                !report || supported
+            );
+            assert_eq!(blob, before);
+        }
     }
 }

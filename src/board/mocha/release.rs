@@ -88,7 +88,6 @@ impl Job<'_, '_> {
                         self.source,
                         &policy,
                         report,
-                        self.request.trial_state,
                         &mut plan::ReadOnly,
                         |disk, slot, result| {
                             let Some(download) = plan::fetch(

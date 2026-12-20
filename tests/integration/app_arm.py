@@ -24,7 +24,7 @@ MIB = 1024 * 1024
 SIZE = 64 * MIB
 A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
-BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE, READBACK = range(9)
+BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE, READBACK, OTHER_PORT = range(10)
 
 
 def record(plan, sequence):
@@ -96,8 +96,9 @@ def run(tmp, control):
     disk[A:A+512] = disk[B:B+512] = fresh
     disk = bytes(disk)
     check_profiles(tmp, control, payload, image, plan, disk, True)
-    tables = release.tables(SIZE//512)
-    headers = b"".join(bytes(tables[i]) for i in (1, 2, 0x0747bfff, 0x0747bfdf))
+    def headers(label):
+        tables = release.tables(SIZE//512, label)
+        return b"".join(bytes(tables[i]) for i in (1, 2, 0x0747bfff, 0x0747bfdf))
     binary, entry = compile_model(tmp, Path(__file__).with_suffix(".rs"))
 
     def start(pair, operation=BOOT, payload=b"", patch=None):
@@ -108,14 +109,17 @@ def run(tmp, control):
         cpu.mem_map(SCRATCH, 16*MIB)
         cpu.mem_write(BASE, binary)
         cpu.mem_write(DISK, disk)
-        cpu.mem_write(DISK+SIZE, headers)
+        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation == OTHER_PORT else "APP"))
         for offset, data in zip((A, B), pair, strict=True):
             cpu.mem_write(DISK+offset, data)
         if patch:
             cpu.mem_write(DISK+patch[0], patch[1])
         cpu.mem_protect(DISK, A, UC_PROT_READ)
         cpu.mem_protect(DISK+SIZE, 4096, UC_PROT_READ)
-        cpu.mem_write(CONFIG, key+payload)
+        if operation == OTHER_PORT:
+            cpu.mem_write(CONFIG, key + bytes(128 + 3 * 4) + payload)
+        else:
+            cpu.mem_write(CONFIG, key+payload)
         for reg, value in ((UC_ARM_REG_R0, DISK), (UC_ARM_REG_R1, CONFIG), (UC_ARM_REG_R2, SCRATCH),
                            (UC_ARM_REG_R3, operation), (UC_ARM_REG_SP, SCRATCH), (UC_ARM_REG_LR, END)):
             cpu.reg_write(reg, value)
@@ -124,6 +128,9 @@ def run(tmp, control):
         after = tuple(bytes(cpu.mem_read(DISK+offset, 512)) for offset in (A, B))
         result = bytes(cpu.mem_read(CONFIG+32, 128))
         flag = cpu.reg_read(UC_ARM_REG_R0)
+        if operation == OTHER_PORT:
+            assert after == pair and result == bytes(128)
+            return flag
         if operation in (CONFIRM, LATE):
             print(f"confirmation accepted={flag}", flush=True)
         else:
@@ -135,6 +142,11 @@ def run(tmp, control):
             assert result[:5] == b"K0BR\x01"
             print(f"operation={operation} armed={flag} role={result[6]} reason={result[7]}", flush=True)
         return flag, after, result
+
+    for label, limit, period in (("OS-B", 1, 12000), ("APP", 1, 0), ("OS-B", 2, 0)):
+        signed = encode(root, signer, 3, label, working.path, trial.path, limit=limit)
+        assert start((record(signed, 0),) * 2, OTHER_PORT, signed) == period
+    print("OS-B model accepts its own single-attempt plan and 12 s deadline", flush=True)
 
     initial = fresh, fresh
     attempt = fresh, spent

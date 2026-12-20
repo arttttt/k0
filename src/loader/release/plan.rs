@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     boot::buffers::Buffers,
-    config::{request::TrialState, source::BootSource},
+    config::source::BootSource,
     fs,
     storage::{ReadBlocks, gpt},
 };
@@ -96,7 +96,10 @@ fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
 pub enum Admission<T> {
     Skip(Reason),
     Ready,
-    Pending(T),
+    Pending {
+        token: T,
+        watchdog_ms: core::num::NonZeroU32,
+    },
 }
 
 /// A board can offer a single pending attempt. A token never escapes load.
@@ -106,6 +109,7 @@ pub trait Control<D: ReadBlocks> {
     fn inspect(
         &mut self,
         disk: &mut D,
+        source: &BootSource<'_>,
         signed: &[u8; SIZE],
         policy: &Policy<'_>,
     ) -> Result<Admission<Self::Token>, D::Error>;
@@ -124,6 +128,7 @@ impl<D: ReadBlocks> Control<D> for ReadOnly {
     fn inspect(
         &mut self,
         _: &mut D,
+        _: &BootSource<'_>,
         _: &[u8; SIZE],
         _: &Policy<'_>,
     ) -> Result<Admission<Self::Token>, D::Error> {
@@ -139,8 +144,6 @@ impl<D: ReadBlocks> Control<D> for ReadOnly {
     }
 }
 
-pub const WATCHDOG_MS: u32 = 30_000;
-
 /// The same authenticated plan governs both candidates. Transport errors escape
 /// the loop immediately. A candidate failure releases its staging grant first.
 pub fn load<D: ReadBlocks, O>(
@@ -148,7 +151,6 @@ pub fn load<D: ReadBlocks, O>(
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     report: &mut Report,
-    state: Option<TrialState>,
     control: &mut impl Control<D>,
     mut check: impl FnMut(&mut D, Slot<'_>, Option<Bytes>) -> Result<Option<O>, D::Error>,
 ) -> Result<Option<O>, D::Error> {
@@ -167,13 +169,8 @@ pub fn load<D: ReadBlocks, O>(
             Admission::Skip(Reason::Override)
         } else if plan.bytes[16] == 1 {
             Admission::Ready
-        } else if state == Some(TrialState::AppTailV1)
-            && source.partition() == "APP"
-            && plan.bytes[17] == 1
-        {
-            control.inspect(disk, plan.bytes, policy)?
         } else {
-            Admission::Skip(Reason::Unavailable)
+            control.inspect(disk, source, plan.bytes, policy)?
         };
         // A pending ticket exists only in the staged tree. Failure drops
         // the checked entry, so it cannot reach Linux via a fallback.
@@ -185,12 +182,12 @@ pub fn load<D: ReadBlocks, O>(
                 }
                 report.reason(Reason::InvalidTrial);
             }
-            Admission::Pending(token) => {
-                if let Some(bytes) = report.pending(trial.record, WATCHDOG_MS) {
+            Admission::Pending { token, watchdog_ms } => {
+                if let Some(bytes) = report.pending(trial.record, watchdog_ms.get()) {
                     report.reason(Reason::InvalidTrial);
                     if let Some(target) = check(disk, trial, Some(bytes))? {
                         report.reason(Reason::Commit);
-                        let fallback = control.commit(disk, token, WATCHDOG_MS)?;
+                        let fallback = control.commit(disk, token, watchdog_ms.get())?;
                         report.reason(fallback.unwrap_or(Reason::Normal));
                         if fallback.is_none() {
                             return Ok(Some(target));

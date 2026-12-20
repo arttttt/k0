@@ -86,7 +86,7 @@ pub extern "C" fn simulate_trial(
         step: 0,
         fault: operation & 0xff,
     };
-    let Ok(mut store) = Store::open(&mut device, binding) else {
+    let Ok(mut store) = Store::open(&mut device, "K0STATE", binding) else {
         return 11;
     };
     match operation >> 8 {

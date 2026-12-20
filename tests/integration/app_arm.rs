@@ -12,10 +12,10 @@ use k0::{
     linux::chosen,
     loader::release::{
         Policy, plan,
-        report::Report,
+        report::{KitSource, Report},
         trial::{
             Kit, StateIo,
-            app::{self, AppTail},
+            app::{self, AppTail, Tail},
         },
     },
     storage::{Block, ReadBlocks},
@@ -35,6 +35,10 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 const APP: u32 = 2048;
+const MOCHA_TAIL: Tail<'static> = Tail {
+    partition: "APP",
+    watchdog_ms: core::num::NonZeroU32::new(30_000).unwrap(),
+};
 const LAST: u32 = 0x0747bfff;
 const VOLUME: usize = 64 * 2048;
 const STAGING: usize = 16 * 1024 * 1024;
@@ -46,6 +50,11 @@ const FLUSH_FAILED: u32 = 5;
 const MISSING_OPT_IN: u32 = 6;
 const LATE: u32 = 7;
 const READBACK_FAILED: u32 = 8;
+const OTHER_PORT: u32 = 9;
+const OTHER_TAIL: Tail<'static> = Tail {
+    partition: "OS-B",
+    watchdog_ms: core::num::NonZeroU32::new(12_000).unwrap(),
+};
 
 struct Disk<'a> {
     data: &'a mut [Block; VOLUME + 4],
@@ -111,6 +120,7 @@ impl StateIo for Disk<'_> {
 pub struct Exchange {
     data: [u8; 160],
     watchdog: [u32; 3],
+    signed: [u8; plan::SIZE],
 }
 
 #[inline(never)]
@@ -135,25 +145,56 @@ pub extern "C" fn simulate_trial(
         flushed: &Cell::new(false),
         readback: &readback,
     };
-    let source = BootSource::new("APP", "/kernels/plan.bin", None).unwrap();
+    // A second port exercises the same tail protocol. It has no K0BR v1
+    // mapping, so stop at admission before staging or consuming a ticket.
+    if op == OTHER_PORT {
+        use plan::{Admission, Control};
+        let source = BootSource::new(OTHER_TAIL.partition, "/boot/next", None).unwrap();
+        let mut control = AppTail {
+            tail: Some(MOCHA_TAIL),
+            watchdog: watchdog::Pair::new(op, &readback),
+        };
+        assert!(matches!(
+            control.inspect(&mut disk, &source, &config.signed, &policy),
+            Ok(Admission::Skip(_))
+        ));
+        control.tail = Some(OTHER_TAIL);
+        return match control.inspect(&mut disk, &source, &config.signed, &policy) {
+            Ok(Admission::Pending { watchdog_ms, .. }) => watchdog_ms.get(),
+            Ok(Admission::Skip(_)) => 0,
+            _ => panic!(),
+        };
+    }
+    let source = BootSource::new(MOCHA_TAIL.partition, "/kernels/plan.bin", None).unwrap();
     if matches!(op, CONFIRM | LATE) {
         let kit = Kit {
             archive: output[41..73].try_into().unwrap(),
             descriptor: output[73..105].try_into().unwrap(),
         };
         return u32::from(
-            app::confirm(&mut disk, &source, &policy, &output[..41], kit, op != LATE).unwrap(),
+            app::confirm(
+                &mut disk,
+                MOCHA_TAIL.partition,
+                &source,
+                &policy,
+                &output[..41],
+                kit,
+                op != LATE,
+            )
+            .unwrap(),
         );
     }
-    let mut report = Report::new(Profile::Dev, true);
-    let mut control = AppTail(watchdog::Pair::new(op, &readback));
+    let mut report = Report::new(Profile::Dev, Some(KitSource::EmmcApp));
     let state = (op != MISSING_OPT_IN).then_some(TrialState::AppTailV1);
+    let mut control = AppTail {
+        tail: state.map(|TrialState::AppTailV1| MOCHA_TAIL),
+        watchdog: watchdog::Pair::new(op, &readback),
+    };
     let result = plan::load(
         &mut disk,
         &source,
         &policy,
         &mut report,
-        state,
         &mut control,
         |disk, slot, result| {
             let mut record = [0; 512];
@@ -199,6 +240,6 @@ pub extern "C" fn simulate_trial(
         }
     };
     output.copy_from_slice(&bytes);
-    config.watchdog = control.0.snapshot();
+    config.watchdog = control.watchdog.snapshot();
     config.watchdog[2]
 }

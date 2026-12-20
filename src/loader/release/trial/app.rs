@@ -1,4 +1,4 @@
-//! Single-attempt APP tail. Only model disks implement StateIo.
+//! Single-attempt partition tail. Only model disks implement StateIo.
 use super::{Binding, Kit, Policy, Record, StateIo, Ticket, crc32, gpt, plan};
 use crate::{
     config::source::BootSource,
@@ -20,10 +20,22 @@ pub trait Watchdog {
     fn arm(&mut self, period_ms: u32) -> bool;
 }
 
-pub struct AppTail<W>(pub W);
+/// Only a port may grant access to this partition's reserved tail.
+/// A signed plan alone cannot opt in or choose where to write.
+#[derive(Clone, Copy)]
+pub struct Tail<'a> {
+    pub partition: &'a str,
+    pub watchdog_ms: core::num::NonZeroU32,
+}
+
+pub struct AppTail<'a, W> {
+    pub tail: Option<Tail<'a>>,
+    pub watchdog: W,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Pending {
+pub struct Pending<'a> {
+    partition: &'a str,
     binding: Binding,
     sectors: [u32; 2],
 }
@@ -60,8 +72,12 @@ impl Phase {
     }
 }
 
-fn locate<D: ReadBlocks>(disk: &mut D, binding: Binding) -> Result<Option<Pending>, D::Error> {
-    let mut part = match gpt::open(disk, "APP") {
+fn locate<'a, D: ReadBlocks>(
+    disk: &mut D,
+    partition: &'a str,
+    binding: Binding,
+) -> Result<Option<Pending<'a>>, D::Error> {
+    let mut part = match gpt::open(disk, partition) {
         Ok(part) => part,
         Err(gpt::Error::Io(e)) => return Err(e),
         _ => return Ok(None),
@@ -80,12 +96,13 @@ fn locate<D: ReadBlocks>(disk: &mut D, binding: Binding) -> Result<Option<Pendin
         _ => return Ok(None),
     }
     Ok(Some(Pending {
+        partition,
         binding,
         sectors: [start, start + TAIL_SECTORS / 2],
     }))
 }
 
-impl Pending {
+impl Pending<'_> {
     fn phase<D: ReadBlocks>(&self, disk: &mut D) -> Result<Option<Phase>, D::Error> {
         use Phase::*;
         let [a, b] = self.sectors;
@@ -113,7 +130,9 @@ impl Pending {
             Phase::Spent => (Phase::Fresh, self.sectors[1]),
             Phase::Confirmed => (Phase::Spent, self.sectors[0]),
         };
-        if locate(disk, self.binding)? != Some(*self) || self.phase(disk)? != Some(before) {
+        if locate(disk, self.partition, self.binding)? != Some(*self)
+            || self.phase(disk)? != Some(before)
+        {
             return Ok(false);
         }
         disk.write_record(lba, &next.encode(self.binding))?;
@@ -122,24 +141,38 @@ impl Pending {
     }
 }
 
-impl<D: StateIo, W: Watchdog> Control<D> for AppTail<W> {
-    type Token = Pending;
+fn single_attempt(
+    signed: &[u8; plan::SIZE],
+    policy: &Policy<'_>,
+    partition: &str,
+) -> Option<Binding> {
+    Binding::from_plan(signed, policy, partition).filter(|b| b.limit == 1)
+}
+
+impl<'a, D: StateIo, W: Watchdog> Control<D> for AppTail<'a, W> {
+    type Token = Pending<'a>;
     fn inspect(
         &mut self,
         disk: &mut D,
+        source: &BootSource<'_>,
         signed: &[u8; plan::SIZE],
         policy: &Policy<'_>,
-    ) -> Result<Admission<Pending>, D::Error> {
+    ) -> Result<Admission<Self::Token>, D::Error> {
         let unavailable = Admission::Skip(Reason::Unavailable);
-        let Some(binding) = Binding::from_plan(signed, policy, "APP").filter(|b| b.limit == 1)
-        else {
+        let Some(tail) = self.tail.filter(|t| t.partition == source.partition()) else {
             return Ok(unavailable);
         };
-        let Some(token) = locate(disk, binding)? else {
+        let Some(binding) = single_attempt(signed, policy, tail.partition) else {
+            return Ok(unavailable);
+        };
+        let Some(token) = locate(disk, tail.partition, binding)? else {
             return Ok(unavailable);
         };
         Ok(match token.phase(disk)? {
-            Some(Phase::Fresh) if self.0.ready() => Admission::Pending(token),
+            Some(Phase::Fresh) if self.watchdog.ready() => Admission::Pending {
+                token,
+                watchdog_ms: tail.watchdog_ms,
+            },
             Some(Phase::Fresh) => Admission::Skip(Reason::Watchdog),
             Some(Phase::Spent) => Admission::Skip(Reason::Exhausted),
             Some(Phase::Confirmed) => Admission::Ready,
@@ -150,13 +183,13 @@ impl<D: StateIo, W: Watchdog> Control<D> for AppTail<W> {
     fn commit(
         &mut self,
         disk: &mut D,
-        token: Pending,
+        token: Self::Token,
         period_ms: u32,
     ) -> Result<Option<Reason>, D::Error> {
         if !token.advance(disk, Phase::Spent)? {
             return Ok(Some(Reason::Commit));
         }
-        Ok((!self.0.arm(period_ms)).then_some(Reason::Watchdog))
+        Ok((!self.watchdog.arm(period_ms)).then_some(Reason::Watchdog))
     }
 }
 
@@ -164,17 +197,18 @@ impl<D: StateIo, W: Watchdog> Control<D> for AppTail<W> {
 /// active signed plan so a ticket cannot confirm a superseded installation.
 pub fn confirm<D: StateIo>(
     disk: &mut D,
+    partition: &str,
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     ticket: &[u8],
     running: Kit,
     healthy_before_deadline: bool,
 ) -> Result<bool, D::Error> {
-    if !healthy_before_deadline || source.partition() != "APP" {
+    if !healthy_before_deadline || source.partition() != partition {
         return Ok(false);
     }
     let mut raw = [0; plan::SIZE];
-    let mut part = match gpt::open(disk, "APP") {
+    let mut part = match gpt::open(disk, partition) {
         Ok(p) => p,
         Err(gpt::Error::Io(e)) => return Err(e),
         _ => return Ok(false),
@@ -184,7 +218,7 @@ pub fn confirm<D: StateIo>(
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
         _ => return Ok(false),
     }
-    let Some(binding) = Binding::from_plan(&raw, policy, "APP") else {
+    let Some(binding) = single_attempt(&raw, policy, partition) else {
         return Ok(false);
     };
     let expected = Ticket(Record {
@@ -193,10 +227,10 @@ pub fn confirm<D: StateIo>(
         confirmed: false,
     })
     .chosen();
-    if binding.limit != 1 || ticket != expected || binding.trial != running {
+    if ticket != expected || binding.trial != running {
         return Ok(false);
     }
-    let Some(state) = locate(disk, binding)? else {
+    let Some(state) = locate(disk, partition, binding)? else {
         return Ok(false);
     };
     state.advance(disk, Phase::Confirmed)

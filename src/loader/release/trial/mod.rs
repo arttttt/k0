@@ -111,9 +111,9 @@ pub struct Store<'a, D> {
     binding: Binding,
 }
 impl<'a, D: StateIo> Store<'a, D> {
-    /// Dedicated synthetic partition, never the APP filesystem.
-    pub fn open(disk: &'a mut D, binding: Binding) -> Result<Self, Error<D::Error>> {
-        let part = gpt::open(disk, "K0STATE").map_err(Error::Partition)?;
+    /// The model supplies a dedicated partition outside the kit filesystem.
+    pub fn open(disk: &'a mut D, label: &str, binding: Binding) -> Result<Self, Error<D::Error>> {
+        let part = gpt::open(disk, label).map_err(Error::Partition)?;
         if part.sectors() < 2 {
             return Err(Error::Geometry);
         }

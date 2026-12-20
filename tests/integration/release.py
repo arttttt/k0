@@ -89,9 +89,9 @@ def make_volume(tmp, *, sectors=SECTORS):
     return bytearray(path.read_bytes())
 
 
-def tables(sectors=SECTORS):
-    # One sector of entries. Resize APP and refresh both table and header CRCs.
-    blocks = gpt(4, False, False, "APP")
+def tables(sectors=SECTORS, label="APP"):
+    # One sector of entries. Resize the partition and refresh both CRCs.
+    blocks = gpt(4, False, False, label)
     for lba in (1, 0x0747bfff):
         header = blocks[lba]
         entries = blocks[struct.unpack_from("<Q", header, 72)[0]]

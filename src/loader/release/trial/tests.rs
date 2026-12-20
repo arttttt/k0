@@ -14,6 +14,7 @@ const BINDING: Binding = Binding {
         descriptor: [2; 32],
     },
 };
+const STATE: &str = "K0STATE";
 const FIRST: usize = 8;
 const LAST: usize = 45;
 const SECTORS: usize = 64;
@@ -44,7 +45,7 @@ impl Disk {
         entry[16] = 2;
         entry[32] = FIRST as u8;
         entry[40] = LAST as u8;
-        for (i, c) in b"K0STATE".iter().enumerate() {
+        for (i, c) in STATE.as_bytes().iter().enumerate() {
             entry[56 + i * 2] = *c;
         }
         for (here, peer, table) in [(1, 63, 2), (63, 1, 62)] {
@@ -77,7 +78,7 @@ impl Disk {
             step: 0,
             torn: false,
         };
-        Store::open(&mut disk, BINDING)
+        Store::open(&mut disk, STATE, BINDING)
             .unwrap()
             .initialize_new_generation()
             .unwrap();
@@ -141,14 +142,14 @@ fn cut_at_every_read_write_and_flush_reopens_the_resulting_bytes() {
             disk.step = 0;
             disk.cut = Some(cut);
             disk.torn = torn;
-            let result = Store::open(&mut disk, BINDING).and_then(|mut s| {
+            let result = Store::open(&mut disk, STATE, BINDING).and_then(|mut s| {
                 s.select(Some(BINDING.trial), true, || panic!("armed on failure"))
             });
             assert!(result.is_err());
             disk.cut = None;
             let mut entries = 0;
             for _ in 0..4 {
-                let mut s = Store::open(&mut disk, BINDING).unwrap();
+                let mut s = Store::open(&mut disk, STATE, BINDING).unwrap();
                 match s.select(Some(BINDING.trial), true, || true).unwrap() {
                     Choice::Trial(_) => entries += 1,
                     Choice::Working => break,
@@ -169,7 +170,7 @@ fn cut_at_every_read_write_and_flush_reopens_the_resulting_bytes() {
 #[test]
 fn only_the_verified_current_ticket_can_be_confirmed() {
     let mut disk = Disk::new();
-    let mut store = Store::open(&mut disk, BINDING).unwrap();
+    let mut store = Store::open(&mut disk, STATE, BINDING).unwrap();
     assert_eq!(store.initialize_new_generation(), Err(Error::Stale));
     for (kit, ready) in [(None, true), (Some(BINDING.trial), false)] {
         assert_eq!(store.select(kit, ready, || panic!()), Ok(Choice::Working));
@@ -206,7 +207,7 @@ fn only_the_verified_current_ticket_can_be_confirmed() {
         .unwrap();
     disk.file.write_all(&[0; 512]).unwrap();
     let before = disk.snapshot();
-    let mut store = Store::open(&mut disk, BINDING).unwrap();
+    let mut store = Store::open(&mut disk, STATE, BINDING).unwrap();
     assert_eq!(
         store.select(Some(BINDING.trial), true, || panic!()),
         Ok(Choice::Working)
@@ -242,7 +243,7 @@ fn confirmation_survives_only_if_both_records_commit() {
     for cut in 1..=12 {
         for torn in [false, true] {
             let mut disk = Disk::new();
-            let mut store = Store::open(&mut disk, BINDING).unwrap();
+            let mut store = Store::open(&mut disk, STATE, BINDING).unwrap();
             let Choice::Trial(ticket) = store.select(Some(BINDING.trial), true, || true).unwrap()
             else {
                 panic!()
@@ -251,7 +252,7 @@ fn confirmation_survives_only_if_both_records_commit() {
             disk.step = 0;
             disk.cut = Some(cut);
             disk.torn = torn;
-            let outcome = Store::open(&mut disk, BINDING)
+            let outcome = Store::open(&mut disk, STATE, BINDING)
                 .and_then(|mut s| s.confirm(&ticket.chosen(), BINDING.trial, true));
             assert!(outcome.is_err());
             disk.cut = None;
@@ -264,7 +265,7 @@ fn confirmation_survives_only_if_both_records_commit() {
             let committed = [FIRST, LAST]
                 .iter()
                 .all(|i| bytes[i * 512..(i + 1) * 512] == confirmed);
-            let mut reopened = Store::open(&mut disk, BINDING).unwrap();
+            let mut reopened = Store::open(&mut disk, STATE, BINDING).unwrap();
             assert_eq!(
                 reopened
                     .select(Some(BINDING.trial), false, || panic!())
@@ -298,7 +299,7 @@ fn permanent_first_write_failure_terminates_each_boot_in_recovery() {
     for _ in 0..8 {
         disk.step = 0;
         disk.cut = Some(7);
-        let mut store = Store::open(&mut disk, BINDING).unwrap();
+        let mut store = Store::open(&mut disk, STATE, BINDING).unwrap();
         assert_eq!(
             store.select(Some(BINDING.trial), true, || panic!()),
             Err(Error::Write(()))

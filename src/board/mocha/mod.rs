@@ -14,6 +14,8 @@ mod pins;
 mod args;
 #[cfg(feature = "verify")]
 mod release;
+#[cfg(feature = "split")]
+mod reporting;
 #[cfg(feature = "verify")]
 mod tree;
 
@@ -57,6 +59,8 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             use k0::{drivers::Timer, probe::Trace};
 
             let mut inputs = _inputs;
+            #[cfg(feature = "split")]
+            let mut report = reporting::for_request(&inputs)?;
             if inputs.verification.is_none() && inputs.probe.trace.is_none() {
                 return Ok(Destination::Embedded);
             }
@@ -92,17 +96,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 #[cfg(feature = "handoff")]
                 let recovery = inputs.recovery;
                 #[cfg(feature = "split")]
-                let (output, embedded, mut report) = {
-                    let profile = inputs
-                        .verification
-                        .as_ref()
-                        .map(|r| r.profile)
-                        .unwrap_or_default();
-                    let output = inputs.boot_result.take();
-                    let report =
-                        k0::loader::release::report::Report::new(profile, output.is_some());
-                    (output, _ram.embedded, report)
-                };
+                let (output, embedded) = (inputs.boot_result.take(), _ram.embedded);
                 let destination = (|| {
                     #[cfg(feature = "sd")]
                     if inputs.device == k0::config::request::BootDevice::Sd {
