@@ -175,7 +175,7 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
             return Err(Error::NotReady);
         }
         let old = self.state().map_err(|_| Error::NotReady)?;
-        if self.io.read(AUTO_CAL_CONFIG) & super::pads::CAL_ENABLE == 0 {
+        if !self.pads.ready(self.io) {
             return Err(Error::NotReady);
         }
         let source = car::PLLP_OUT0_HZ / divider;
@@ -265,10 +265,14 @@ mod tests {
     struct Bank {
         regs: std::cell::RefCell<std::collections::BTreeMap<usize, u32>>,
         drop_next: Cell<Option<usize>>,
+        calibrating: Cell<bool>,
     }
 
     impl Registers for Bank {
         fn read(&self, reg: usize) -> u32 {
+            if reg == AUTO_CAL_STATUS && self.calibrating.replace(false) {
+                return super::super::pads::ACTIVE;
+            }
             *self.regs.borrow().get(&reg).unwrap_or(&0)
         }
 
@@ -276,6 +280,9 @@ mod tests {
             if self.drop_next.get() == Some(reg) {
                 self.drop_next.set(None);
             } else {
+                if reg == AUTO_CAL_CONFIG && value & super::super::pads::START != 0 {
+                    self.calibrating.set(true);
+                }
                 self.regs.borrow_mut().insert(reg, value);
             }
         }
@@ -334,6 +341,8 @@ mod tests {
                     timing: Timing::Hs200,
                     hz: RATE,
                 };
+                assert_eq!(phy.activate(setting), Err(Error::NotReady));
+                phy.prepare().unwrap();
                 let fail_once = || {
                     let bank = if reg == car::SDMMC4_SOURCE {
                         &*port.car

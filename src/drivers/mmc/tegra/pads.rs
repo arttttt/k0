@@ -9,11 +9,11 @@ pub(super) const AUTO_CAL_STATUS: usize = 0x1ec;
 const POWER: u32 = 1 << 31;
 const VREF: u32 = 0xf;
 pub(super) const VREF_DEFAULT: u32 = 7;
-const START: u32 = 1 << 31;
+pub(super) const START: u32 = 1 << 31;
 const OVERRIDE: u32 = 1 << 30;
 pub(super) const CAL_ENABLE: u32 = 1 << 29;
 const SLEW_OVERRIDE: u32 = 1 << 28;
-const ACTIVE: u32 = 1 << 31;
+pub(super) const ACTIVE: u32 = 1 << 31;
 const STEP: u32 = 7 << 16;
 const STEP_1_US: u32 = 1 << 16;
 const OFFSETS: u32 = 0x7f7f;
@@ -69,6 +69,13 @@ impl Pads {
 
     pub(super) fn busy(&self, io: &impl Registers) -> bool {
         self.saved.get().is_some() && io.read(AUTO_CAL_STATUS) & ACTIVE != 0
+    }
+
+    pub(super) fn ready(&self, io: &impl Registers) -> bool {
+        self.saved.get().is_some()
+            && !self.failed.get()
+            && io.read(AUTO_CAL_CONFIG) & CAL_ENABLE != 0
+            && valid_codes(io.read(AUTO_CAL_STATUS))
     }
 
     pub(super) fn available(&self, io: &impl Registers, profile: Calibration) -> bool {

@@ -270,8 +270,10 @@ comparator and triggers calibration with offsets 2/2. It waits at most
 and then clear, checks the configuration and four nonzero, nonsaturated
 codes, then powers down the comparator. Missing that pulse rejects the
 transition. An enabled engine with the same profile also gets a fresh
-cycle. Conflicting profiles, periodic calibration, overrides and busy
-hardware rule out this path.
+cycle. For a live engine, the voltage reference and offsets must match
+the board. A fresh code measured with different settings cannot serve
+the original profile after handoff. A disabled engine requires no such
+match. Periodic calibration, overrides and busy hardware rule out this path.
 
 On exit k0 restores and checks the writable controls. Generated codes
 are read-only. They remain refreshed for an enabled profile and have

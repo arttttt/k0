@@ -897,7 +897,7 @@ that the corresponding measurement was skipped.
 | 26–29 | Final present state, clock, end time, initial auto-command status and host control 2 |
 | 30–34 with `--display` | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
 | 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, requested sector count, stack watermark in bytes for full member reads |
-| 29–39 with passive storage and fixed PLLP | GMA drive control, pinmux for CLK, CMD, DAT0 through DAT7 |
+| 29–39 with passive storage, fixed PLLP and SDMMC4 source 0x0e | GMA drive control, pinmux for CLK, CMD, DAT0 through DAT7 |
 | 35–39 with only a sector read | Calibration stage, pad control, config, status and elapsed microseconds before restoration |
 | 35–39 with partition probe | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
 
