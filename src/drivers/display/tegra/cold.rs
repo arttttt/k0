@@ -36,6 +36,34 @@ pub enum Light {
     Unknown,
 }
 
+/// A fresh frame was observed on this head. The event stays latched
+/// during the callback, so the light owner can check it again after EN.
+pub struct FrameEnd<'a, R>(&'a R);
+
+impl<R: Registers> FrameEnd<'_, R> {
+    pub fn confirmed(&self) -> bool {
+        self.0.read(STATUS) & WATCH == FRAME_END
+    }
+}
+
+/// Call after verifying the active bank on an exclusively owned DC.
+/// A stale event, timeout or underflow cannot produce a FrameEnd.
+pub fn after_frame<R: Registers>(
+    dc: &R,
+    timer: &impl Timer,
+    on_frame: impl FnOnce(FrameEnd<'_, R>) -> Light,
+) -> Result<Light, Error> {
+    dc.write(STATUS, FRAME_END);
+    if dc.read(STATUS) & WATCH != 0 || !timer.wait(|| dc.read(STATUS) & WATCH != 0) {
+        return Err(Error::Frame);
+    }
+    let frame = FrameEnd(dc);
+    if !frame.confirmed() {
+        return Err(Error::Frame);
+    }
+    Ok(on_frame(frame))
+}
+
 fn pack(horizontal: u16, vertical: u16) -> u32 {
     u32::from(vertical) << 16 | u32::from(horizontal)
 }
@@ -139,13 +167,13 @@ pub fn idle(dc: &impl Registers) -> bool {
 
 /// The pair must be in video mode. Call the light owner only after a fresh
 /// frame end. StopUnconfirmed and LightUnconfirmed prohibit reuse of RAM.
-pub fn present(
-    dc: &mut impl Registers,
+pub fn present<R: Registers>(
+    dc: &mut R,
     timer: &impl Timer,
     mode: Mode,
     shift: u8,
     frame: &Frame<'_>,
-    on_frame: impl FnOnce() -> Light,
+    on_frame: impl FnOnce(FrameEnd<'_, R>) -> Light,
 ) -> Result<(), Error> {
     let setup = Setup::new(
         mode,
@@ -158,11 +186,11 @@ pub fn present(
     run(dc, timer, setup, on_frame)
 }
 
-fn run(
-    dc: &impl Registers,
+fn run<R: Registers>(
+    dc: &R,
     timer: &impl Timer,
     setup: Setup,
-    on_frame: impl FnOnce() -> Light,
+    on_frame: impl FnOnce(FrameEnd<'_, R>) -> Light,
 ) -> Result<(), Error> {
     if !idle(dc) {
         return Err(Error::Occupied);
@@ -188,20 +216,12 @@ fn run(
     let result = if !latched {
         Err(Error::Activate)
     } else {
-        // Discard any event that arrived before the active-bank check.
-        dc.write(STATUS, FRAME_END);
-        if dc.read(STATUS) & WATCH == 0
-            && timer.wait(|| dc.read(STATUS) & WATCH != 0)
-            && dc.read(STATUS) & WATCH == FRAME_END
-        {
-            match on_frame() {
-                Light::Unknown => return Err(Error::LightUnconfirmed),
-                Light::FailedOff => Err(Error::Light),
-                Light::Off if dc.read(STATUS) & FAULT != 0 => Err(Error::Frame),
-                Light::Off => Ok(()),
-            }
-        } else {
-            Err(Error::Frame)
+        match after_frame(dc, timer, on_frame) {
+            Err(error) => Err(error),
+            Ok(Light::Unknown) => return Err(Error::LightUnconfirmed),
+            Ok(Light::FailedOff) => Err(Error::Light),
+            Ok(Light::Off) if dc.read(STATUS) & FAULT != 0 => Err(Error::Frame),
+            Ok(Light::Off) => Ok(()),
         }
     };
     dc.write(CMD, 0);
@@ -333,7 +353,8 @@ mod tests {
             }
             let setup = Setup::new(MODE, 1, 512, 256, 0x8400_0000).unwrap();
             let mut seen = false;
-            let result = run(&dc, &Tick(Cell::new(0)), setup, || {
+            let result = run(&dc, &Tick(Cell::new(0)), setup, |frame| {
+                assert!(frame.confirmed());
                 seen = true;
                 let a = dc.active.borrow();
                 assert_eq!(a[0x409], 0x0800_0600);

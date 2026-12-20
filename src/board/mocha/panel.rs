@@ -5,7 +5,7 @@ use k0::drivers::{
     Registers, Timer,
     backlight::lp8556,
     display::panel::sharp::lq079l1sx01::{PowerResources, commands::Cabc},
-    display::tegra::cold::Light,
+    display::tegra::cold::{FrameEnd, Light},
     gpio::tegra::Outputs,
     i2c::Bus,
     pmic::palmas::{self, Grant, Ldo, Level, Palmas, Rail, Requirements},
@@ -315,6 +315,7 @@ impl<G: Registers, M: Registers> Backlight<'_, '_, G, M> {
     #[must_use]
     pub fn on_frame(
         &mut self,
+        frame: FrameEnd<'_, impl Registers>,
         bus: &mut impl Bus,
         timer: &impl Timer,
         pwm: lp8556::Pwm,
@@ -325,7 +326,7 @@ impl<G: Registers, M: Registers> Backlight<'_, '_, G, M> {
         if !off() {
             return Light::Unknown;
         }
-        if pwm != lp8556::Pwm::HeldHigh {
+        if pwm != lp8556::Pwm::HeldHigh || !frame.confirmed() {
             return Light::FailedOff;
         }
         // Linux lp855x_bl.c waits 1–2 ms after enabling this supply.
@@ -336,7 +337,7 @@ impl<G: Registers, M: Registers> Backlight<'_, '_, G, M> {
         {
             return Light::Unknown;
         }
-        let shown = match lp8556::enable(bus, timer, BACKLIGHT, pwm, || true) {
+        let shown = match lp8556::enable(bus, timer, BACKLIGHT, pwm, || frame.confirmed()) {
             Ok(light) => {
                 let completed = hold();
                 if light.disable().is_err() {

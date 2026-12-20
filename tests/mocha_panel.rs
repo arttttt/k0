@@ -194,9 +194,17 @@ fn command_cycle_releases_only_the_panel_supplies() {
     assert_eq!(right.first_column(), u32::from(MODE.width) / 2);
     // The DC model separately checks that only a new frame-end invokes this callback.
     let mut device = backlight::Device::new(events.clone());
-    events.push(FrameEnd);
+    let mut dc = backlight::FrameEvents::default();
+    dc.timeline = events.clone();
     assert!(matches!(
-        gate.on_frame(&mut device, &clock, Pwm::HeldHigh, || true),
+        k0::drivers::display::tegra::cold::after_frame(&dc, &clock, |frame| gate.on_frame(
+            frame,
+            &mut device,
+            &clock,
+            Pwm::HeldHigh,
+            || true
+        ))
+        .unwrap(),
         Light::Off
     ));
     assert_eq!(device.brightness, 0);

@@ -1,6 +1,41 @@
 //! LP8556 register model, independent Mocha DTS expectations.
 use super::*;
-use k0::drivers::i2c::Bus;
+use k0::drivers::{Registers, display::tegra::cold, i2c::Bus};
+
+const DC_INT_STATUS: usize = 4 * 0x037;
+const FRAME_END: u32 = 1 << 1;
+const UNDERFLOW: u32 = 1 << 8;
+
+#[derive(Default)]
+pub struct FrameEvents {
+    pub timeline: Timeline,
+    polls: Cell<usize>,
+    stale: bool,
+    fault: bool,
+}
+
+impl Registers for FrameEvents {
+    fn read(&self, reg: usize) -> u32 {
+        assert_eq!(reg, DC_INT_STATUS);
+        let poll = self.polls.get();
+        self.polls.set(poll + 1);
+        if poll == 0 && !self.stale {
+            return 0;
+        }
+        if poll == 1 {
+            self.timeline.push(Event::FrameEnd);
+        }
+        if self.fault {
+            FRAME_END | UNDERFLOW
+        } else {
+            FRAME_END
+        }
+    }
+    fn write(&self, reg: usize, value: u32) {
+        assert_eq!((reg, value), (DC_INT_STATUS, FRAME_END));
+        self.polls.set(0);
+    }
+}
 
 const ADDRESS: u8 = 0x2c;
 const BRT: u8 = 0;
@@ -79,14 +114,46 @@ fn no_pwm_leaves_gate_low_and_a_failed_blank_blocks_power_down() {
     let (mut lines, mut gate) = power.split();
     let panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
     let mut device = Device::new(Timeline::default());
+    for (stale, fault) in [(true, false), (false, true)] {
+        let dc = FrameEvents {
+            stale,
+            fault,
+            ..FrameEvents::default()
+        };
+        assert!(matches!(
+            cold::after_frame(&dc, &clock, |frame| gate.on_frame(
+                frame,
+                &mut device,
+                &clock,
+                Pwm::HeldHigh,
+                || panic!()
+            )),
+            Err(cold::Error::Frame)
+        ));
+    }
+    let dc = FrameEvents::default();
     assert!(matches!(
-        gate.on_frame(&mut device, &clock, Pwm::Unknown, || panic!()),
+        cold::after_frame(&dc, &clock, |frame| gate.on_frame(
+            frame,
+            &mut device,
+            &clock,
+            Pwm::Unknown,
+            || panic!()
+        ))
+        .unwrap(),
         Light::FailedOff
     ));
     device.events.expect(&[]);
     device.stuck = true;
     assert!(matches!(
-        gate.on_frame(&mut device, &clock, Pwm::HeldHigh, || true),
+        cold::after_frame(&dc, &clock, |frame| gate.on_frame(
+            frame,
+            &mut device,
+            &clock,
+            Pwm::HeldHigh,
+            || true
+        ))
+        .unwrap(),
         Light::Unknown
     ));
     assert_ne!(device.brightness, 0);
