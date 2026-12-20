@@ -60,6 +60,8 @@ class FastCard(release.Card):
         reg = off - 0x600
         if reg in (VENDOR_CLOCK, VENDOR_MISC):
             assert not self.word(0x2c) & 4 and size == 4
+            if self.name == "cleanup-error" and reg == VENDOR_MISC and not value:
+                return
             self.put(reg, value)
             return
         super().write(cpu, off, size, value, data)
@@ -160,6 +162,10 @@ class FastCard(release.Card):
             expected.add((0, 0, LEGACY))
             assert self.commands.count(18) > 1 and self.changes.count((TIMING, 2)) == 1
         assert self.bus == expected, (self.name, self.bus, self.changes, self.sources)
+        if self.name == "cleanup-error":
+            assert self.sources == [8, 14, 14] and self.word(VENDOR_MISC) != 0
+            assert self.commands.count(0) == 1
+            return self.reads
         assert not self.power and not self.high_speed and not self.width
         assert self.source() == 14 and self.word(VENDOR_CLOCK) == INHERITED
         assert self.word(VENDOR_MISC) == 0 and self.word(0x3c) == 4 << 16
@@ -200,6 +206,8 @@ def run(tmp, control):
     def boot(name, expected, signed=None):
         print(f"Testing {name}", flush=True)
         role, reason, case = (1, 0, "valid") if signed else (0, 2, "bad-plan")
+        if name == "cleanup-error":
+            reason = 3
         result = v2_result(boot_result(signed, role, reason, kernel))
         normal_boot.exercise(tmp, pair, working.image, disk, case, None, split=True,
                              full=True, result=result, model=FastCard(disk, name, expected))
@@ -217,9 +225,12 @@ def run(tmp, control):
     disk = release.make_volume(tmp, sectors=131072)
     boot("four", (WIDTH4, 2, HS))
     boot("retained", (WIDTH8, 2, HS))
+    boot("cleanup-error", (WIDTH8, 2, HS))
     for name in ("over-budget", "no-window", "switch-error"):
         boot(name, (WIDTH8, 1, DDR))
     boot("uncalibrated", (0, 0, LEGACY))
+    configure("mmc-ddr-1_8v")
+    boot("ddr", (WIDTH8, 1, DDR))
     configure("no-1-8-v")
     boot("no-18", (0, 0, LEGACY))
 

@@ -255,6 +255,102 @@ fn sweep(mut sample: impl FnMut(u8) -> Result<bool, Error>) -> Result<(), Error>
 mod tests {
     use super::*;
 
+    #[derive(Default)]
+    struct Bank {
+        regs: std::cell::RefCell<std::collections::BTreeMap<usize, u32>>,
+        drop_next: Cell<Option<usize>>,
+    }
+
+    impl Registers for Bank {
+        fn read(&self, reg: usize) -> u32 {
+            *self.regs.borrow().get(&reg).unwrap_or(&0)
+        }
+
+        fn write(&self, reg: usize, value: u32) {
+            if self.drop_next.get() == Some(reg) {
+                self.drop_next.set(None);
+            } else {
+                self.regs.borrow_mut().insert(reg, value);
+            }
+        }
+    }
+
+    impl Port for Bank {
+        fn write8(&self, _: usize, _: u8) {
+            unreachable!()
+        }
+        fn write16(&self, _: usize, _: u16) {
+            unreachable!()
+        }
+    }
+
+    #[derive(Default)]
+    struct Counter(Cell<u32>);
+    impl Timer for Counter {
+        fn now(&self) -> u32 {
+            let time = self.0.get();
+            self.0.set(time + 1);
+            time
+        }
+    }
+
+    #[test]
+    fn lost_register_write_keeps_the_snapshot_until_all_registers_match() {
+        const PLLP_BASE: usize = 0xa0;
+        const PLLP_MISC: usize = 0xac;
+        const LOCK_DETECTION: u32 = 1 << 18;
+        const EBT_CLOCK: u32 = 0x0004_d00d;
+        const OFFSETS_18V: u16 = 0x0202;
+        const RATE: u32 = 81_600_000;
+        for reg in [car::SDMMC4_SOURCE, VENDOR_CLOCK, VENDOR_MISC] {
+            for restoring in [false, true] {
+                let mut io = Bank::default();
+                let mut car = Bank::default();
+                let timer = Counter::default();
+                car.write(PLLP_BASE, car::ENABLE | car::LOCK);
+                car.write(PLLP_MISC, LOCK_DETECTION);
+                car.write(car::SDMMC4_SOURCE, car::SDMMC_PLLP_51MHZ);
+                io.write(VENDOR_CLOCK, EBT_CLOCK);
+                io.write(PAD_CONTROL, VREF_DEFAULT);
+                io.write(AUTO_CAL_CONFIG, CAL_ENABLE | u32::from(OFFSETS_18V));
+                let wiring = Wiring {
+                    hs200_hz: RATE,
+                    calibration_offsets: OFFSETS_18V,
+                    ..Wiring::default()
+                };
+                let port = Sdmmc4::new(&mut io, &mut car, &timer, Width::Eight, wiring);
+                let phy = port.phy();
+                let setting = Setting {
+                    width: Width::Eight,
+                    timing: Timing::Hs200,
+                    hz: RATE,
+                };
+                let fail_once = || {
+                    let bank = if reg == car::SDMMC4_SOURCE {
+                        &*port.car
+                    } else {
+                        &*port.io
+                    };
+                    bank.drop_next.set(Some(reg));
+                };
+                if restoring {
+                    assert_eq!(phy.activate(setting), Ok(RATE));
+                    fail_once();
+                    assert_eq!(phy.restore(), Err(Error::Controller));
+                } else {
+                    fail_once();
+                    assert_eq!(phy.activate(setting), Err(Error::Controller));
+                }
+                assert!(port.saved.get().is_some());
+                assert_eq!(phy.restore(), Ok(()));
+                assert!(port.saved.get().is_none());
+                assert_eq!(port.car.read(car::SDMMC4_SOURCE), car::SDMMC_PLLP_51MHZ);
+                assert_eq!(port.read(VENDOR_CLOCK), EBT_CLOCK);
+                assert_eq!(port.read(VENDOR_MISC), 0);
+            }
+        }
+    }
+
     #[test]
     fn tap_window_respects_edges_and_rechecks_the_winner() {
         let mut last = 0;

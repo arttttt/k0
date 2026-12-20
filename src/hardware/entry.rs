@@ -65,6 +65,7 @@ impl<'a> EntryMemory<'a> {
     pub fn lend(&mut self) -> EntryMemory<'_> {
         EntryMemory {
             image: self.image,
+            #[cfg(feature = "split")]
             embedded: self.embedded,
             tree: self.tree.clone(),
             free: self.free.clone(),
