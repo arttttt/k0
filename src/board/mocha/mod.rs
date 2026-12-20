@@ -73,6 +73,8 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
 
             #[cfg(feature = "display")]
             let mut _ram = _ram;
+            #[cfg(feature = "logo")]
+            let mut held = None;
             #[cfg(feature = "display")]
             if inputs.display != k0::config::request::DisplayRequest::Off
                 || (inputs.probe.stage.is_none()
@@ -83,6 +85,8 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     &mut clocks,
                     &timer,
                     &mut _ram,
+                    #[cfg(feature = "logo")]
+                    &mut held,
                     inputs.display,
                     inputs.verification.is_some(),
                     trace.as_mut(),
@@ -153,6 +157,10 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     }
                     Destination::Embedded
                 })();
+                #[cfg(feature = "logo")]
+                if let Some(live) = held {
+                    display::retire(&mut clocks, &timer, live)?;
+                }
                 #[cfg(feature = "handoff")]
                 if recovery && matches!(destination, Destination::Embedded) {
                     clocks.request_bootloader();

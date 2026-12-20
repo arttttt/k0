@@ -4,7 +4,10 @@ use k0::{
     boot::Error,
     drivers::{
         Registers, Timer,
-        display::{Band, Frame, tegra::Display},
+        display::{
+            Band, Frame,
+            tegra::{Display, Scanout},
+        },
     },
     probe::Trace,
 };
@@ -20,10 +23,11 @@ const HEIGHT: u16 = SCREEN_HEIGHT - BOTTOM_MARGIN - TOP;
 const BLACK: u32 = u32::from_ne_bytes([0, 0, 0, 255]);
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rle"));
 
-pub(super) fn show<R: Registers, T: Timer>(
+pub(super) fn show<'a, R: Registers, T: Timer>(
     mut display: Display<'_, R, T>,
     translation: [u32; 3],
-    ram: &mut EntryMemory<'_>,
+    ram: &mut EntryMemory<'a>,
+    held: &mut Option<Scanout<'a>>,
     mut trace: Option<&mut Trace<'_>>,
 ) -> Result<u32, Error> {
     if let Some(t) = trace.as_deref_mut() {
@@ -34,7 +38,7 @@ pub(super) fn show<R: Registers, T: Timer>(
     if translation[2] != 0 || !physical_access() {
         return Ok(0);
     }
-    let report = display.show(super::memory::FRAMEBUFFER.start, TOP, || {
+    let (mut report, live) = display.present(super::memory::FRAMEBUFFER.start, TOP, || {
         let bands = [
             Band {
                 top: 0,
@@ -47,13 +51,20 @@ pub(super) fn show<R: Registers, T: Timer>(
                 runs: VERSION,
             },
         ];
-        let surface = ram.scratch_words(u32::from(WIDTH) * u32::from(HEIGHT), BLACK)?;
+        let surface = ram.scanout_words(u32::from(WIDTH) * u32::from(HEIGHT), BLACK)?;
         Frame::compose(WIDTH, HEIGHT, &bands, BLACK, surface)
     });
+    if let Some(live) = live {
+        if trace.is_some() {
+            display.probe(live, &mut report);
+        } else {
+            *held = Some(live);
+        }
+    }
     if let Some(t) = trace {
         t.presentation(&report);
     }
-    if report.stage != 0 && !report.restored {
+    if report.stage != 0 && held.is_none() && !report.restored {
         return Err(Error::Scanout);
     }
     Ok(report.stage)

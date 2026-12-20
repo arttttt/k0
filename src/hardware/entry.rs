@@ -22,6 +22,8 @@ pub struct EntryMemory<'a> {
     tree: Range<u32>,
     #[cfg(any(feature = "stage", feature = "logo"))]
     free: Option<Range<u32>>,
+    #[cfg(feature = "verify")]
+    archive_start: u32,
 }
 
 #[cfg(all(feature = "ext4", feature = "android"))]
@@ -36,20 +38,22 @@ impl EntryMemory<'_> {
 }
 
 #[cfg(feature = "logo")]
-impl EntryMemory<'_> {
-    /// Lend initialized, word-aligned storage without first clearing it to zero.
-    pub fn scratch_words(&mut self, count: u32, fill: u32) -> Option<&mut [u32]> {
+impl<'a> EntryMemory<'a> {
+    /// Carve a frame out of the high end of staging. The shortened grant
+    /// follows every subsequent loan, including archive and fallback reads.
+    pub fn scanout_words(&mut self, count: u32, fill: u32) -> Option<&'a mut [u32]> {
         use core::mem::MaybeUninit;
-        let window = self.free.as_ref()?;
+        let window = self.free.as_mut()?;
         let bytes = count.checked_mul(size_of::<u32>() as u32)?;
-        if count == 0 || bytes > window.end - window.start || !window.start.is_multiple_of(4) {
+        let start = window.end.checked_sub(bytes)?;
+        if count == 0 || start < window.start || !start.is_multiple_of(256) {
             return None;
         }
-        // SAFETY: prepare excluded every live input. The range is aligned,
-        // wholly inside the grant and exclusively borrowed until release.
-        let words = unsafe {
-            slice::from_raw_parts_mut(window.start as *mut MaybeUninit<u32>, count as usize)
-        };
+        window.end = start;
+        // SAFETY: prepare excluded every live input. This aligned range
+        // has been removed from the grant before creating its only slice.
+        let words =
+            unsafe { slice::from_raw_parts_mut(start as *mut MaybeUninit<u32>, count as usize) };
         super::arch::fill_words(words, fill)
     }
 }
@@ -64,6 +68,7 @@ impl<'a> EntryMemory<'a> {
             embedded: self.embedded,
             tree: self.tree.clone(),
             free: self.free.clone(),
+            archive_start: self.archive_start,
         }
     }
 
@@ -72,7 +77,10 @@ impl<'a> EntryMemory<'a> {
     #[cfg(feature = "verify")]
     pub fn archive(&mut self, size: u32) -> Option<&'a mut [u8]> {
         let window = self.free.as_mut()?;
-        let start = window.start.midpoint(window.end);
+        let start = self.archive_start;
+        if start < window.start || start > window.end {
+            return None;
+        }
         if size == 0 || size > window.end - start {
             return None;
         }
@@ -200,7 +208,7 @@ impl<'a> Firmware<'a> {
                 && live.iter().all(|r| {
                     r.end <= self.memory.staging.start || r.start >= self.memory.staging.end
                 }))
-            .then_some(self.memory.staging)
+            .then_some(self.memory.staging.clone())
         });
         let ram = EntryMemory {
             image: self.image,
@@ -209,6 +217,8 @@ impl<'a> Firmware<'a> {
             tree,
             #[cfg(any(feature = "stage", feature = "logo"))]
             free,
+            #[cfg(feature = "verify")]
+            archive_start: self.memory.staging.start.midpoint(self.memory.staging.end),
         };
         run(inputs, PeripheralAccess(()), ram, devices)
     }
