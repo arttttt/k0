@@ -113,6 +113,24 @@ enables the main module clocks. Panel read transactions enable LP clocks
 separately. The [ARM replay](../tests/integration/panel_state.py) combines
 the original CAR values with simulated host registers.
 
+On Mocha, RAM pair `3a762dac` at k0 `83879da` returned the following
+registers in 402 µs. The DSIA low-power gate was still off. Slot 37
+was 1 and slot 39 was `000c1600`. The control left all 40 slots blank.
+
+| Host | POWER | CONTROL | STATUS | GANGED | START | SIZE |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | 1 | `00103032` | 0 | 1 | 0 | `03000300` |
+| B | 1 | `00103032` | 0 | 1 | 768 | `03000300` |
+
+Both hosts used the expected 768-column halves. The matching logo test
+`93656004` reported a completed hold and restored window A. These pairs
+used the USB console kernel `7.3.9-smoke-c2de5df13fb4`. Its build manifest
+includes the DSI handoff and Sharp power patches linked below. The earlier
+kernel `7.3.9-smoke-28aeac512d33` lacked both. During the earlier test
+the firmware logo returned after k0, then the panel appeared gray despite
+Linux reporting an enabled connector. Check the visible console after
+handoff separately from the controller state.
+
 [Command preparation](../src/drivers/display/tegra/clocks.rs) still
 requires both LP clocks from PLLP at 68 MHz. Its target for two four-lane
 RGB888 links is three bits per lane per pixel. The DDR clock is half the
