@@ -1,7 +1,8 @@
 //! Identify an eMMC, then negotiate its volatile bus settings.
 use super::{Command, Error, Host, UserArea};
+use crate::storage::Block;
 #[cfg(test)]
-use crate::storage::{Block, ReadBlocks};
+use crate::storage::ReadBlocks;
 mod mode;
 pub use mode::*;
 
@@ -12,6 +13,53 @@ const HS_TIMING: usize = 185;
 const PARTITION_CONFIG: usize = 179;
 const DATA_SECTOR_SIZE: usize = 61;
 const SEC_COUNT: usize = 212;
+
+pub(super) fn read(host: &mut impl Host, mut lba: u32, blocks: &mut [Block]) -> Result<(), Error> {
+    // JESD84-B51 §6.6.7.1. A nonzero CMD23 count ends CMD18 at
+    // the card. Do not send CMD12 after a completed counted read.
+    let limit = host.max_blocks().clamp(1, u16::MAX as usize);
+    for batch in blocks.chunks_mut(limit) {
+        let count = batch.len() as u32;
+        if count == 1 {
+            host.command(Command::Read, lba, Some(&mut batch[0]))?;
+        } else {
+            host.command(Command::SetBlockCount, count, None)?;
+            host.multiple(lba, batch)?;
+            ready(host)?;
+        }
+        lba = lba.checked_add(count).ok_or(Error::OutOfRange)?;
+    }
+    Ok(())
+}
+
+/// Recover a possibly interrupted counted read. A last-block CRC can
+/// arrive after the card returned to TRAN. CMD12 is only legal in DATA.
+/// A missing status/stop response still gets one bounded CMD0 recovery.
+pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Error> {
+    const STATE: u32 = 0xf << 9;
+    const DATA: u32 = 5 << 9;
+    if pending {
+        let status = host.command(Command::Status, RCA, None);
+        if matches!(status,Ok(r1) if r1 & STATE == DATA) {
+            if host
+                .command(Command::Stop, 0, None)
+                .and_then(|_| ready(host))
+                .is_err()
+            {
+                host.restart()?;
+            } else {
+                host.identification_bus()?;
+            }
+        } else if status.is_err() {
+            host.restart()?;
+        } else {
+            host.identification_bus()?;
+        }
+    } else {
+        host.identification_bus()?;
+    }
+    initialize(host).map(|_| ())
+}
 
 pub(super) fn ready(host: &mut impl Host) -> Result<(), Error> {
     const READY_AND_STATE: u32 = 0x1f00;
@@ -128,7 +176,8 @@ pub(super) fn initialize(host: &mut impl Host) -> Result<Identity, Error> {
     host.delay(2000)?;
     let mut tries = 100;
     loop {
-        let ocr = host.command(OpCond, 0x40ff_8080, None)?;
+        const SECTOR_MODE_VOLTAGES: u32 = 0x40ff_8080;
+        let ocr = host.command(OpCond, SECTOR_MODE_VOLTAGES, None)?;
         if ocr & (1 << 31) != 0 {
             if (ocr >> 29) & 3 != 2 {
                 return Err(Error::Addressing);
@@ -157,6 +206,8 @@ impl<'a, H: EmmcHost> UserArea<'a, H> {
         Ok(Self {
             host,
             sectors: card.sectors,
+            counted: true,
+            failed: None,
         })
     }
 }

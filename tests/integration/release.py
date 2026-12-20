@@ -125,6 +125,7 @@ class Card:
         self.reg = bytearray(512)
         struct.pack_into("<II", self.reg, 0x28, 0xf20, 0xe0103)
         struct.pack_into("<I", self.reg, 0x3c, 4 << 16)
+        struct.pack_into("<I", self.reg, 0x100, 4 << 24)
         struct.pack_into("<I", self.reg, 0x40, (1 << 21) | (1 << 18))
 
     @property

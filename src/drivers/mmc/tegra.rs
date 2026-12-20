@@ -1,14 +1,34 @@
 //! Tegra124 SDHCI configuration. The port verifies the active CAR source.
 use super::{emmc::Width, sdhci::Slot};
-use crate::drivers::clock::tegra124::SDMMC_SOURCE_HZ;
+use crate::drivers::{Registers, clock::tegra124::SDMMC_SOURCE_HZ};
+const VENDOR_CLOCK: usize = 0x100;
+const TAP: u32 = 0xff << 16;
+const TRIM: u32 = 0x1f << 24;
+const SDR_TRIM: u32 = 4 << 24;
+pub const LEGACY_HZ: u32 = SDMMC_SOURCE_HZ / 8;
 
 /// Tegra124 uses the SDMMC clock divider for HS without HOST_CONTROL.HISPD.
 /// See the Tegra host driver's SDHCI_QUIRK_NO_HISPD_BIT.
-pub fn slot(width: Width, max_hz: u32) -> Slot {
+pub fn slot(io: &impl Registers, width: Width, max_hz: u32) -> Slot {
     Slot {
+        vendor_clock: io.read(VENDOR_CLOCK),
+        high_speed: false,
         source_hz: SDMMC_SOURCE_HZ,
         wired: width,
         max_hz,
         use_high_speed_bit: false,
     }
+}
+
+/// Tegra K1 TRM 29.7.2. Never change firmware pad calibration.
+/// Keep the established one-line /8 path on unknown delay settings.
+pub fn emmc(io: &impl Registers, width: Width, max_hz: u32) -> Slot {
+    let mut slot = slot(io, width, max_hz);
+    if slot.vendor_clock & (TAP | TRIM) == SDR_TRIM && super::sdhci::long_timeout(io) {
+        slot.high_speed = true;
+    } else {
+        slot.wired = Width::One;
+        slot.max_hz = slot.max_hz.min(LEGACY_HZ);
+    }
+    slot
 }

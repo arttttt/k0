@@ -47,11 +47,11 @@ pub trait Host {
     fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error>;
     fn delay(&self, us: u32) -> Result<(), Error>;
 
-    fn read_run(&mut self, lba: u32, blocks: &mut [Block]) -> Result<(), Error> {
-        for (i, block) in blocks.iter_mut().enumerate() {
-            self.command(Command::Read, lba + i as u32, Some(block))?;
-        }
-        Ok(())
+    fn max_blocks(&self) -> usize {
+        1
+    }
+    fn multiple(&mut self, _lba: u32, _blocks: &mut [Block]) -> Result<(), Error> {
+        Err(Error::NotReady)
     }
 }
 
@@ -59,6 +59,8 @@ pub trait Host {
 pub struct UserArea<'a, H> {
     host: &'a mut H,
     sectors: u32,
+    counted: bool,
+    failed: Option<Error>,
 }
 
 impl<H: Host> ReadBlocks for UserArea<'_, H> {
@@ -69,20 +71,29 @@ impl<H: Host> ReadBlocks for UserArea<'_, H> {
     }
 
     fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), Error> {
-        if lba >= self.sectors {
-            return Err(Error::OutOfRange);
-        }
-        self.host.command(Command::Read, lba, Some(out))?;
-        Ok(())
+        self.read_blocks(lba, core::slice::from_mut(out))
     }
+
     fn read_blocks(&mut self, lba: u32, blocks: &mut [Block]) -> Result<(), Error> {
         let left = self.sectors.checked_sub(lba).ok_or(Error::OutOfRange)?;
         if blocks.len() > left as usize {
             return Err(Error::OutOfRange);
         }
-        if !blocks.is_empty() {
-            self.host.read_run(lba, blocks)?;
+        if let Some(error) = self.failed {
+            return Err(error);
         }
-        Ok(())
+        let result = if self.counted {
+            emmc::read(self.host, lba, blocks)
+        } else {
+            blocks.iter_mut().enumerate().try_for_each(|(i, b)| {
+                let sector = lba.checked_add(i as u32).ok_or(Error::OutOfRange)?;
+                self.host
+                    .command(Command::Read, sector, Some(b))
+                    .map(|_| ())
+            })
+        };
+        // A failed transfer invalidates the entire range and this lease.
+        self.failed = result.err();
+        result
     }
 }

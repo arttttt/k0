@@ -60,7 +60,12 @@ pub fn identify<H: SdHost>(host: &mut H) -> Result<UserArea<'_, H>, Error> {
         return Err(Error::NotReady);
     }
     host.transfer_clock(DEFAULT_MAX_HZ)?;
-    Ok(UserArea { host, sectors })
+    Ok(UserArea {
+        host,
+        sectors,
+        counted: false,
+        failed: None,
+    })
 }
 
 #[cfg(test)]

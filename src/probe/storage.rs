@@ -225,6 +225,39 @@ impl Trace<'_> {
             return;
         };
         let status = transfer.status;
+        // A storage-only probe can use the unused display sample slots.
+        if self.0[12 * 9..20 * 9].chunks_exact(9).all(|s| s[0] == b'-') {
+            use crate::drivers::mmc::{
+                emmc::{Timing, Width},
+                sdhci::Cleanup,
+            };
+            if let Some(setting) = status.setting {
+                let lanes = match setting.width {
+                    Width::One => 1,
+                    Width::Four => 4,
+                    Width::Eight => 8,
+                };
+                self.record_many(
+                    12,
+                    [
+                        lanes,
+                        u32::from(setting.timing == Timing::HighSpeed),
+                        setting.hz,
+                        status.multiple,
+                    ],
+                );
+            }
+            if let Err(error) = transfer.result
+                && let Some(cleanup) = error.cleanup
+            {
+                let cause = match cleanup {
+                    Cleanup::Reset => 1,
+                    Cleanup::Card => 2,
+                    Cleanup::Controller => 3,
+                };
+                self.record_many(16, [cause, status.cleanup_command]);
+            }
+        }
         self.record(29, transfer.timing);
         self.record_many(
             21,

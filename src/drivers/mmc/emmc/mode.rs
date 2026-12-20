@@ -56,6 +56,9 @@ pub trait EmmcHost: Host {
     fn clock(&mut self, setting: Setting) -> Result<(), Error>;
     /// Restore the identification clock and one data line before a new CMD0.
     fn restart(&mut self) -> Result<(), Error>;
+    fn identification_bus(&mut self) -> Result<(), Error> {
+        self.restart()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

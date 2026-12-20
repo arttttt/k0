@@ -4,6 +4,8 @@ use crate::drivers::mmc::emmc::{EmmcHost, Limits, Setting, Timing, Width};
 
 #[derive(Clone, Copy)]
 pub struct Slot {
+    pub vendor_clock: u32,
+    pub high_speed: bool,
     pub source_hz: u32,
     pub wired: Width,
     pub max_hz: u32,
@@ -11,6 +13,7 @@ pub struct Slot {
 }
 
 const CAPABILITIES: usize = 0x40;
+const EIGHT_BIT: u32 = 1 << 18;
 const SUPPORTS_HIGH_SPEED: u32 = 1 << 21;
 const WIDE4: u32 = 1 << 1;
 const HIGH_SPEED: u32 = 1 << 2;
@@ -93,11 +96,13 @@ impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
             // An absent capabilities register cannot qualify a wide bus.
             width: if matches!(caps, 0 | u32::MAX) {
                 Width::One
+            } else if caps & EIGHT_BIT == 0 {
+                self.slot.wired.min(Width::Four)
             } else {
                 self.slot.wired
             },
             max_hz: self.slot.max_hz,
-            high_speed: caps != u32::MAX && caps & SUPPORTS_HIGH_SPEED != 0,
+            high_speed: self.slot.high_speed && caps != u32::MAX && caps & SUPPORTS_HIGH_SPEED != 0,
         }
     }
 
@@ -131,6 +136,10 @@ impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
     fn restart(&mut self) -> Result<(), Error> {
         self.reset_lines()?;
         self.io.write(super::IRQ, u32::MAX);
+        self.identification_bus()
+    }
+
+    fn identification_bus(&mut self) -> Result<(), Error> {
         self.identification_clock()?;
         self.width(Width::One)?;
         self.status.fast = false;
@@ -145,6 +154,8 @@ mod tests {
     #[test]
     fn dividers_respect_both_card_and_slot_limits() {
         let slot = Slot {
+            vendor_clock: 0,
+            high_speed: true,
             source_hz: 51_000_000,
             wired: Width::Eight,
             max_hz: 25_500_000,

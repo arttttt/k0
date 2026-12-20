@@ -16,6 +16,7 @@ pub struct Hosts {
     pub sd: Option<Sdmmc>,
 }
 
+#[derive(Clone, Copy)]
 pub struct Sdmmc {
     gate: u32,
     pub width: Width,

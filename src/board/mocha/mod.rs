@@ -101,18 +101,18 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     #[cfg(feature = "sd")]
                     if inputs.device == k0::config::request::BootDevice::Sd {
                         let Some(host) = _hosts.sd else {
-                            return Ok(Destination::Embedded);
+                            return Destination::Embedded;
                         };
                         // Active-low card detect, driven active-high socket power.
                         // Neither the GPIOs nor shared regulators are changed here.
                         if clocks.sample_pin(CARD_DETECT_N).input() != Some(false)
                             || clocks.sample_pin(SLOT_POWER).output() != Some(true)
                         {
-                            return Ok(Destination::Embedded);
+                            return Destination::Embedded;
                         }
-                        let slot = card::sd_slot(&host);
                         return clocks
                             .with_sd(host, |io| {
+                                let slot = card::sd_slot(io, &host);
                                 let controller =
                                     k0::drivers::mmc::sdhci::Controller::new(io, &timer, slot);
                                 storage::run(
@@ -126,16 +126,16 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                                     &mut report,
                                 )
                             })
-                            .unwrap_or(Ok(Destination::Embedded));
+                            .unwrap_or(Destination::Embedded);
                     }
                     #[cfg(feature = "storage")]
                     if inputs.device == k0::config::request::BootDevice::Emmc
                         && let Some(emmc) = _hosts.emmc
                         && (inputs.verification.is_some() || !inputs.display.standalone())
                     {
-                        let slot = card::emmc_slot(&emmc);
                         return clocks
                             .with_sdmmc(emmc, |io, ready| {
+                                let slot = card::emmc_slot(io, &emmc);
                                 let controller =
                                     k0::drivers::mmc::sdhci::Controller::new(io, &timer, slot);
                                 storage::run(
@@ -149,10 +149,10 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                                     &mut report,
                                 )
                             })
-                            .unwrap_or(Ok(Destination::Embedded));
+                            .unwrap_or(Destination::Embedded);
                     }
-                    Ok(Destination::Embedded)
-                })()?;
+                    Destination::Embedded
+                })();
                 #[cfg(feature = "handoff")]
                 if recovery && matches!(destination, Destination::Embedded) {
                     clocks.request_bootloader();

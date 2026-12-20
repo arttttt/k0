@@ -33,18 +33,7 @@ pub(super) struct Checked {
     pub length: u32,
 }
 
-impl From<k0::drivers::mmc::sdhci::SessionError> for Failure {
-    fn from(error: k0::drivers::mmc::sdhci::SessionError) -> Self {
-        if error.cleanup.is_some() {
-            Self::Restore
-        } else {
-            Self::Fetch
-        }
-    }
-}
-
 pub(super) enum Failure {
-    Restore,
     Fetch,
     Verify,
     PrepareTree,
@@ -123,8 +112,9 @@ impl Job<'_, '_> {
                         },
                     )
                 })
-                .inspect_err(|_| {
+                .map_err(|_| {
                     report.transport_error();
+                    Failure::Fetch
                 })?;
             return checked.ok_or(Failure::Fetch);
         }
@@ -148,7 +138,8 @@ impl Job<'_, '_> {
                             &mut record,
                             |sizes| reserve(self.ram, self.initrd.clone(), sizes),
                         )
-                    })?
+                    })
+                    .map_err(|_| Failure::Fetch)?
                     .ok_or(Failure::Fetch)?;
                 start = timer.now();
                 downloaded
@@ -161,7 +152,8 @@ impl Job<'_, '_> {
                     fetch(disk, self.source, self.request.manifest, policy, |size| {
                         self.ram.archive(size)
                     })
-                })?
+                })
+                .map_err(|_| Failure::Fetch)?
                 .ok_or(Failure::Fetch)?;
             start = timer.now();
             downloaded
