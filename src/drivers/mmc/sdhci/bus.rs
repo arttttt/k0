@@ -124,6 +124,7 @@ impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
     fn limits(&self) -> Limits {
         let caps = self.io.read(CAPABILITIES);
         Limits {
+            vcc: self.io.phy().vcc(),
             // An absent capabilities register cannot qualify a wide bus.
             width: if matches!(caps, 0 | u32::MAX) {
                 Width::One

@@ -64,6 +64,7 @@ pub const LEGACY: Mode = Mode {
 /// Physical limits after applying board wiring and controller capabilities.
 #[derive(Clone, Copy)]
 pub struct Limits {
+    pub vcc: Option<Supply>,
     pub width: Width,
     pub max_hz: u32,
     pub high_speed: bool,

@@ -15,7 +15,7 @@ from ram_pair import overlay, repack
 import release
 from split_kit import prepare_kits
 
-VENDOR_CLOCK, VENDOR_MISC, CAL_CONFIG = 0x100, 0x120, 0x1e4
+VENDOR_CLOCK, VENDOR_MISC, PAD_CONTROL, CAL_CONFIG, CAL_STATUS = 0x100, 0x120, 0x1e0, 0x1e4, 0x1ec
 PLLP_BASE, PLLP_MISC, SOURCE = 0xa0, 0xac, 0x164
 INHERITED = 0x0004d00d
 IDENT, LEGACY, DDR, HS, REDUCED = 0x4007, 0x407, 0x107, 7, 0x107
@@ -37,7 +37,8 @@ class FastCard(release.Card):
         self.pending_sample = None
         self.power = CLASS if name == "retained" else 0
         self.put(VENDOR_CLOCK, INHERITED)
-        self.put(0x1e0, 7)
+        self.put(PAD_CONTROL, 7)
+        self.put(CAL_STATUS, 0 if name == "no-codes" else 0x12121010)
         self.put(CAL_CONFIG, 0 if name == "uncalibrated" else (1 << 29) | 0x0202)
         if name == "four":
             self.put(0x40, 1 << 21)
@@ -239,6 +240,7 @@ def run(tmp, control):
     for name in ("over-budget", "no-window", "switch-error"):
         boot(name, (WIDTH8, 1, DDR))
     boot("uncalibrated", (0, 0, LEGACY))
+    boot("no-codes", (0, 0, LEGACY))
     configure("mmc-ddr-1_8v")
     boot("ddr", (WIDTH8, 1, DDR))
     configure("no-1-8-v")

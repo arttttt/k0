@@ -4,6 +4,9 @@ use super::{Error, Port, Session, Timer, bus, emmc};
 use emmc::{FastBus, Rejection, Setting, Timing, Width};
 
 pub trait Phy {
+    fn vcc(&self) -> Option<emmc::Supply> {
+        None
+    }
     /// Return the actual card rate without changing the clock tree.
     fn bus(&self, _timing: Timing, _ceiling: u32) -> Result<FastBus, Rejection> {
         Err(Rejection::Host)

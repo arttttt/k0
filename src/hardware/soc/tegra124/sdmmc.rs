@@ -52,6 +52,7 @@ impl Sdmmc {
         if !running.fixed_supply {
             self.wiring = Wiring::default();
         } else {
+            self.wiring.vcc = Some(k0::drivers::mmc::emmc::Supply::High);
             let maximum = running.max_hz.unwrap_or(u32::MAX);
             self.wiring.hs200_hz = if running.allows_hs200 {
                 self.wiring.hs200_hz.min(maximum)

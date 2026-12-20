@@ -36,6 +36,7 @@ const SOURCE_SETTLE_US: u32 = 2;
 /// Board limits for a fixed 1.8 V I/O supply and 3.3 V device supply.
 #[derive(Clone, Copy, Default)]
 pub struct Wiring {
+    pub vcc: Option<Supply>,
     pub hs200_hz: u32,
     pub ddr_hz: u32,
     pub power_class: u8,
@@ -47,6 +48,16 @@ struct Snapshot {
     source: u32,
     clock: u32,
     misc: u32,
+}
+
+// A zeroed status word also has ACTIVE clear. Require generated and applied
+// pull-up and pull-down codes to be present before using inherited calibration.
+fn calibration_codes_present(status: u32) -> bool {
+    const CODE: u8 = 0x7f;
+    status
+        .to_le_bytes()
+        .iter()
+        .all(|field| !matches!(field & CODE, 0 | CODE))
 }
 
 /// Separate instance per eMMC lease. No CAR capability is given to SD.
@@ -87,6 +98,7 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
             || self.io.read(PAD_CONTROL) & VREF != VREF_DEFAULT
             || cal & mask != expected
             || status & CAL_ACTIVE != 0
+            || !calibration_codes_present(status)
         {
             return Err(Rejection::Calibration);
         }
@@ -158,13 +170,16 @@ impl<R: Port, C: Registers, T: Timer> Port for Sdmmc4<'_, R, C, T> {
     }
 }
 impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
+    fn vcc(&self) -> Option<Supply> {
+        self.wiring.vcc
+    }
     fn bus(&self, timing: Timing, ceiling: u32) -> Result<FastBus, Rejection> {
         let (hz, _) = self.plan(timing, ceiling).ok_or(Rejection::Wiring)?;
         self.state()?;
         Ok(FastBus {
             width: self.width,
             hz,
-            vcc: Supply::High,
+            vcc: self.vcc().ok_or(Rejection::Wiring)?,
             max_power_class: self.wiring.power_class,
         })
     }
@@ -312,6 +327,8 @@ mod tests {
                 car.write(car::SDMMC4_SOURCE, car::SDMMC_PLLP_51MHZ);
                 io.write(VENDOR_CLOCK, EBT_CLOCK);
                 io.write(PAD_CONTROL, VREF_DEFAULT);
+                const VALID_PAD_CODES: u32 = 0x1212_1010;
+                io.write(AUTO_CAL_STATUS, VALID_PAD_CODES);
                 io.write(AUTO_CAL_CONFIG, CAL_ENABLE | u32::from(OFFSETS_18V));
                 let wiring = Wiring {
                     hs200_hz: RATE,

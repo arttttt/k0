@@ -209,19 +209,23 @@ impl Identity {
         }
     }
 
-    // The inherited port grants no extra power class and does not
-    // identify VCC. Require class zero for either possible voltage range.
-    fn power_allowed(self, width: Width, hz: u32) -> bool {
+    // SDR uses only class zero. An unqualified supply must satisfy both tables.
+    fn power_allowed(self, width: Width, hz: u32, vcc: Option<Supply>) -> bool {
         let mask = match width {
             Width::One => return true,
             Width::Four => 0x0f,
             Width::Eight => 0xf0,
         };
         let [low, high, fast_low, fast_high] = self.power;
-        let required = if hz <= 26_000_000 {
-            low | high
+        let (low, high) = if hz <= LEGACY.max_hz {
+            (low, high)
         } else {
-            fast_low | fast_high
+            (fast_low, fast_high)
+        };
+        let required = match vcc {
+            Some(Supply::High) => high,
+            Some(Supply::Low) => low,
+            None => low | high,
         };
         required & mask == 0
     }
@@ -288,7 +292,9 @@ impl Identity {
                 }
                 let class = match bus {
                     Some(b) => self.fast_power(b, mode.timing, width),
-                    None => self.power_allowed(width, hz).then_some(PowerClass(0)),
+                    None => self
+                        .power_allowed(width, hz, limits.vcc)
+                        .then_some(PowerClass(0)),
                 };
                 let Some(class) = class else {
                     if bus.is_some() {
@@ -474,6 +480,7 @@ mod tests {
     impl EmmcHost for Card {
         fn limits(&self) -> Limits {
             self.limits.unwrap_or(Limits {
+                vcc: None,
                 width: Width::One,
                 max_hz: 26_000_000,
                 high_speed: false,
@@ -513,10 +520,12 @@ mod tests {
         let mut h = host(Width::Eight, true, 3);
         let mut card = initialize(&mut h).unwrap();
         card.power = [0x10, 0, 0, 1];
-        assert!(!card.power_allowed(Width::Eight, 25_500_000));
-        assert!(card.power_allowed(Width::Four, 25_500_000));
-        assert!(!card.power_allowed(Width::Four, 52_000_000));
-        assert!(card.power_allowed(Width::One, 52_000_000));
+        assert!(card.power_allowed(Width::Eight, 25_500_000, Some(Supply::High)));
+        assert!(!card.power_allowed(Width::Eight, 25_500_000, Some(Supply::Low)));
+        assert!(!card.power_allowed(Width::Eight, 25_500_000, None));
+        assert!(card.power_allowed(Width::Four, 25_500_000, None));
+        assert!(!card.power_allowed(Width::Four, 52_000_000, None));
+        assert!(card.power_allowed(Width::One, 52_000_000, None));
     }
 
     #[test]
@@ -578,6 +587,7 @@ mod tests {
     fn host(width: Width, high_speed: bool, device_type: u8) -> Card {
         Card {
             limits: Some(Limits {
+                vcc: None,
                 width,
                 max_hz: 32_000_000,
                 high_speed,
