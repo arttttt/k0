@@ -140,8 +140,8 @@ fn check<E, S: Supply<E>>(mut supply: S, line: Line) -> Result<(), Fault<E>> {
     }
 }
 
-fn release<E, S: Supply<E>>(mut supply: S, line: Line) -> Result<(), Fault<E>> {
-    supply.release().map_err(|e| Fault::Release(line, e))?;
+fn release<E, S: Supply<E>>(mut supply: S, line: Line, timer: &impl Timer) -> Result<(), Fault<E>> {
+    supply.release(timer).map_err(|e| Fault::Release(line, e))?;
     check(supply, line)
 }
 
@@ -218,20 +218,20 @@ impl<'a, R: PowerResources, T: Timer> Powered<'a, R, T> {
         // Never remove positive bias while negative bias may still be on.
         if self.touched.vsn {
             self.delay(10_000)?;
-            release(self.resources.vsn(), Vsn)?;
+            release(self.resources.vsn(), Vsn, self.timer)?;
             self.touched.vsn = false;
         }
         if self.touched.vsp {
             self.delay(10_000)?;
             check(self.resources.vsn(), Vsn)?;
-            release(self.resources.vsp(), Vsp)?;
+            release(self.resources.vsp(), Vsp, self.timer)?;
             self.touched.vsp = false;
         }
         if self.touched.iovcc {
             self.delay(10_000)?;
             check(self.resources.vsn(), Vsn)?;
             check(self.resources.vsp(), Vsp)?;
-            release(self.resources.iovcc(), Iovcc)?;
+            release(self.resources.iovcc(), Iovcc, self.timer)?;
             self.touched.iovcc = false;
         }
         Ok(())
@@ -363,7 +363,7 @@ mod tests {
                 .ok_or(())
         }
 
-        fn release(&mut self) -> Result<(), ()> {
+        fn release(&mut self, _: &impl Timer) -> Result<(), ()> {
             match Output::state(self) {
                 State::High => self.drive(false).then_some(()).ok_or(()),
                 State::SharedHigh | State::Low => Ok(()),

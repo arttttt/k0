@@ -176,7 +176,42 @@ impl<B: Bus, T: Timer> Lit<'_, B, T> {
     /// Confirm the zero register setting. The port retains the supplies
     /// and video on error. This cannot measure light at the panel.
     pub fn disable(mut self) -> Result<(), Fault<B::Error>> {
+        // A NACK may mean either outcome. The fresh read also permits an
+        // exclusive controller to recover before accepting another write.
+        let brightness = self.read(BRIGHTNESS)?;
+        if brightness == 0 {
+            return if self.confirmed(0)? {
+                Ok(())
+            } else {
+                Err(Fault::AlreadyLit)
+            };
+        }
         self.set(0)
+    }
+}
+
+/// Resume cleanup only while the board holds the original EN and bus
+/// grants. Before a brightness request, never blank an inherited light.
+pub fn recover_dark<B: Bus, T: Timer>(
+    bus: &mut B,
+    timer: &T,
+    config: Config<'_>,
+    pwm: Pwm,
+    request_sent: bool,
+) -> Result<(), Fault<B::Error>> {
+    if !config.valid(pwm) {
+        return Err(Fault::Configuration);
+    }
+    let mut light = Lit {
+        bus,
+        timer,
+        device: config.device,
+        control: config.control,
+    };
+    if request_sent {
+        light.disable()
+    } else {
+        light.check(config.rom)
     }
 }
 
@@ -364,7 +399,11 @@ mod tests {
             let error = result.err().unwrap();
             assert_eq!(error.failed, failed);
             assert_eq!(error.cleanup, Cleanup::ConfirmedZero);
-            assert_eq!(io.writes, [0x1f, 0]);
+            if ignore.is_some() {
+                assert_eq!(io.writes, [0x1f]);
+            } else {
+                assert_eq!(io.writes, [0x1f, 0]);
+            }
         }
     }
 

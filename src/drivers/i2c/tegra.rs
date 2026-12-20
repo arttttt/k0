@@ -145,12 +145,14 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         if self.failed {
             return Err(Error::NotReady);
         }
+        // A pre-existing BUSY, fault or unexpected FIFO state also needs
+        // an explicit port recovery before the next transaction.
+        self.failed = true;
         ready(self.io)?;
         self.clear_done()?;
 
         // A failed transaction may still be on the wire. Recovery and
         // controller reset belong to the port. Never retry a register write.
-        self.failed = true;
         let address = u32::from(device) << 1;
         let reg = u32::from(register);
         let header = (1 << 16) | (u32::from(self.id) << 12) | (1 << 4);
@@ -216,6 +218,9 @@ impl<R: Registers, T: Timer, F: FnMut(&mut R, &T) -> Result<(), Error>> Bus
 {
     type Error = Error;
     fn read(&mut self, device: u8, register: u8) -> Result<u8, Error> {
+        if !(0x08..=0x77).contains(&device) {
+            return Err(Error::Address);
+        }
         let c = &mut self.controller;
         if c.failed {
             (self.restore)(c.io, c.timer)?;

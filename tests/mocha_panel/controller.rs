@@ -39,16 +39,29 @@ impl Default for PacketBank {
     }
 }
 
-struct Port {
+struct Port<D> {
     bank: PacketBank,
-    chip: RefCell<FaultBus>,
+    chip: RefCell<D>,
+    inject: Rc<Cell<Option<Preflight>>>,
     reads_since_reset: Cell<usize>,
     resets: usize,
     deny_first_reset: bool,
 }
 
-impl Registers for Port {
+impl<D: Bus<Error = ()>> Registers for Port<D> {
     fn read(&self, offset: usize) -> u32 {
+        // idle() reads INT_MASK once in preflight and once after each transfer.
+        const INT_MASK: usize = 0x64;
+        if offset == INT_MASK
+            && let Some(mut pending) = self.inject.take()
+        {
+            if pending.skip == 0 {
+                self.set(pending.register, pending.value);
+            } else {
+                pending.skip -= 1;
+                self.inject.set(Some(pending));
+            }
+        }
         if offset == RX {
             self.set(FIFO_STATUS, EMPTY);
         }
@@ -65,7 +78,7 @@ impl Registers for Port {
     }
 }
 
-impl Port {
+impl<D: Bus<Error = ()>> Port<D> {
     fn set(&self, offset: usize, value: u32) {
         self.bank.regs[offset / 4].set(value)
     }
@@ -138,6 +151,7 @@ fn nack_retains_the_same_pmic_owner_across_controller_reset() {
                     let clock = Clock::default();
                     let mut gpio = Gpio::default();
                     let mut port = Port {
+                        inject: Rc::default(),
                         bank: PacketBank::default(),
                         chip: RefCell::new(FaultBus::new(operation, failure)),
                         reads_since_reset: Cell::new(0),
@@ -196,6 +210,117 @@ fn nack_retains_the_same_pmic_owner_across_controller_reset() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Preflight {
+    skip: usize,
+    register: usize,
+    value: u32,
+}
+
+fn port<D: Bus<Error = ()>>(device: D) -> Port<D> {
+    let port = Port {
+        bank: PacketBank::default(),
+        chip: RefCell::new(device),
+        reads_since_reset: Cell::new(0),
+        resets: 0,
+        deny_first_reset: false,
+        inject: Rc::default(),
+    };
+    port.set(FIFO_STATUS, EMPTY);
+    port
+}
+
+#[test]
+fn recover_preflight_faults_before_read_or_write_without_losing_ldo2() {
+    const STATUS: usize = 0x1c;
+    const BUSY: u32 = 1 << 8;
+    // The state and drive checks each read VSEL, three assignments and CTRL.
+    const BEFORE_WRITE: usize = 2 * 2 * 5;
+    for (register, value) in [
+        (STATUS, BUSY),
+        (INTERRUPT, NO_ACK),
+        (FIFO_STATUS, EMPTY | 1),
+    ] {
+        for skip in [0, BEFORE_WRITE] {
+            let clock = Clock::default();
+            let mut gpio = Gpio::default();
+            let chip = Supplies::default();
+            let access = chip.grants();
+            let mut port = port(chip);
+            let fault = port.inject.clone();
+            let mut controller = Controller::prepare(&mut port, &clock, PMU_ID)
+                .unwrap()
+                .with_recovery(Port::restore);
+            let mut pmic = Palmas::new(&mut controller, &clock, access.requirements());
+            let mut power =
+                panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, MODEL).unwrap();
+            let (mut lines, _) = power.split();
+            let panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
+            fault.set(Some(Preflight {
+                skip,
+                register,
+                value,
+            }));
+            let pending = panel.power_off_after_video_stop().unwrap_err();
+            assert_eq!(
+                pending.failed,
+                Fault::Release(
+                    Line::Iovcc,
+                    panel::Error::Pmic(Rail::Ldo2, palmas::Error::Bus(Error::NotReady))
+                )
+            );
+            pending.retry().unwrap();
+            assert_eq!(port.resets, 1);
+            assert_eq!(port.chip.into_inner().writes, [EnableLdo2, DisableLdo2]);
+        }
+    }
+}
+
+#[test]
+fn failed_brightness_write_uses_a_fresh_read_before_blank() {
+    use k0::drivers::{backlight::lp8556, display::tegra::cold};
+    for failure in [Failure::RejectWrite, Failure::LoseAck] {
+        let clock = Clock::default();
+        let mut gpio = Gpio::default();
+        let mut chip = Supplies::default();
+        let access = chip.grants();
+        let mut pmic = Palmas::new(&mut chip, &clock, access.requirements());
+        let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, MODEL).unwrap();
+        let (mut lines, gate) = power.split();
+        let panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
+        let log = Timeline::default();
+        let mut device = backlight::Device::new(log.clone());
+        device.nack = Some(failure);
+        let mut port = port(device);
+        let mut controller = Controller::prepare(&mut port, &clock, PMU_ID)
+            .unwrap()
+            .with_recovery(Port::restore);
+        let mut session = gate.bind(&mut controller, &clock);
+        let dc = backlight::FrameEvents::default();
+        let result = cold::after_frame(&dc, &clock, |frame| {
+            session.on_frame(frame, Pwm::HeldHigh, || panic!())
+        })
+        .unwrap();
+        assert!(matches!(result, Light::Unknown));
+        assert_eq!(
+            session.failure,
+            Some(panel::backlight::Fault::Enable(lp8556::StartError {
+                failed: lp8556::Fault::Bus(Error::Transfer(NO_ACK)),
+                cleanup: lp8556::Cleanup::ConfirmedZero
+            }))
+        );
+        session.retry_off().unwrap();
+        panel.power_off_after_video_stop().unwrap();
+        assert_eq!(port.resets, 1);
+        assert_eq!(port.chip.into_inner().brightness, 0);
+        if failure == Failure::LoseAck {
+            log.expect(&[Event::Brightness(31), Event::Brightness(0)]);
+        } else {
+            log.expect(&[Event::Brightness(31)]);
         }
     }
 }

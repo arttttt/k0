@@ -56,6 +56,7 @@ pub enum Level {
 
 #[derive(Default)]
 pub struct Gpio {
+    pub drop_light: core::cell::Cell<Option<Level>>,
     pub high: RefCell<BTreeSet<Pad>>,
     pub events: Timeline,
 }
@@ -75,6 +76,15 @@ impl Registers for Gpio {
         let port = offset.checked_sub(MASKED_OUT).expect("unmasked GPIO write");
         let pad = Pad::at(port);
         let select = WRITE_ENABLE * pad.mask();
+        let requested = if value == select {
+            Level::Low
+        } else {
+            Level::High
+        };
+        if pad == Pbb4 && self.drop_light.get() == Some(requested) {
+            self.drop_light.set(None);
+            return;
+        }
         let level = if value == select {
             self.high.borrow_mut().remove(&pad);
             Level::Low

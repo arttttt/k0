@@ -1,11 +1,13 @@
 //! Mocha's independent power path. Only the board model constructs this
 //! until a cold entry can grant the required GPIO, bus and supply ownership.
+#[path = "backlight.rs"]
+pub mod backlight;
 use super::pins::{Line, PANEL};
+use backlight::{Backlight, Phase};
+use core::cell::Cell;
 use k0::drivers::{
     Registers, Timer,
-    backlight::lp8556,
     display::panel::sharp::lq079l1sx01::{PowerResources, commands::Cabc},
-    display::tegra::cold::{FrameEnd, Light},
     gpio::tegra::Outputs,
     i2c::Bus,
     pmic::palmas::{self, Grant, Ldo, Level, Palmas, Rail, Requirements},
@@ -51,11 +53,25 @@ pub struct Profile {
     pub io_rise_us: u32,
     pub vsp_rise_us: u32,
     pub vsn_rise_us: u32,
+    pub io_fall_us: u32,
+    pub vsp_fall_us: u32,
+    pub vsn_fall_us: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Reset,
+    Vsp,
+    Vsn,
+    Backlight,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
     Wiring,
+    Initial(Signal, Option<bool>),
+    DsiSupplyOff,
+    FallTime,
     Gpio,
     RiseTime,
     Pmic(Rail, palmas::Error<E>),
@@ -63,6 +79,7 @@ pub enum Error<E> {
 
 pub struct Power<'a, 'b, G, M, B, T> {
     pins: Outputs<'a, G, M>,
+    light: Cell<Phase>,
     pmic: &'a mut Palmas<'b, B, T>,
     source: Rail,
     profile: Profile,
@@ -70,7 +87,7 @@ pub struct Power<'a, 'b, G, M, B, T> {
 
 impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B, T> {
     /// The caller has stopped DC, reserved the GPIOs and brought up LDO5.
-    /// Both possible IOVCC paths feed the same node on P2B sheet 29.
+    /// Both possible IOVCC paths feed the same node on P2B sheet 24.
     pub fn from_idle(
         gpio: &'a mut G,
         mux: &'a M,
@@ -85,24 +102,35 @@ impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B
         if [profile.io_rise_us, profile.vsp_rise_us, profile.vsn_rise_us].contains(&0) {
             return Err(Error::RiseTime);
         }
+        if [profile.io_fall_us, profile.vsp_fall_us, profile.vsn_fall_us].contains(&0) {
+            return Err(Error::FallTime);
+        }
         let pins = Outputs::new(gpio, mux);
         let (samples, requests) = PANEL.observe(|pin| pins.sample(pin));
-        if requests.reset_asserted != Some(true)
-            || requests.vsp_enabled != Some(false)
-            || requests.vsn_enabled != Some(false)
-            || PANEL.backlight_io.active(samples.backlight_io) != Some(false)
-        {
-            return Err(Error::Gpio);
+        for (signal, observed, expected) in [
+            (Signal::Reset, requests.reset_asserted, true),
+            (Signal::Vsp, requests.vsp_enabled, false),
+            (Signal::Vsn, requests.vsn_enabled, false),
+            (
+                Signal::Backlight,
+                PANEL.backlight_io.active(samples.backlight_io),
+                false,
+            ),
+        ] {
+            if observed != Some(expected) {
+                return Err(Error::Initial(signal, observed));
+            }
         }
         if !pmic
             .state(Rail::Ldo5)
             .map_err(|e| Error::Pmic(Rail::Ldo5, e))?
             .enabled()
         {
-            return Err(Error::Pmic(Rail::Ldo5, palmas::Error::Readback));
+            return Err(Error::DsiSupplyOff);
         }
         Ok(Self {
             pins,
+            light: Cell::new(Phase::Off),
             pmic,
             source,
             profile,
@@ -113,30 +141,32 @@ impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B
         (
             Lines {
                 pins: &self.pins,
+                light: &self.light,
                 pmic: self.pmic,
                 source: self.source,
                 profile: self.profile,
             },
-            Backlight { pins: &self.pins },
+            Backlight {
+                pins: &self.pins,
+                phase: &self.light,
+            },
         )
     }
 }
 
 pub struct Lines<'a, 'g, 'b, G, M, B, T> {
     pins: &'a Outputs<'g, G, M>,
+    light: &'a Cell<Phase>,
     pmic: &'a mut Palmas<'b, B, T>,
     source: Rail,
     profile: Profile,
-}
-
-pub struct Backlight<'a, 'g, G, M> {
-    pins: &'a Outputs<'g, G, M>,
 }
 
 struct Output<'a, 'g, G, M> {
     pins: &'a Outputs<'g, G, M>,
     line: Line,
     rise_us: u32,
+    fall_us: u32,
 }
 
 impl<G: Registers, M: Registers> Output<'_, '_, G, M> {
@@ -174,12 +204,16 @@ impl<G: Registers, M: Registers, E> Supply<Error<E>> for Output<'_, '_, G, M> {
             .ok_or(Error::Gpio)
     }
 
-    fn release(&mut self) -> Result<(), Error<E>> {
+    fn release(&mut self, timer: &impl Timer) -> Result<(), Error<E>> {
         match self.active() {
-            Some(false) => Ok(()),
-            Some(true) => self.set(false),
-            None => Err(Error::Gpio),
+            Some(false) => {}
+            Some(true) => self.set(false)?,
+            None => return Err(Error::Gpio),
         }
+        timer
+            .delay(self.fall_us)
+            .then_some(())
+            .ok_or(Error::FallTime)
     }
 }
 
@@ -196,6 +230,7 @@ struct PanelIo<'a, 'b, B, T> {
     pmic: &'a mut Palmas<'b, B, T>,
     rail: Rail,
     rise_us: u32,
+    fall_us: u32,
 }
 
 impl<B: Bus, T: Timer> Supply<Error<B::Error>> for PanelIo<'_, '_, B, T> {
@@ -229,14 +264,19 @@ impl<B: Bus, T: Timer> Supply<Error<B::Error>> for PanelIo<'_, '_, B, T> {
         Ok(())
     }
 
-    fn release(&mut self) -> Result<(), Error<B::Error>> {
+    fn release(&mut self, timer: &impl Timer) -> Result<(), Error<B::Error>> {
         match self.state()? {
-            State::Off | State::Shared => Ok(()),
+            State::Shared => return Ok(()),
+            State::Off => {}
             State::Owned => self
                 .pmic
                 .drive(self.rail, false)
-                .map_err(|e| Error::Pmic(self.rail, e)),
+                .map_err(|e| Error::Pmic(self.rail, e))?,
         }
+        timer
+            .delay(self.fall_us)
+            .then_some(())
+            .ok_or(Error::FallTime)
     }
 }
 
@@ -246,10 +286,11 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> PowerResources
     type Error = Error<B::Error>;
 
     fn backlight_off(&mut self) -> bool {
-        PANEL
-            .backlight_io
-            .active(self.pins.sample(PANEL.backlight_io.pin))
-            == Some(false)
+        self.light.get() == Phase::Off
+            && PANEL
+                .backlight_io
+                .active(self.pins.sample(PANEL.backlight_io.pin))
+                == Some(false)
     }
 
     fn iovcc(&mut self) -> impl Supply<Self::Error> + '_ {
@@ -257,6 +298,7 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> PowerResources
             pmic: self.pmic,
             rail: self.source,
             rise_us: self.profile.io_rise_us,
+            fall_us: self.profile.io_fall_us,
         }
     }
 
@@ -265,6 +307,7 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> PowerResources
             pins: self.pins,
             line: PANEL.vsp,
             rise_us: self.profile.vsp_rise_us,
+            fall_us: self.profile.vsp_fall_us,
         }
     }
 
@@ -273,6 +316,7 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> PowerResources
             pins: self.pins,
             line: PANEL.vsn,
             rise_us: self.profile.vsn_rise_us,
+            fall_us: self.profile.vsn_fall_us,
         }
     }
 
@@ -281,76 +325,7 @@ impl<G: Registers, M: Registers, B: Bus, T: Timer> PowerResources
             pins: self.pins,
             line: PANEL.reset,
             rise_us: 0,
+            fall_us: 0,
         }
-    }
-}
-
-// Mocha backlight@2c, verified by readback. Never program the EPROM.
-const BACKLIGHT: lp8556::Config<'static> = lp8556::Config {
-    device: 0x2c,
-    control: 0x83,
-    brightness: 0x1f,
-    rom: &[
-        (0x98, 0x80),
-        (0x9e, 0x21),
-        (0xa0, 0xff),
-        (0xa1, 0x3f),
-        (0xa2, 0x20),
-        (0xa3, 0),
-        (0xa4, 0x72),
-        (0xa5, 0x24),
-        (0xa6, 0x80),
-        (0xa7, 0xf5),
-        (0xa8, 0x24),
-        (0xa9, 0xb2),
-        (0xaa, 0x8f),
-        (0xae, 0x0f),
-    ],
-};
-
-impl<G: Registers, M: Registers> Backlight<'_, '_, G, M> {
-    /// Called only from the DC frame-end callback, with 3.3 V stable
-    /// and exclusive ownership of the enable supply and the LP8556.
-    /// Unknown keeps video, RAM and panel power reserved for recovery.
-    #[must_use]
-    pub fn on_frame(
-        &mut self,
-        frame: FrameEnd<'_, impl Registers>,
-        bus: &mut impl Bus,
-        timer: &impl Timer,
-        pwm: lp8556::Pwm,
-        hold: impl FnOnce() -> bool,
-    ) -> Light {
-        let line = PANEL.backlight_io;
-        let off = || line.active(self.pins.sample(line.pin)) == Some(false);
-        if !off() {
-            return Light::Unknown;
-        }
-        if pwm != lp8556::Pwm::HeldHigh || !frame.confirmed() {
-            return Light::FailedOff;
-        }
-        // Linux lp855x_bl.c waits 1–2 ms after enabling this supply.
-        const ENABLE_SETTLE_US: u32 = 2000;
-        if !self.pins.set(line.pin, line.level(true))
-            || !timer.delay(ENABLE_SETTLE_US)
-            || line.active(self.pins.sample(line.pin)) != Some(true)
-        {
-            return Light::Unknown;
-        }
-        let shown = match lp8556::enable(bus, timer, BACKLIGHT, pwm, || frame.confirmed()) {
-            Ok(light) => {
-                let completed = hold();
-                if light.disable().is_err() {
-                    return Light::Unknown;
-                }
-                completed
-            }
-            Err(failure) if matches!(failure.cleanup, lp8556::Cleanup::ConfirmedZero) => false,
-            Err(_) => return Light::Unknown,
-        };
-        if !self.pins.set(line.pin, line.level(false)) || !off() {
-            return Light::Unknown;
-        }
-        if shown { Light::Off } else { Light::FailedOff }
     }
 }

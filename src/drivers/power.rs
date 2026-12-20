@@ -17,7 +17,9 @@ pub trait Supply<E> {
     fn enable(&mut self, timer: &impl Timer) -> Result<(), E>;
     /// Restore the initial state, even after an uncertain enable.
     /// Keep shared sources on. Retrying after a partial release is valid.
-    fn release(&mut self) -> Result<(), E>;
+    /// For an owned supply wait for discharge, including after a retry
+    /// that already finds the latch low. Only then can another rail fall.
+    fn release(&mut self, timer: &impl Timer) -> Result<(), E>;
 }
 
 pub trait Reset<E> {

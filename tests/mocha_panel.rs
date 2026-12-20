@@ -61,6 +61,7 @@ impl Timeline {
 #[derive(Default)]
 struct Clock {
     elapsed_us: Cell<u32>,
+    fail_delay: Cell<Option<u32>>,
     events: Timeline,
 }
 
@@ -72,6 +73,10 @@ impl Timer for Clock {
     fn delay(&self, us: u32) -> bool {
         self.elapsed_us.set(self.now() + us);
         self.events.push(Event::DelayUs(us));
+        if self.fail_delay.get() == Some(us) {
+            self.fail_delay.set(None);
+            return false;
+        }
         true
     }
 }
@@ -109,6 +114,9 @@ const MODEL: panel::Profile = panel::Profile {
     io_rise_us: 50,
     vsp_rise_us: 100,
     vsn_rise_us: 150,
+    io_fall_us: 60,
+    vsp_fall_us: 110,
+    vsn_fall_us: 160,
 };
 const SWITCH: panel::Profile = panel::Profile {
     source: IoSource::S1100Only,
@@ -134,7 +142,7 @@ fn command_cycle_releases_only_the_panel_supplies() {
     };
     let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
     let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, MODEL).unwrap();
-    let (mut lines, mut gate) = power.split();
+    let (mut lines, gate) = power.split();
     let mut calibration = MipiCalibration::default();
     let mut left = DsiHost::reset();
     let mut right = DsiHost::reset();
@@ -194,13 +202,12 @@ fn command_cycle_releases_only_the_panel_supplies() {
     assert_eq!(right.first_column(), u32::from(MODE.width) / 2);
     // The DC model separately checks that only a new frame-end invokes this callback.
     let mut device = backlight::Device::new(events.clone());
+    let mut session = gate.bind(&mut device, &clock);
     let mut dc = backlight::FrameEvents::default();
     dc.timeline = events.clone();
     assert!(matches!(
-        k0::drivers::display::tegra::cold::after_frame(&dc, &clock, |frame| gate.on_frame(
+        k0::drivers::display::tegra::cold::after_frame(&dc, &clock, |frame| session.on_frame(
             frame,
-            &mut device,
-            &clock,
             Pwm::HeldHigh,
             || true
         ))
@@ -236,10 +243,13 @@ fn command_cycle_releases_only_the_panel_supplies() {
         Pin(Ph3, Low),
         DelayUs(10_000),
         Pin(Ps2, Low),
+        DelayUs(MODEL.vsn_fall_us),
         DelayUs(10_000),
         Pin(Pi4, Low),
+        DelayUs(MODEL.vsp_fall_us),
         DelayUs(10_000),
         Supply(DisableLdo2),
+        DelayUs(MODEL.io_fall_us),
     ]);
     assert_eq!(calibration.starts.get(), 2);
     for host in [left, right] {
@@ -295,6 +305,7 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
         HighPad(gpio::Pad),
         Tristate(gpio::Pad),
         UnknownGrant(Rail),
+        DsiOff,
     }
     use Entry::*;
     for entry in [
@@ -306,6 +317,7 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
         Tristate(Pi4),
         Tristate(Ps2),
         Tristate(Pbb4),
+        DsiOff,
         UnknownGrant(Rail::Ldo5),
         UnknownGrant(Rail::Ldo2),
         UnknownGrant(Rail::Gpio4),
@@ -318,6 +330,10 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
         match entry {
             HighPad(pad) => {
                 gpio.high.borrow_mut().insert(pad);
+            }
+            DsiOff => {
+                bus.ldo5_off = true;
+                access.ldo5 = Grant::ExclusiveActiveHigh;
             }
             Tristate(pad) => mux = Mux::Tristate(pad),
             UnknownGrant(Rail::Ldo5) => access.ldo5 = Grant::Unknown,
@@ -344,7 +360,20 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
             );
             assert!(error.rollback.is_none());
         } else {
-            assert!(power.is_err());
+            use panel::{Error, Signal};
+            let signal = |pad| match pad {
+                Ph3 => Signal::Reset,
+                Pi4 => Signal::Vsp,
+                Ps2 => Signal::Vsn,
+                Pbb4 => Signal::Backlight,
+            };
+            let expected = match entry {
+                DsiOff => Error::DsiSupplyOff,
+                HighPad(pin) => Error::Initial(signal(pin), Some(pin != Ph3)),
+                Tristate(pin) => Error::Initial(signal(pin), None),
+                UnknownGrant(rail) => Error::Pmic(rail, k0::drivers::pmic::palmas::Error::Grant),
+            };
+            assert_eq!(power.err(), Some(expected));
         }
         gpio.events.expect(&[]);
         assert!(bus.writes.is_empty());
@@ -352,8 +381,20 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
 }
 
 #[test]
-fn require_verified_population_and_rise_bounds() {
+fn require_verified_population_and_timing_bounds() {
     for profile in [
+        panel::Profile {
+            io_fall_us: 0,
+            ..MODEL
+        },
+        panel::Profile {
+            vsp_fall_us: 0,
+            ..MODEL
+        },
+        panel::Profile {
+            vsn_fall_us: 0,
+            ..MODEL
+        },
         panel::Profile {
             source: IoSource::Unverified,
             ..MODEL
@@ -481,4 +522,38 @@ fn stuck_switch_retains_pending_shutdown() {
         )
     );
     assert_eq!(bus.chip.writes, [SetGpio4, ClearGpio4]);
+}
+
+#[test]
+fn interrupted_discharge_wait_is_repeated_before_removing_the_next_supply() {
+    for (us, line) in [
+        (MODEL.vsn_fall_us, Line::Vsn),
+        (MODEL.vsp_fall_us, Line::Vsp),
+        (MODEL.io_fall_us, Line::Iovcc),
+    ] {
+        let mut bus = Supplies::default();
+        let mut gpio = Gpio::default();
+        let clock = Clock::default();
+        let access = bus.grants();
+        let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
+        let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, MODEL).unwrap();
+        let (mut lines, _) = power.split();
+        let panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
+        clock.fail_delay.set(Some(us));
+        let pending = panel.power_off_after_video_stop().unwrap_err();
+        assert_eq!(pending.failed, Fault::Release(line, panel::Error::FallTime));
+        pending.retry().unwrap();
+        assert_eq!(
+            clock
+                .events
+                .0
+                .borrow()
+                .iter()
+                .filter(|e| **e == Event::DelayUs(us))
+                .count(),
+            2
+        );
+        assert_eq!(bus.writes, [EnableLdo2, DisableLdo2]);
+        assert!(gpio.high.borrow().is_empty());
+    }
 }

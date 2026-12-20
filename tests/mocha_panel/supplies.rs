@@ -37,6 +37,7 @@ pub enum Write {
 pub struct Supplies {
     pub writes: Vec<Write>,
     pub ldo2_on: bool,
+    pub ldo5_off: bool,
     pub gpio4_high: bool,
     pub events: Timeline,
     pub gpio4_stuck_high: bool,
@@ -99,7 +100,13 @@ impl Bus for Supplies {
                 }
             }
             (PMIC_PAGE, LDO2_VOLTAGE) => LDO_1V8,
-            (PMIC_PAGE, LDO5_CTRL) => ON,
+            (PMIC_PAGE, LDO5_CTRL) => {
+                if self.ldo5_off {
+                    0
+                } else {
+                    ON
+                }
+            }
             (PMIC_PAGE, LDO5_VOLTAGE) => LDO_1V2,
             (PMIC_PAGE, NSLEEP_ASSIGN | ENABLE1_ASSIGN | ENABLE2_ASSIGN | PAD2) => 0,
             (GPIO_PAGE, DATA_DIR) => GPIO4,
