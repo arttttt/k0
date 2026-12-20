@@ -55,6 +55,7 @@ const FRACTIONAL_PERIOD: u32 = 11;
 const EXCESSIVE_PERIOD: u32 = 12;
 const NO_REPORT: u32 = 13;
 const V2_BOOT: u32 = 14;
+const OTHER_V2: u32 = 15;
 const OTHER_LABEL: &str = "OS-B";
 const OTHER_PERIOD_MS: u32 = 12_000;
 
@@ -151,14 +152,14 @@ pub extern "C" fn simulate_trial(
         readback: &readback,
     };
     let state = (op != MISSING_OPT_IN).then_some(TrialState::AppTailV1);
-    let other = matches!(op, OTHER_PORT | OTHER_CONFIRM | NO_REPORT);
+    let other = matches!(op, OTHER_PORT | OTHER_CONFIRM | NO_REPORT | OTHER_V2);
     let (label, path) = if other {
         (OTHER_LABEL, "/boot/next")
     } else {
         (MOCHA_LABEL, "/kernels/boot-plan.bin")
     };
     let ms = match op {
-        OTHER_PORT | OTHER_CONFIRM | NO_REPORT => OTHER_PERIOD_MS,
+        OTHER_PORT | OTHER_CONFIRM | NO_REPORT | OTHER_V2 => OTHER_PERIOD_MS,
         FRACTIONAL_PERIOD => 12_500,
         EXCESSIVE_PERIOD => 300_000,
         _ => MOCHA_PERIOD_MS,
@@ -188,8 +189,12 @@ pub extern "C" fn simulate_trial(
         Report::disabled(Profile::Dev)
     } else {
         let legacy = BootSource::new(MOCHA_LABEL, "/kernels/boot-plan.bin", None).unwrap();
-        let size = if op == V2_BOOT { V2_SIZE } else { V1_SIZE };
-        Report::for_source(Profile::Dev, size, Medium::Emmc, &legacy).unwrap()
+        let (size, origin) = if matches!(op, V2_BOOT | OTHER_V2) {
+            (V2_SIZE, &source)
+        } else {
+            (V1_SIZE, &legacy)
+        };
+        Report::for_source(Profile::Dev, size, Medium::Emmc, origin).unwrap()
     };
     let mut control = AppTail {
         tail,

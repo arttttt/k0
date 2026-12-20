@@ -21,9 +21,10 @@ boot. Mocha stays read-only even with `k0,trial-state = "app-tail-v1";`.
 
 The model supplies the allowed GPT label and watchdog period together.
 The request and signed plan must both match that label. A second model
-uses `OS-B` and 12 seconds. The legacy K0BR v1 request cannot describe that source. The test
-checks rejection before I/O, then exercises the state protocol directly
-on a synthetic disk, including debit, watchdog start and confirmation.
+uses `OS-B` and 12 seconds. The legacy K0BR v1 request cannot describe
+that source and is rejected before I/O. With K0BR v2 the test checks
+the entire selection path on a synthetic disk, including the attempt
+debit, watchdog registers, exact ticket bytes and confirmation.
 The Tegra124 timer accepts whole seconds from 1 through 255. The model
 checks this before admitting a pending attempt. An unsupported period
 leaves both records intact.
