@@ -77,7 +77,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if frame is not None:
         sctlr = (15, 0, 0, 1, 0, 0, 0)
         cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
-        head = BootDisplay(case if case in logo.TIMEOUTS else display_case, frame)
+        initial = "live" if display_case == "lost-clock" else display_case
+        head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame)
         head.reg[logo.CAR + 0x10] |= 1 << 15
         for base in (logo.DC, logo.CAR, logo.TIMER, logo.PMC, logo.MC):
             cpu.mmio_map(base, 0x4000 if base == logo.DC else 4096,
