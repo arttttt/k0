@@ -332,13 +332,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
     }
 }
 
-/// Keep the operation error independent of the ability to hand off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cleanup {
-    Reset,
-    Card,
-    Controller,
-}
+pub use super::Cleanup;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionError {
@@ -367,14 +361,14 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
     fn finish_card(
         &mut self,
         failed: bool,
-        finish: impl FnOnce(&mut Self, bool) -> Result<(), Error>,
+        finish: impl FnOnce(&mut Self, bool) -> Result<(), Cleanup>,
     ) -> Result<(), Cleanup> {
         if failed {
             self.reset_lines().map_err(|_| Cleanup::Reset)?;
             self.io.write(IRQ, u32::MAX);
         }
         if failed || self.changed || self.outstanding {
-            finish(self, self.outstanding).map_err(|_| Cleanup::Card)?;
+            finish(self, self.outstanding)?;
         }
         self.wait(PRESENT, INHIBIT, 0)
             .map_err(|_| Cleanup::Controller)?;
@@ -384,7 +378,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
     fn restore<O>(
         mut self,
         result: Result<O, Error>,
-        finish: impl FnOnce(&mut Self, bool) -> Result<(), Error>,
+        finish: impl FnOnce(&mut Self, bool) -> Result<(), Cleanup>,
     ) -> Result<O, SessionError> {
         let result = result.and_then(|out| self.check_deadline().map(|_| out));
         let original = *self.status;
@@ -481,7 +475,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         mut self,
         active: bool,
         mut observer: Option<&mut Observation>,
-        finish: impl FnOnce(&mut Session<'_, R, T>, bool) -> Result<(), Error>,
+        finish: impl FnOnce(&mut Session<'_, R, T>, bool) -> Result<(), Cleanup>,
         run: impl FnOnce(&mut Session<'_, R, T>) -> Result<O, Error>,
     ) -> Result<O, SessionError> {
         if let Some(out) = observer.as_deref_mut() {
@@ -537,7 +531,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
     fn transfer<O>(
         &mut self,
         status: &mut Status,
-        finish: impl FnOnce(&mut Session<'_, R, T>, bool) -> Result<(), Error>,
+        finish: impl FnOnce(&mut Session<'_, R, T>, bool) -> Result<(), Cleanup>,
         run: impl FnOnce(&mut Session<'_, R, T>) -> Result<O, Error>,
     ) -> Result<O, SessionError> {
         *status = Status::default();

@@ -1,5 +1,5 @@
 //! Identify an eMMC, then negotiate its volatile bus settings.
-use super::{Command, Error, Host, Protocol, UserArea};
+use super::{Cleanup, Command, Error, Host, Protocol, UserArea};
 use crate::storage::Block;
 #[cfg(test)]
 use crate::storage::ReadBlocks;
@@ -36,7 +36,7 @@ pub(super) fn read(host: &mut impl Host, mut lba: u32, blocks: &mut [Block]) -> 
 /// Recover a possibly interrupted counted read. A last-block CRC can
 /// arrive after the card returned to TRAN. CMD12 is only legal in DATA.
 /// A missing status/stop response still gets one bounded CMD0 recovery.
-pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Error> {
+pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Cleanup> {
     const STATE: u32 = 0xf << 9;
     const DATA: u32 = 5 << 9;
     let stopped = if pending {
@@ -56,14 +56,19 @@ pub fn restore(host: &mut impl EmmcHost, pending: bool) -> Result<(), Error> {
         }
         Ok(())
     });
+    // A host-side restore must succeed before the card can be addressed.
+    // The same timeout can occur in either phase, so classify it here.
     if synchronized.is_err() {
-        host.restart()?;
+        host.restart()
     } else {
-        host.identification_bus()?;
+        host.identification_bus()
     }
-    select(host)?;
+    .map_err(|_| Cleanup::Controller)?;
+    select(host).map_err(|_| Cleanup::Card)?;
     // Verify the bus independently of which area the card exposes.
-    identification_ext(host).map(|_| ())
+    identification_ext(host)
+        .map(|_| ())
+        .map_err(|_| Cleanup::Card)
 }
 
 pub(super) fn ready(host: &mut impl Host) -> Result<(), Error> {
@@ -403,6 +408,9 @@ mod tests {
         sending: bool,
         lost_stop: bool,
         fail_clock: bool,
+        retained_class: u8,
+        ignore_power: bool,
+        hs200_timeout: Option<u16>,
     }
 
     impl Host for Card {
@@ -431,6 +439,7 @@ mod tests {
                 ExtCsd => {
                     let ext = data.unwrap();
                     ext[EXT_CSD_REV] = 7;
+                    ext[POWER_CLASS] = self.retained_class;
                     ext[HS_TIMING] = u8::from(self.hs);
                     ext[DEVICE_TYPE] = self.device_type;
                     if self.width.is_some() && self.width == self.bad_lane {
@@ -439,6 +448,12 @@ mod tests {
                     ext[179] = u8::from(self.fault == 3);
                     ext[61] = u8::from(self.fault == 4);
                     ext[212] = if self.fault == 5 { 1 } else { 2 };
+                    Ok(0)
+                }
+                Switch(super::Switch::Power(class), _) => {
+                    if !self.ignore_power {
+                        self.retained_class = class.0;
+                    }
                     Ok(0)
                 }
                 Switch(super::Switch::HighSpeed, _) => {
@@ -478,6 +493,10 @@ mod tests {
         }
     }
     impl EmmcHost for Card {
+        fn lower_hs200(&mut self) -> Result<Option<u16>, Error> {
+            Ok(self.hs200_timeout.take())
+        }
+
         fn limits(&self) -> Limits {
             self.limits.unwrap_or(Limits {
                 vcc: None,
@@ -512,6 +531,106 @@ mod tests {
             assert_eq!(self.hs, setting.timing == Timing::HighSpeed);
             assert!(self.clock_limit.replace(max_hz).is_none());
             Ok(())
+        }
+    }
+
+    #[test]
+    fn normalize_only_legal_retained_classes_and_require_readback() {
+        const RETAINED: u8 = 13;
+        const RESERVED_BITS: u8 = 0x10;
+        for (value, ignore, clears, ok) in [
+            (0, false, 0, true),
+            (RETAINED, false, 1, true),
+            (RETAINED, true, 1, false),
+            (RESERVED_BITS, false, 0, false),
+        ] {
+            let mut h = Card {
+                retained_class: value,
+                ignore_power: ignore,
+                ..Card::default()
+            };
+            assert_eq!(identification_ext(&mut h).is_ok(), ok);
+            assert_eq!(
+                h.commands
+                    .iter()
+                    .filter(|cmd| matches!(cmd, Command::Switch(Switch::Power(PowerClass(0)), _)))
+                    .count(),
+                clears
+            );
+            assert_eq!(
+                h.commands
+                    .iter()
+                    .filter(|cmd| **cmd == Command::ExtCsd)
+                    .count(),
+                1 + clears
+            );
+        }
+    }
+
+    #[test]
+    fn select_power_by_mode_supply_and_lane_count() {
+        let mut h = Card::default();
+        let mut card = initialize(&mut h).unwrap();
+        // Bytes are indexed by VCC, nibbles by bus width.
+        card.hs200_power = [0x12, 0xd4];
+        card.ddr_power = [0x56, 0x78];
+        let mut bus = FastBus {
+            width: Width::Eight,
+            hz: HS200.max_hz,
+            vcc: Supply::High,
+            max_power_class: 13,
+        };
+        assert_eq!(
+            card.fast_power(bus, Timing::Hs200, Width::Eight),
+            Some(PowerClass(13))
+        );
+        assert_eq!(
+            card.fast_power(bus, Timing::Hs200, Width::Four),
+            Some(PowerClass(4))
+        );
+        bus.max_power_class -= 1;
+        assert_eq!(card.fast_power(bus, Timing::Hs200, Width::Eight), None);
+        bus.vcc = Supply::Low;
+        assert_eq!(
+            card.fast_power(bus, Timing::Hs200, Width::Eight),
+            Some(PowerClass(1))
+        );
+        bus.hz = DDR52.max_hz;
+        assert_eq!(
+            card.fast_power(bus, Timing::Ddr52, Width::Four),
+            Some(PowerClass(6))
+        );
+        bus.vcc = Supply::High;
+        assert_eq!(
+            card.fast_power(bus, Timing::Ddr52, Width::Eight),
+            Some(PowerClass(7))
+        );
+        assert_eq!(card.fast_power(bus, Timing::Ddr52, Width::One), None);
+    }
+
+    #[test]
+    fn synchronized_downgrade_classifies_host_and_card_failures_separately() {
+        const SWITCH_MS: u16 = 250;
+        for (stuck, fault, result) in [
+            (false, 0, Ok(())),
+            (true, 0, Err(Cleanup::Controller)),
+            (false, 6, Err(Cleanup::Card)),
+        ] {
+            let mut h = Card {
+                hs200_timeout: Some(SWITCH_MS),
+                stuck,
+                fault,
+                ..Card::default()
+            };
+            assert_eq!(restore(&mut h, false), result);
+            assert_eq!(
+                &h.commands[..2],
+                &[
+                    Command::Switch(Switch::HighSpeed, SWITCH_MS),
+                    Command::Status
+                ]
+            );
+            assert_eq!(h.commands.contains(&Command::Idle), !stuck);
         }
     }
 

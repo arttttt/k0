@@ -42,6 +42,14 @@ pub enum Error {
     OutOfRange,
 }
 
+/// Keep the operation error independent of the ability to hand off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cleanup {
+    Reset,
+    Card,
+    Controller,
+}
+
 pub trait Host {
     /// CMD9 returns CSD[127:96], including TRAN_SPEED in the low byte.
     fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error>;
