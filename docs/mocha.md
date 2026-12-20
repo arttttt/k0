@@ -349,9 +349,13 @@ read never resumes midway or starts another candidate on that lease.
 See [storage session failure](#storage-session-failure) for shutdown
 order, recovery checks and the one permitted SDR retry.
 
-The ARM model exercises both timings. On Mocha the passive fastboot probe
-observed disabled calibration and static drive settings. This observation
-applies to that entry path only.
+A passive fastboot probe on one Mocha with an SDW16G found calibration
+disabled and GMA at 0x00108040. Two RAM boots read LBA 1 over eight
+lines. All 512 bytes matched Linux in both modes. The HS200 probe at
+81.6 MHz spent 46 µs in pad calibration. The DDR52 probe at 40.8 MHz
+spent 45 µs. The second probe restricted the incoming tree to DDR,
+which also limited the embedded Linux kernel. These measurements cover
+the pad calibration step only. They exclude CMD21 and card transfers.
 See the [trace fields](../tools/mocha/README.md#trace-fields) for the actual
 mode and the first rejection.
 
