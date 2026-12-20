@@ -6,6 +6,7 @@ use k0::{
 };
 
 const PTV: usize = 0;
+const TIMER_ENABLED: u32 = 1 << 31;
 const CFG: usize = 0;
 const STATUS: usize = 4;
 const COMMAND: usize = 8;
@@ -66,13 +67,21 @@ impl<'a> Pair<'a> {
         };
         let timer = Timer5::default();
         if op == super::NO_WATCHDOG {
-            timer.0.set(1 << 31);
+            timer.0.set(TIMER_ENABLED);
         }
-        Self { timer, wdt, readback }
+        Self {
+            timer,
+            wdt,
+            readback,
+        }
     }
 
     pub fn snapshot(&self) -> [u32; 3] {
-        [self.timer.read(PTV), self.wdt.read(CFG), self.wdt.read(STATUS)]
+        [
+            self.timer.read(PTV),
+            self.wdt.read(CFG),
+            self.wdt.read(STATUS),
+        ]
     }
 }
 impl Watchdog for Pair<'_> {

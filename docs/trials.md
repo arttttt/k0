@@ -26,6 +26,31 @@ LLVM, LLD and a plain Android v0 RAM control image with a distinct initramfs.
 python3 -B tests/integration/app_arm.py "$CONTROL"
 ```
 
+### Watchdog handoff in the ARM model
+
+After the durable write and readback, the [Tegra124 driver](../src/drivers/watchdog/tegra124.rs)
+programs simulated TMR5 and WDT0 registers. It requires exclusive access
+to an idle pair. A rejected configuration consumes the attempt and allows
+working only after verifying that the pair is inactive. An ambiguous
+START stops the model before either OS can run.
+
+| Register | Expected value at handoff |
+| --- | --- |
+| TMR5 PTV | `0xc003d090` (periodic, reload 250000) |
+| WDT0 CFG | `0x81e5` (source 5, period 30, PMC2CAR reset) |
+| WDT0 STATUS | bit 0 set (enabled) |
+
+The OS should issue START immediately after checking the pending report
+and live registers. The 30000 ms in K0BR is a nominal period measured
+from START in k0. Time spent entering Linux consumes that budget.
+A ping restarts the watchdog counter and leaves the health deadline intact.
+
+The [timing test](../tests/integration/watchdog.py) uses Tegra K1 TRM
+DP-06905-001 v03p §§7.7–7.10. At 1 MHz the timer ticks every 250001 µs.
+The fourth expiration occurs on tick 120. The model varies the phase of
+the first tick, checks an early and a last-tick ping, and rejects a ping
+at reset. It does not execute Linux or measure the hardware reset path.
+
 ## Host-selected RAM images
 
 The operator [selects one role](../tools/mocha/README.md#manual-kit-selection)

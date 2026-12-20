@@ -28,6 +28,7 @@ library
   probe             → drivers, storage, fs, formats::{zip, android}, linux, config::request
   probe::stage      → boot::buffers, sha2
   drivers/clock     → drivers::Registers
+  drivers/watchdog  → drivers::Registers (trial model only)
   drivers/mmc       → drivers::{Registers, Timer, clock}, storage::{Block, ReadBlocks}
   drivers/display   → drivers::{Registers, Timer, clock}, drivers/power
   drivers/gpio      → drivers::Registers

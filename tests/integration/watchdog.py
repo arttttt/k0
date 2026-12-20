@@ -6,6 +6,9 @@ TIMER5 = 5
 ENABLED = 1
 START = 1
 SYSTEM_RESET = 4
+RELOAD = 250_000
+PERIOD = 30
+RESET_TICKS = SYSTEM_RESET * PERIOD
 
 
 class Counter:
@@ -34,14 +37,14 @@ class Counter:
 
 def check_handoff(registers, timeout_ms):
     ptv, cfg, status = registers
-    assert ptv == ENABLE | PERIODIC | 250_000
-    assert cfg == PMC_TO_CAR | (30 << 4) | TIMER5
+    assert ptv == ENABLE | PERIODIC | RELOAD
+    assert cfg == PMC_TO_CAR | (PERIOD << 4) | TIMER5
     assert status & ENABLED
     assert timeout_ms == 30_000
     # TMR5 is already running at START. Cover both extremes of its phase.
-    tick_us = 250_001
+    tick_us = RELOAD + 1
     for first_tick in (1, tick_us):
-        reset = first_tick + (4 * 30 - 1) * tick_us
+        reset = first_tick + (RESET_TICKS - 1) * tick_us
         stalled = Counter(ptv, cfg, first_tick)
         assert stalled.advance(reset - 1)
         assert not stalled.command(reset, START)
@@ -50,4 +53,4 @@ def check_handoff(registers, timeout_ms):
             alive = Counter(ptv, cfg, first_tick)
             assert alive.command(ping, START)
             assert alive.advance(reset)
-            assert not alive.advance(ping + 120 * tick_us)
+            assert not alive.advance(ping + RESET_TICKS * tick_us)
