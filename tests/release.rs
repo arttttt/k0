@@ -3,8 +3,10 @@
 
 use k0::{
     config::source::BootSource,
-    release::{self, Download, Policy},
-    stage::Buffers,
+    loader::{
+        release::{self, Download, Policy},
+        stage::Buffers,
+    },
     storage::{Block, ReadBlocks},
 };
 use sha2::{Digest, Sha256};

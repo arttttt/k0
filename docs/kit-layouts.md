@@ -71,7 +71,7 @@ for concatenated images or a kernel built with
 
 ## Experimental kit.bin v1
 
-The [reader](../src/release/split.rs) requires an exact 512-byte file.
+The [reader](../src/loader/release/split.rs) requires an exact 512-byte file.
 Offsets are decimal bytes. Integers are little-endian u32. Text fields
 hold nonempty printable ASCII, a NUL and zero padding. Kernel version
 uses the numbered release identifier syntax. The profile fixes component

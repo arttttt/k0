@@ -6,6 +6,10 @@ device protocols. It can run against memory buffers and simulated
 devices on a development host. The [binary](../src/main.rs) supplies
 physical access and connects those components for one target.
 
+The two crate roots are the only files directly under `src/`. A module
+with child files owns a directory and declares them in `mod.rs`. A leaf
+uses a single file. Keep feature gates on the modules they enable.
+
 ## Dependency rules
 
 Arrows mean “imports”. This is a dependency map, independent of the
@@ -15,7 +19,7 @@ order in which the boot code runs.
 binary
   board             → hardware public API, library
   hardware/arch     → board::start, hardware/entry, boot
-  hardware/entry    → boot, linux
+  hardware/entry    → boot, linux, loader::stage::Buffers (stage)
   hardware/soc      → hardware/entry, driver interfaces, linux device tree reader
 
 library
@@ -27,15 +31,24 @@ library
   drivers/pmic      → drivers::Timer, drivers/i2c
   drivers/backlight → drivers::Timer, drivers/i2c
   linux             → boot, config::source, fs::valid_path (when enabled)
-  manifest          → ed25519-dalek, base64ct
-  release           → manifest, stage, storage, config::source, fs, formats::zip, sha2
-  release::split    → release, manifest, stage, storage, config::source, fs, ed25519-dalek
-  stage             → storage, config::source, fs, formats::{zip, android}, linux, sha2
+  loader::stage     → storage, config::source, fs, formats::{zip, android}, linux, sha2
+  loader::release   → loader::stage, config::source, storage, fs, formats::zip, sha2
+                      loader::release::manifest
+    manifest        → ed25519-dalek, base64ct
+    split           → loader::release, loader::release::manifest, loader::stage,
+                      storage, config::source, fs, ed25519-dalek
   config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   formats::{zip, android} → storage::ReadAt
   boot, storage     → core
 ```
+
+The `android` and `zip` readers can each be enabled alone. The `stage`
+feature adds the loader and selects both readers, ext4 and SHA-256.
+`verify` adds release verification including its manifest reader.
+`split` adds the signed split reader to that release module.
+The type `config::source::BootSource` is available in every build.
+Its constructor needs `ext4`, and archive members also require `zip`.
 
 - **Composition.** The port chooses concrete objects and passes dependencies
   through constructors or arguments. Only the architecture entry calls
@@ -134,6 +147,8 @@ and the recovery object cannot issue panel commands.
 | Resolve a path and map file offsets to sectors | [fs](../src/fs/) | Partition selection, executable selection |
 | Resolve a stored archive member and translate byte offsets | [zip](../src/formats/zip.rs) | Filesystem paths, boot image formats |
 | Derive section offsets and sizes in a boot image | [android](../src/formats/android.rs) | Physical destinations, handoff, archive discovery |
+| Copy sections into caller-provided buffers | [loader/stage](../src/loader/stage.rs) | Trust policy, physical addresses |
+| Verify the selected kit and prepare its image | [loader/release](../src/loader/release/) | Board arguments, final transfer |
 | Request optional measurements and encode results | [probe](../src/probe/) | Required boot validation, hardware cleanup |
 
 The compiler enforces the library/binary split. Dependencies between
@@ -280,16 +295,16 @@ A failure never triggers a search for a different kit.
 
 ### ZIP input
 
-1. [The manifest reader](../src/manifest.rs) checks the selected
+1. [The manifest reader](../src/loader/release/manifest.rs) checks the selected
    profile and verifies the signature over the exact payload bytes.
    It returns a sequence, length and SHA-256 digest. The release policy
    compares the signed digest with the requested pin before opening the
    ZIP. Without a pin, only the original sequence is eligible.
-2. [The release reader](../src/release.rs) reads the named archive once
+2. [The release reader](../src/loader/release/mod.rs) reads the named archive once
    into a separate RAM grant. After the controller closes, it compares
    the digest of **all** the bytes with the signed digest. An immutable
    borrow of that copy is the only input to archive extraction.
-3. [The staging code](../src/stage.rs) checks the image layout and asks
+3. [The staging code](../src/loader/stage.rs) checks the image layout and asks
    the port for destinations. Copying or parsing a section cannot
    authorize a jump. The port verifies board compatibility, selects
    firmware arguments and edits the copied DTB within its capacity.
@@ -301,7 +316,7 @@ A failure never triggers a search for a different kit.
 ### Split input
 
 A verification request without an archive member takes the optional
-[split reader](../src/release/split.rs). It requires a pinned
+[split reader](../src/loader/release/split.rs). It requires a pinned
 [`kit.bin`](kit-layouts.md#experimental-kitbin-v1) beside `zImage`.
 The trusted request must provide both digests. The reader compares the
 SHA-256 of all 512 bytes with the selected record digest, verifies the
@@ -316,7 +331,7 @@ participate in SHA-256, leaving the DTB edit allowance outside the hash.
 A failed read, timeout or mismatch clears all three grants, including
 the allowance. This path never retries through the archive reader.
 
-Both paths return `release::Prepared` to the port. It contains validated
+Both paths return `loader::release::Prepared` to the port. It contains validated
 sections, the command line and the original ZIP identity. Board policy
 and the tree edit still precede construction of the checked entry.
 An accepted signature does not establish freshness. There is no stored

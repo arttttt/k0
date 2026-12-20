@@ -11,14 +11,10 @@ pub mod formats;
 #[cfg(feature = "ext4")]
 pub mod fs;
 pub mod linux;
-#[cfg(feature = "verify")]
-pub mod manifest;
+#[cfg(feature = "stage")]
+pub mod loader;
 #[cfg(any(feature = "storage", feature = "display"))]
 pub mod probe;
-#[cfg(feature = "verify")]
-pub mod release;
-#[cfg(feature = "stage")]
-pub mod stage;
 #[cfg(feature = "storage")]
 pub mod storage;
 

@@ -146,7 +146,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 if let (Some(out), Some(source)) = (_fields.stage, inputs.source.as_ref()) {
                     let staged =
                         k0::probe::storage::with_disk(controller, ready, &mut trace, |disk, _| {
-                            k0::stage::read(disk, source, |sizes| {
+                            k0::loader::stage::read(disk, source, |sizes| {
                                 let plan =
                                     memory::plan(_ram.image(), _ram.tree(), inputs.initrd?, sizes)
                                         .ok()?;

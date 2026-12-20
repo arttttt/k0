@@ -1,7 +1,7 @@
 #![cfg(feature = "verify")]
 #![forbid(unsafe_code)]
 
-use k0::manifest::verify;
+use k0::loader::release::manifest::verify;
 use std::{env, fs};
 
 const DEVICE: &str = "mocha";

@@ -7,7 +7,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
-pub(crate) const LIMIT: u32 = 20 * 1024 * 1024;
+pub(super) const LIMIT: u32 = 20 * 1024 * 1024;
 
 pub struct Buffers<'a> {
     pub starts: [u32; 3],
@@ -47,7 +47,7 @@ impl Buffers<'_> {
     }
 }
 
-pub(crate) fn copy<'a, R: ReadAt>(
+pub(super) fn copy<'a, R: ReadAt>(
     image: &mut R,
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
 ) -> Result<Option<Buffers<'a>>, R::Error> {
@@ -80,7 +80,7 @@ pub(crate) fn copy<'a, R: ReadAt>(
     Ok(Some(buffers))
 }
 
-pub(crate) fn valid(parts: &[&mut [u8]; 3], tree_size: u32) -> bool {
+pub(super) fn valid(parts: &[&mut [u8]; 3], tree_size: u32) -> bool {
     let [kernel, ramdisk, tree] = parts;
     linux::valid_zimage(kernel)
         && ramdisk.starts_with(&[0x1f, 0x8b, 8])

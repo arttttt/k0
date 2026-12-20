@@ -9,9 +9,11 @@ use k0::{
         mmc::tegra::{Controller, Port},
     },
     linux::{Verification, chosen},
+    loader::{
+        release::{Policy, fetch},
+        stage::Buffers,
+    },
     probe::{Trace, storage::with_disk},
-    release::{Policy, fetch},
-    stage::Buffers,
 };
 
 /// Only this module can construct a checked entry.
@@ -67,7 +69,7 @@ impl Job<'_, '_> {
             {
                 let kit_sha256 = self.request.kit_sha256.as_ref()?;
                 let downloaded = with_disk(controller, ready, trace, |disk, _| {
-                    k0::release::split::fetch(
+                    k0::loader::release::split::fetch(
                         disk,
                         self.source,
                         self.request.manifest,

@@ -1,13 +1,14 @@
 //! Verify a signed release and extract the selected image from that same copy.
+use super::stage::{self, Buffers};
 use crate::{
     config::source::BootSource,
     formats::zip,
-    fs, manifest,
-    stage::{self, Buffers},
+    fs,
     storage::{ReadAt, ReadBlocks, gpt},
 };
 use sha2::{Digest, Sha256};
 
+pub mod manifest;
 #[cfg(feature = "split")]
 pub mod split;
 
