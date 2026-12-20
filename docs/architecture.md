@@ -74,6 +74,36 @@ Its constructor needs `ext4`, and archive members also require `zip`.
   recognizes its format from the medium. The result is bytes. Deciding
   whether those bytes may be executed is a separate boot decision.
 
+## Selecting a device mode
+
+Use this pattern when a device can operate in multiple configurations.
+
+1. The device driver describes each supported mode with a typed constant.
+   A mode names the protocol timing, allowed widths and rate bounds.
+   Keep the programming sequence in the implementation of that mode.
+   Register offsets and bit masks belong to the controller driver.
+2. The board composes a device, a controller and the resources routed
+   to that connector. Supply allowed modes in preference order and
+   constrain them with the actual wiring, supply and clock limits.
+   A device tree describes facts such as connected lanes. It cannot
+   prove that the attached device supports a given rate.
+3. The protocol driver intersects those choices with device capabilities
+   and the rates the controller can actually generate. Decide on a
+   concrete setting before touching hardware. An unsupported choice
+   may be skipped. An incomplete transition requires recovery.
+4. The protocol driver orders the device and controller operations.
+   Confirm the result by readback or a transfer. Expose data access only
+   after verification. The owner of a failed transition must restore a
+   known state before trying a slower setting. If recovery is uncertain,
+   end the session and propagate that fact to the owner of the handoff.
+
+For example, an eMMC advertises timings in EXT_CSD. The port limits
+bus width and supplies a clock. SDHCI encodes the divider. For a panel
+the panel driver describes display timings, a DSI host constrains lane
+rates, and the board provides routed lanes, power and reset. Keep these
+types local to their protocols. A shared mode registry across unrelated
+devices would couple their lifecycles.
+
 ## Device contracts and board wiring
 
 Name a driver for the part or a verified family of compatible parts.
@@ -204,6 +234,8 @@ pub trait ReadBlocks {
     type Error;
     fn sectors(&self) -> u32;
     fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), Self::Error>;
+    // Defaults to single-sector reads.
+    fn read_blocks(&mut self, lba: u32, out: &mut [Block]) -> Result<(), Self::Error>;
 }
 ```
 

@@ -79,14 +79,13 @@ impl Clocks {
 
     #[cfg(feature = "sd")]
     pub fn with_sd<O>(&mut self, host: Sdmmc, run: impl FnOnce(&mut Sdmmc3) -> O) -> Option<O> {
-        const SDMMC3_GATE: u32 = 69;
         const BANK_U: u32 = 64;
-        if host.gate() != SDMMC3_GATE
+        if host.gate() != gates::SDMMC3_GATE
             || !gates::live(
                 &self.car,
                 gates::GATES_U,
                 gates::RESET_U,
-                1 << (SDMMC3_GATE - BANK_U),
+                1 << (gates::SDMMC3_GATE - BANK_U),
             )
             || self.car.read(gates::SDMMC3_SOURCE) != gates::SDMMC_PLLP_51MHZ
         {
@@ -94,7 +93,7 @@ impl Clocks {
         }
         // SAFETY: the CAR gate and reset of the fixed SDMMC3 window are live.
         let mut io = unsafe { Sdmmc3::take() };
-        k0::drivers::mmc::tegra::sd_ready(&io).then(|| run(&mut io))
+        k0::drivers::mmc::sdhci::sd_ready(&io).then(|| run(&mut io))
     }
 
     pub fn snapshot(&self) -> [u32; 6] {
@@ -114,7 +113,7 @@ impl Clocks {
         host: Sdmmc,
         run: impl FnOnce(&mut Sdmmc4, bool) -> O,
     ) -> Option<O> {
-        if host.gate() == 15
+        if host.gate() == gates::SDMMC4_GATE
             && gates::live(&self.car, gates::GATES_L, gates::RESET_L, 1 << host.gate())
         {
             // SAFETY: SDMMC4 is clocked and out of reset. Active reads

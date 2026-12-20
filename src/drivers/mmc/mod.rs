@@ -1,8 +1,9 @@
-//! Shared single-block transport. Each card family owns identification.
+//! Shared card transport. Each card family owns identification.
 use crate::storage::{Block, ReadBlocks};
-mod emmc;
+pub mod emmc;
 #[cfg(feature = "sd")]
 pub mod sd;
+pub mod sdhci;
 pub mod tegra;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,9 +14,13 @@ pub enum Command {
     SetRca,
     Select,
     ExtCsd,
+    Switch(emmc::Switch),
     Csd,
     Status,
     Read,
+    SetBlockCount,
+    ReadMultiple,
+    Stop,
     #[cfg(feature = "sd")]
     App,
     #[cfg(feature = "sd")]
@@ -42,9 +47,12 @@ pub trait Host {
     fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error>;
     fn delay(&self, us: u32) -> Result<(), Error>;
 
-    /// Called only after identification. A zero limit keeps the current clock.
-    #[cfg(feature = "fast-emmc")]
-    fn set_read_clock(&mut self, max_hz: u32) -> Result<(), Error>;
+    fn read_run(&mut self, lba: u32, blocks: &mut [Block]) -> Result<(), Error> {
+        for (i, block) in blocks.iter_mut().enumerate() {
+            self.command(Command::Read, lba + i as u32, Some(block))?;
+        }
+        Ok(())
+    }
 }
 
 /// Only a successful identification grants access to the block reader.
@@ -65,6 +73,16 @@ impl<H: Host> ReadBlocks for UserArea<'_, H> {
             return Err(Error::OutOfRange);
         }
         self.host.command(Command::Read, lba, Some(out))?;
+        Ok(())
+    }
+    fn read_blocks(&mut self, lba: u32, blocks: &mut [Block]) -> Result<(), Error> {
+        let left = self.sectors.checked_sub(lba).ok_or(Error::OutOfRange)?;
+        if blocks.len() > left as usize {
+            return Err(Error::OutOfRange);
+        }
+        if !blocks.is_empty() {
+            self.host.read_run(lba, blocks)?;
+        }
         Ok(())
     }
 }

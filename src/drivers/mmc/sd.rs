@@ -89,10 +89,6 @@ mod tests {
         fn delay(&self, _: u32) -> Result<(), Error> {
             Ok(())
         }
-        #[cfg(feature = "fast-emmc")]
-        fn set_read_clock(&mut self, _: u32) -> Result<(), Error> {
-            panic!("eMMC divider on SD")
-        }
         fn command(
             &mut self,
             cmd: Command,

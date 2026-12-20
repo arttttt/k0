@@ -115,7 +115,7 @@ def variants(tree):
     yield "missing", splice(tree, start, end, b"")
     yield "duplicate-reg", replace(other[b"reg"], cells(0, 0x700b0600, 0, 0x200))
     yield "duplicate-node", splice(tree, end, end, tree[start:end])
-    yield "bus-width", replace(mmc[b"bus-width"], cells(4))
+    yield "bus-width", replace(mmc[b"bus-width"], cells(3))
     yield "clocks", replace(mmc[b"clocks"], cells(handle, 14))
     yield "resets", replace(mmc[b"resets"], cells(handle, 14))
     yield "gated", tree

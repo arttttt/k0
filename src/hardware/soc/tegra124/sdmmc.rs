@@ -1,6 +1,7 @@
 //! Resolve the supported Tegra124 eMMC wiring from the firmware tree.
 //! A register tuple can only select a known window. It never becomes a pointer.
 use super::{CAR_BASE, CAR_SIZE};
+use k0::drivers::{clock::tegra124 as gates, mmc::emmc::Width};
 use k0::linux::{Node, visit_nodes};
 
 pub(super) const BASE: usize = 0x700b0600;
@@ -17,6 +18,8 @@ pub struct Hosts {
 
 pub struct Sdmmc {
     gate: u32,
+    pub width: Width,
+    pub max_hz: Option<u32>,
 }
 
 fn enabled(status: Option<&[u8]>) -> bool {
@@ -34,9 +37,9 @@ impl Sdmmc {
 
     pub fn discover(tree: &[u8], #[cfg(feature = "sd")] pins: [u32; 2]) -> Hosts {
         Hosts {
-            emmc: Self::find(tree, BASE, 15, None),
+            emmc: Self::find(tree, BASE, gates::SDMMC4_GATE, None),
             #[cfg(feature = "sd")]
-            sd: Self::find(tree, SD_BASE, 69, Some(pins)),
+            sd: Self::find(tree, SD_BASE, gates::SDMMC3_GATE, Some(pins)),
         }
     }
 
@@ -81,6 +84,7 @@ impl Sdmmc {
             resets,
             clock_name,
             reset_name,
+            maximum,
         ] = host.properties([
             b"compatible",
             b"status",
@@ -91,10 +95,20 @@ impl Sdmmc {
             b"resets",
             b"clock-names",
             b"reset-names",
+            b"max-frequency",
         ])?;
+        let width = match u32::from_be_bytes(width?.try_into().ok()?) {
+            1 if !removable => Width::One,
+            4 => Width::Four,
+            8 if !removable => Width::Eight,
+            _ => return None,
+        };
+        let max_hz = match maximum {
+            Some(bytes) => Some(u32::from_be_bytes(bytes.try_into().ok()?)),
+            None => None,
+        };
         if compatible? != b"nvidia,tegra124-sdhci\0"
             || !enabled(status)
-            || width? != (if removable { 4u32 } else { 8u32 }).to_be_bytes()
             || if removable {
                 fixed.is_some()
             } else {
@@ -167,7 +181,11 @@ impl Sdmmc {
             }
             Some(())
         })?;
-        Some(Self { gate })
+        Some(Self {
+            gate,
+            width,
+            max_hz,
+        })
     }
 }
 

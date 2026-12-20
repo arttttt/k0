@@ -1,6 +1,6 @@
 use super::Trace;
 use crate::config::request::PartitionProbe;
-use crate::drivers::mmc::tegra::Observation;
+use crate::drivers::mmc::sdhci::Observation;
 use crate::storage::{Block, ReadBlocks, gpt};
 
 #[cfg(feature = "ext4")]
@@ -231,7 +231,7 @@ impl Trace<'_> {
             [
                 match transfer.result {
                     Ok(()) => 1,
-                    Err(error) if error.reset_unconfirmed => 2,
+                    Err(error) if error.cleanup.is_some() => 2,
                     Err(_) => 0,
                 },
                 status.command,

@@ -1,10 +1,36 @@
 //! Bind the selected card protocol to its one-shot host session.
+use crate::hardware::soc::tegra124::Sdmmc;
+use k0::drivers::mmc::{
+    emmc::{HS_SDR, LEGACY, Mode},
+    sdhci::Slot,
+    tegra,
+};
+
+// Only SDR on the firmware's already powered and calibrated bus.
+// No tuning, voltage changes or CAR reparenting during this boot.
+const MODES: &[Mode] = &[HS_SDR, LEGACY];
+const EMMC_MAX_HZ: u32 = 25_500_000;
+#[cfg(feature = "sd")]
+const SD_MAX_HZ: u32 = 6_375_000;
+
+pub(super) fn emmc_slot(port: &Sdmmc) -> Slot {
+    tegra::slot(
+        port.width,
+        port.max_hz.unwrap_or(EMMC_MAX_HZ).min(EMMC_MAX_HZ),
+    )
+}
+
+#[cfg(feature = "sd")]
+pub(super) fn sd_slot(port: &Sdmmc) -> Slot {
+    tegra::slot(port.width, port.max_hz.unwrap_or(SD_MAX_HZ).min(SD_MAX_HZ))
+}
+
 use k0::{
     drivers::{
         Timer,
         mmc::{
             Error, UserArea,
-            tegra::{Controller, Observation, Port, Session, SessionError},
+            sdhci::{Controller, Observation, Port, Session, SessionError},
         },
     },
     storage::ReadBlocks,
@@ -35,7 +61,7 @@ impl<R: Port, T: Timer> Card<'_, '_, R, T> {
         self.controller.with_host(self.ready, host, |session| {
             use k0::config::request::BootDevice;
             let mut disk = match self.device {
-                BootDevice::Emmc => UserArea::identify(session)?,
+                BootDevice::Emmc => UserArea::identify(session, MODES)?,
                 #[cfg(feature = "sd")]
                 BootDevice::Sd => k0::drivers::mmc::sd::identify(session)?,
             };

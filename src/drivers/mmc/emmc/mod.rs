@@ -1,0 +1,288 @@
+//! Identify an eMMC, then negotiate its volatile bus settings.
+use super::{Command, Error, Host, UserArea};
+use crate::storage::Block;
+#[cfg(test)]
+use crate::storage::ReadBlocks;
+mod mode;
+pub use mode::*;
+
+const RCA: u32 = 1 << 16;
+const EXT_CSD_REV: usize = 192;
+const DEVICE_TYPE: usize = 196;
+const HS_TIMING: usize = 185;
+const PARTITION_CONFIG: usize = 179;
+const DATA_SECTOR_SIZE: usize = 61;
+const SEC_COUNT: usize = 212;
+
+pub(super) fn ready(host: &mut impl Host) -> Result<(), Error> {
+    const READY_AND_STATE: u32 = 0x1f00;
+    const TRAN_READY: u32 = 0x900;
+    const SWITCH_ERROR: u32 = 1 << 7;
+    let r1 = host.command(Command::Status, RCA, None)?;
+    if r1 & (READY_AND_STATE | SWITCH_ERROR) != TRAN_READY {
+        return Err(Error::NotReady);
+    }
+    Ok(())
+}
+
+/// CSD TRAN_SPEED is a four-bit multiplier times a three-bit unit.
+/// Reserved encodings rule out this timing.
+fn transfer_hz(speed: u8) -> u32 {
+    const TENTHS: [u32; 16] = [
+        0, 10, 12, 13, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80,
+    ];
+    const UNIT: [u32; 8] = [10_000, 100_000, 1_000_000, 10_000_000, 0, 0, 0, 0];
+    if speed & 0x80 != 0 {
+        return 0;
+    }
+    TENTHS[(speed >> 3) as usize] * UNIT[(speed & 7) as usize]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Identity {
+    sectors: u32,
+    legacy_hz: u32,
+    revision: u8,
+    structure: u8,
+    device_type: u8,
+    erase_group: u8,
+}
+
+impl Identity {
+    fn read(host: &mut impl Host, legacy_hz: u32, timing: Timing) -> Result<Self, Error> {
+        const STRUCTURE: usize = 194;
+        const HC_ERASE_GRP_SIZE: usize = 224;
+        let mut ext = [0; 512];
+        host.command(Command::ExtCsd, 0, Some(&mut ext))?;
+        if ext[EXT_CSD_REV] < 2 || ext[PARTITION_CONFIG] & 7 != 0 || ext[DATA_SECTOR_SIZE] != 0 {
+            return Err(Error::UnsupportedArea);
+        }
+        let sectors = u32::from_le_bytes(ext[SEC_COUNT..SEC_COUNT + 4].try_into().unwrap());
+        if sectors == 0 || ext[HS_TIMING] & 0xf != u8::from(timing == Timing::HighSpeed) {
+            return Err(Error::Card);
+        }
+        Ok(Self {
+            sectors,
+            legacy_hz,
+            revision: ext[EXT_CSD_REV],
+            structure: ext[STRUCTURE],
+            device_type: ext[DEVICE_TYPE],
+            erase_group: ext[HC_ERASE_GRP_SIZE],
+        })
+    }
+
+    fn max_hz(self, timing: Timing) -> u32 {
+        const HS_26: u8 = 1;
+        const HS_52: u8 = 2;
+        match timing {
+            Timing::Legacy => self.legacy_hz,
+            Timing::HighSpeed if self.device_type & HS_52 != 0 => 52_000_000,
+            Timing::HighSpeed if self.device_type & HS_26 != 0 => 26_000_000,
+            Timing::HighSpeed => 0,
+        }
+    }
+
+    fn configure(self, host: &mut impl EmmcHost, modes: &[Mode]) -> Result<Setting, Error> {
+        let limits = host.limits();
+        for mode in modes {
+            if mode.timing == Timing::HighSpeed && !limits.high_speed {
+                continue;
+            }
+            let ceiling = mode.max_hz.min(limits.max_hz).min(self.max_hz(mode.timing));
+            let Some(hz) = host.rate(ceiling).filter(|hz| *hz != 0 && *hz <= ceiling) else {
+                continue;
+            };
+            for &width in mode.widths {
+                if width > limits.width {
+                    continue;
+                }
+                let candidate = Setting {
+                    width,
+                    timing: mode.timing,
+                    hz,
+                };
+                let result = candidate.apply(host, self).and_then(|_| {
+                    let check = Self::read(host, self.legacy_hz, candidate.timing)?;
+                    if check != self {
+                        return Err(Error::Card);
+                    }
+                    Ok(candidate)
+                });
+                if result.is_ok() {
+                    return result;
+                }
+                // A failed switch can leave the host and card on different
+                // widths. Never try the next mode in that state.
+                host.restart()?;
+                if initialize(host)? != self {
+                    return Err(Error::Card);
+                }
+            }
+        }
+        Err(Error::NotReady)
+    }
+}
+
+pub(super) fn initialize(host: &mut impl Host) -> Result<Identity, Error> {
+    use Command::*;
+    host.command(Idle, 0, None)?;
+    host.delay(2000)?;
+    let mut tries = 100;
+    loop {
+        let ocr = host.command(OpCond, 0x40ff_8080, None)?;
+        if ocr & (1 << 31) != 0 {
+            if (ocr >> 29) & 3 != 2 {
+                return Err(Error::Addressing);
+            }
+            break;
+        }
+        tries -= 1;
+        if tries == 0 {
+            return Err(Error::Timeout);
+        }
+        host.delay(10000)?;
+    }
+    host.command(Cid, 0, None)?;
+    host.command(SetRca, RCA, None)?;
+    let csd = host.command(Csd, RCA, None)?;
+    host.command(Select, RCA, None)?;
+
+    ready(host)?;
+    Identity::read(host, transfer_hz(csd as u8), Timing::Legacy)
+}
+
+impl<'a, H: EmmcHost> UserArea<'a, H> {
+    pub fn identify(host: &'a mut H, modes: &[Mode]) -> Result<Self, Error> {
+        let card = initialize(host)?;
+        card.configure(host, modes)?;
+        Ok(Self {
+            host,
+            sectors: card.sectors,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    #[derive(Default)]
+    struct Card {
+        commands: Vec<Command>,
+        fault: u8,
+        clock_limit: Option<u32>,
+    }
+
+    impl Host for Card {
+        fn command(
+            &mut self,
+            cmd: Command,
+            arg: u32,
+            data: Option<&mut Block>,
+        ) -> Result<u32, Error> {
+            use Command::*;
+            self.commands.push(cmd);
+            assert_eq!(data.is_some(), matches!(cmd, ExtCsd | Read));
+            match cmd {
+                OpCond if self.commands.len() == 2 || self.fault == 6 => Ok(0),
+                OpCond if self.fault == 1 => Ok(0x8000_0000),
+                OpCond => Ok(0xc000_0000),
+                Csd => Ok(0x9012_0032),
+                Status if self.fault == 2 => Ok(0x800),
+                Status => Ok(0x900),
+                ExtCsd => {
+                    let ext = data.unwrap();
+                    ext[192] = 7;
+                    ext[179] = u8::from(self.fault == 3);
+                    ext[61] = u8::from(self.fault == 4);
+                    ext[212] = if self.fault == 5 { 1 } else { 2 };
+                    Ok(0)
+                }
+                Read => {
+                    assert_eq!(arg, 1);
+                    data.unwrap()[0] = 42;
+                    Ok(0)
+                }
+                _ => Ok(0),
+            }
+        }
+
+        fn delay(&self, us: u32) -> Result<(), Error> {
+            assert!(matches!(us, 2000 | 10000));
+            Ok(())
+        }
+    }
+    impl EmmcHost for Card {
+        fn limits(&self) -> Limits {
+            Limits {
+                width: Width::One,
+                max_hz: 26_000_000,
+                high_speed: false,
+            }
+        }
+        fn rate(&self, hz: u32) -> Option<u32> {
+            Some(hz)
+        }
+        fn restart(&mut self) -> Result<(), Error> {
+            panic!()
+        }
+        fn width(&mut self, _: Width) -> Result<(), Error> {
+            panic!()
+        }
+        fn clock(&mut self, setting: Setting) -> Result<(), Error> {
+            let max_hz = setting.hz;
+            assert_eq!(self.commands.last(), Some(&Command::ExtCsd));
+            assert!(self.clock_limit.replace(max_hz).is_none());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn decode_legacy_speed_or_keep_identification_clock() {
+        assert_eq!(transfer_hz(0x32), 25_000_000);
+        assert_eq!(transfer_hz(0x69), 6_000_000);
+        assert_eq!(transfer_hz(0x71), 7_000_000);
+        for invalid in [0, 2, 0x34, 0x37, 0xb2, 0xff] {
+            assert_eq!(transfer_hz(invalid), 0);
+        }
+    }
+
+    #[test]
+    fn read_only_after_selection() {
+        use Command::*;
+        let mut host = Card::default();
+        let mut block = [0; 512];
+        let mut card = UserArea::identify(&mut host, &[LEGACY]).unwrap();
+        assert_eq!(card.sectors(), 2);
+        card.read(1, &mut block).unwrap();
+        assert_eq!(block[0], 42);
+        assert_eq!(host.clock_limit, Some(25_000_000));
+        assert_eq!(
+            host.commands,
+            [
+                Idle, OpCond, OpCond, Cid, SetRca, Csd, Select, Status, ExtCsd, ExtCsd, Read
+            ]
+        );
+    }
+
+    #[test]
+    fn reject_invalid_area_state_or_address_before_reading() {
+        for fault in 1..=6 {
+            let mut host = Card {
+                fault,
+                ..Card::default()
+            };
+            let mut block = [0; 512];
+            let result = UserArea::identify(&mut host, &[LEGACY])
+                .and_then(|mut card| card.read(1, &mut block));
+            assert!(result.is_err());
+            assert!(!host.commands.contains(&Command::Read));
+            assert_eq!(host.clock_limit.is_some(), fault == 5);
+            assert_eq!(block, [0; 512]);
+            if fault == 6 {
+                assert_eq!(host.commands.len(), 101);
+            }
+        }
+    }
+}

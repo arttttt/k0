@@ -8,7 +8,7 @@ use k0::{
     config::request::Handoff,
     drivers::{
         Timer,
-        mmc::tegra::{Controller, Port},
+        mmc::sdhci::{Controller, Port},
     },
     probe::Trace,
 };
@@ -21,14 +21,14 @@ pub(super) fn run<R: Port, T: Timer>(
     _ram: EntryMemory<'_>,
     trace: Option<Trace<'_>>,
     #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
-) -> Destination {
+) -> Result<Destination, k0::boot::Error> {
     let fields = inputs.probe;
     #[cfg(feature = "verify")]
     if let Some(request) = inputs.verification {
         use super::release::{Failure, Job};
         use k0::probe::ReleaseStep;
         let (Some(source), Some(initrd)) = (inputs.source.as_ref(), inputs.initrd) else {
-            return Destination::Embedded;
+            return Ok(Destination::Embedded);
         };
         let job = Job {
             request,
@@ -65,20 +65,25 @@ pub(super) fn run<R: Port, T: Timer>(
                         );
                     }
                 }
-                Err(Failure::Fetch) => trace.release_progress(ReleaseStep::Requested),
+                Err(Failure::Fetch | Failure::Restore) => {
+                    trace.release_progress(ReleaseStep::Requested)
+                }
                 Err(Failure::Verify) => trace.release_progress(ReleaseStep::Downloaded),
                 Err(Failure::PrepareTree) => trace.release_progress(ReleaseStep::Verified),
             }
             trace.stack_used(crate::hardware::stack_used());
         }
-        return result
+        if matches!(result, Err(Failure::Restore)) {
+            return Err(k0::boot::Error::Storage);
+        }
+        return Ok(result
             .ok()
             .and_then(|checked| checked.target)
-            .map_or(Destination::Embedded, Destination::Release);
+            .map_or(Destination::Embedded, Destination::Release));
     }
 
     let Some(mut trace) = trace else {
-        return Destination::Embedded;
+        return Ok(Destination::Embedded);
     };
     let mut observation = Measurements::default();
     #[cfg(feature = "stage")]
@@ -97,6 +102,9 @@ pub(super) fn run<R: Port, T: Timer>(
             })
         });
         trace.storage(observation.host, observation.sectors);
+        if matches!(&staged, Err(e) if e.cleanup.is_some()) {
+            return Err(k0::boot::Error::Storage);
+        }
         if let Ok(Some(parts)) = staged {
             let start = _timer.now();
             k0::probe::stage::report(parts, out, || {
@@ -105,7 +113,7 @@ pub(super) fn run<R: Port, T: Timer>(
             trace.after_hash(_timer.now());
         }
         trace.stack_used(crate::hardware::stack_used());
-        return Destination::Embedded;
+        return Ok(Destination::Embedded);
     }
 
     #[cfg(feature = "ext4")]
@@ -125,6 +133,9 @@ pub(super) fn run<R: Port, T: Timer>(
     let _sizes = card
         .read(|disk| k0::probe::storage::read(disk, fields.sector, fields.partition, &mut trace));
     trace.storage(observation.host, observation.sectors);
+    if matches!(&_sizes, Err(e) if e.cleanup.is_some()) {
+        return Err(k0::boot::Error::Storage);
+    }
     #[cfg(all(feature = "ext4", feature = "android"))]
     if let (Some(out), Some(initrd), Ok(Some(sizes))) = (fields.plan, inputs.initrd, _sizes)
         && let Ok(plan) = super::memory::plan(_ram.image(), _ram.tree(), initrd, sizes)
@@ -139,5 +150,5 @@ pub(super) fn run<R: Port, T: Timer>(
     if measure {
         trace.stack_used(crate::hardware::stack_used());
     }
-    Destination::Embedded
+    Ok(Destination::Embedded)
 }

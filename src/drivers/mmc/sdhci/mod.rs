@@ -1,0 +1,607 @@
+//! SDHCI PIO transport for the firmware's powered, idle controller.
+use super::{
+    Command, Error, Host,
+    emmc::{self, EmmcHost},
+};
+mod bus;
+use crate::drivers::{Registers, Timer};
+use crate::storage::Block;
+pub use bus::Slot;
+
+pub trait Port: Registers {
+    fn write8(&self, offset: usize, value: u8);
+    fn write16(&self, offset: usize, value: u16);
+}
+
+const INHIBIT: u32 = 3;
+const CMD_INHIBIT: u32 = 1;
+const COMMAND_COMPLETE: u32 = 1;
+const TRANSFER_COMPLETE: u32 = 1 << 1;
+const BUFFER_READY: u32 = 1 << 5;
+const DATA_PRESENT: u32 = 1 << 21;
+const READ_DIRECTION: u32 = 1 << 4;
+const MULTIPLE: u32 = 1 << 5;
+const COUNT_ENABLE: u32 = 1 << 1;
+const ABORT_COMMAND: u32 = 3 << 22;
+const BLOCK_BYTES: u32 = 512;
+// Cap the duration and recovery cost of one PIO request independently of file size.
+const MAX_BLOCKS: usize = 128;
+const BLOCK: usize = 0x04;
+const ARG: usize = 0x08;
+const COMMAND: usize = 0x0c;
+const RESPONSE: usize = 0x10;
+const FIFO: usize = 0x20;
+const PRESENT: usize = 0x24;
+const CONTROL: usize = 0x28;
+const CLOCK: usize = 0x2c;
+const IRQ: usize = 0x30;
+const ENABLE: usize = 0x34;
+const SIGNAL: usize = 0x38;
+const TIMING: usize = 0x3e;
+const ERRORS: u32 = 0xffff_8000;
+
+const SESSION_US: u32 = 60_000_000;
+const CLEANUP_US: u32 = 2_000_000;
+const R1_ERRORS: u32 = 0xfff9_a080;
+const R1: u32 = 0x1a;
+const R1_BUSY: u32 = 0x1b;
+const R2: u32 = 9;
+const R3: u32 = 2;
+const BUFFER_READ_ENABLE: u32 = 1 << 11;
+const RESET_CMD_DATA: u8 = (1 << 1) | (1 << 2);
+const RESET_BYTE: usize = CLOCK + 3;
+const HOST_CONTROL_2_WORD: usize = TIMING - 2;
+
+#[derive(Default, Clone, Copy)]
+pub struct Status {
+    pub command: u32,
+    pub irq: u32,
+    pub response: u32,
+    /// Raw TRAN_SPEED for comparison with the card's CSD in Linux.
+    pub csd_speed: u8,
+    pub setting: Option<emmc::Setting>,
+    pub multiple: u32,
+    /// The transfer clock was enabled after identification.
+    pub fast: bool,
+    pub reads: u32,
+}
+
+pub struct Session<'a, R: Port, T: Timer> {
+    io: &'a R,
+    timer: &'a T,
+    status: &'a mut Status,
+    control: u32,
+    clock: u16,
+    timing: u16,
+    start: u32,
+    sd_transfer: bool,
+    slot: Slot,
+    changed: bool,
+    outstanding: bool,
+    cleanup: bool,
+}
+
+impl<R: Port, T: Timer> Session<'_, R, T> {
+    // Includes identification and all transfers. Individual waits also
+    // have poll bounds in case the microsecond counter stops.
+    fn check_deadline(&self) -> Result<(), Error> {
+        if self.timer.now().wrapping_sub(self.start)
+            >= if self.cleanup { CLEANUP_US } else { SESSION_US }
+        {
+            return Err(Error::Timeout);
+        }
+        Ok(())
+    }
+
+    fn wait(&self, reg: usize, mask: u32, expected: u32) -> Result<(), Error> {
+        if self.timer.wait(|| self.io.read(reg) & mask == expected) {
+            Ok(())
+        } else {
+            Err(Error::Timeout)
+        }
+    }
+
+    fn event(&mut self, bit: u32) -> Result<(), Error> {
+        let event = || self.io.read(IRQ) & (ERRORS | bit) != 0;
+        // Allow margin beyond the 100 ms SDHC read timeout. Each wait
+        // has independent time and poll limits, even on a stopped timer.
+        let ready = self.timer.wait(event)
+            || (self.sd_transfer && bit == BUFFER_READY && self.timer.wait(event));
+        self.status.irq = self.io.read(IRQ);
+        if self.status.irq & ERRORS != 0 {
+            return Err(Error::Controller);
+        }
+        if !ready {
+            return Err(Error::Timeout);
+        }
+        self.io.write(IRQ, bit);
+        Ok(())
+    }
+}
+
+impl<R: Port, T: Timer> Host for Session<'_, R, T> {
+    fn delay(&self, us: u32) -> Result<(), Error> {
+        self.timer.delay(us).then_some(()).ok_or(Error::Timeout)
+    }
+
+    fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error> {
+        self.issue(
+            cmd,
+            arg,
+            data.map(core::slice::from_mut).unwrap_or_default(),
+        )
+    }
+
+    fn read_run(&mut self, mut lba: u32, blocks: &mut [Block]) -> Result<(), Error> {
+        let limit = if self.sd_transfer { 1 } else { MAX_BLOCKS };
+        for batch in blocks.chunks_mut(limit) {
+            if batch.len() == 1 {
+                self.issue(Command::Read, lba, batch)?;
+            } else {
+                // A manual CMD23 bounds the card and the same count bounds SDHCI.
+                // Auto CMD23 is disabled on Tegra124. No automatic CMD12.
+                self.issue(Command::SetBlockCount, batch.len() as u32, &mut [])?;
+                self.issue(Command::ReadMultiple, lba, batch)?;
+                emmc::ready(self)?;
+            }
+            lba = lba
+                .checked_add(batch.len() as u32)
+                .ok_or(Error::OutOfRange)?;
+        }
+        Ok(())
+    }
+}
+
+impl<R: Port, T: Timer> Session<'_, R, T> {
+    fn issue(&mut self, cmd: Command, arg: u32, data: &mut [Block]) -> Result<u32, Error> {
+        use Command::*;
+        let index = match cmd {
+            #[cfg(feature = "sd")]
+            SdIfCond => 8,
+            #[cfg(feature = "sd")]
+            SdRca => 3,
+            Idle => 0,
+            OpCond => 1,
+            Cid => 2,
+            SetRca => 3,
+            Switch(_) => 6,
+            Select => 7,
+            Stop => 12,
+            ReadMultiple => 18,
+            SetBlockCount => 23,
+            ExtCsd => 8,
+            Csd => 9,
+            Status => 13,
+            Read => 17,
+            #[cfg(feature = "sd")]
+            App => 55,
+            #[cfg(feature = "sd")]
+            SdOpCond => 41,
+        };
+        self.status.command = index;
+        self.wait(PRESENT, if cmd == Stop { CMD_INHIBIT } else { INHIBIT }, 0)?;
+        self.io.write(IRQ, u32::MAX);
+        let mode = match cmd {
+            Idle => 0,
+            OpCond => R3,
+            #[cfg(feature = "sd")]
+            SdOpCond => R3,
+            #[cfg(feature = "sd")]
+            App | SdIfCond | SdRca => R1,
+            Cid | Csd => R2,
+            Select | Switch(_) | Stop => R1_BUSY,
+            SetRca | Status | ExtCsd | Read | ReadMultiple | SetBlockCount => R1,
+        };
+        let mut flags = (index << 24) | (mode << 16);
+        if !data.is_empty() {
+            self.io
+                .write(BLOCK, ((data.len() as u32) << 16) | BLOCK_BYTES);
+            flags |= DATA_PRESENT | READ_DIRECTION;
+            if cmd == ReadMultiple {
+                flags |= MULTIPLE | COUNT_ENABLE;
+            }
+        }
+        if cmd == Stop {
+            flags |= ABORT_COMMAND;
+        }
+        let argument = match cmd {
+            Switch(field) => field.argument(),
+            _ => arg,
+        };
+        self.io.write(ARG, argument);
+        // Tegra consumes transfer mode and command in a single transaction.
+        self.check_deadline()?;
+        if matches!(cmd, Read | ReadMultiple) {
+            self.status.reads += data.len() as u32;
+        }
+        if cmd == ReadMultiple {
+            self.status.multiple += 1;
+            self.outstanding = true;
+        }
+        if matches!(cmd, Switch(_)) {
+            self.changed = true;
+        }
+        self.io.write(COMMAND, flags);
+        self.event(COMMAND_COMPLETE)?;
+        let response = if cmd == Csd {
+            // SDHCI strips R2's CRC byte. RESPONSE3 holds CSD[127:104]
+            // and the top byte of RESPONSE2 holds CSD[103:96].
+            let speed = self.io.read(RESPONSE + 8) >> 24;
+            self.status.csd_speed = speed as u8;
+            (self.io.read(RESPONSE + 12) << 8) | speed
+        } else {
+            self.io.read(RESPONSE)
+        };
+        self.status.response = response;
+        let card_status = matches!(mode, R1 | R1_BUSY);
+        #[cfg(feature = "sd")]
+        let card_status = card_status && !matches!(cmd, SdRca | SdIfCond);
+        if card_status && response & R1_ERRORS != 0 {
+            return Err(Error::Card);
+        }
+        if !data.is_empty() {
+            for block in data {
+                self.event(BUFFER_READY)?;
+                self.wait(PRESENT, BUFFER_READ_ENABLE, BUFFER_READ_ENABLE)?;
+                self.check_deadline()?;
+                for word in block.as_chunks_mut::<4>().0 {
+                    *word = self.io.read(FIFO).to_le_bytes();
+                }
+            }
+            self.event(TRANSFER_COMPLETE)?;
+            self.wait(PRESENT, INHIBIT, 0)?;
+            self.outstanding = false;
+        } else if matches!(cmd, Select | Switch(_) | Stop) {
+            self.wait(PRESENT, INHIBIT, 0)?;
+            if cmd != Select {
+                self.event(TRANSFER_COMPLETE)?;
+            }
+            if cmd == Stop {
+                self.outstanding = false;
+            }
+        }
+        self.check_deadline()?;
+        Ok(response)
+    }
+}
+
+/// Keep the operation error independent of the ability to hand off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cleanup {
+    Reset,
+    Stop,
+    Card,
+    Controller,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionError {
+    pub cause: Error,
+    pub cleanup: Option<Cleanup>,
+}
+
+impl From<Error> for SessionError {
+    fn from(cause: Error) -> Self {
+        Self {
+            cause,
+            cleanup: None,
+        }
+    }
+}
+
+impl<R: Port, T: Timer> Session<'_, R, T> {
+    fn reset_lines(&self) -> Result<(), Error> {
+        self.io.write8(RESET_BYTE, RESET_CMD_DATA);
+        self.wait(CLOCK, u32::from(RESET_CMD_DATA) << 24, 0)
+    }
+
+    fn finish_card(&mut self, failed: bool) -> Result<(), Cleanup> {
+        if failed {
+            self.reset_lines().map_err(|_| Cleanup::Reset)?;
+            self.io.write(IRQ, u32::MAX);
+        }
+        if self.outstanding {
+            // A predefined count terminates a successful read only.
+            // CMD12 must be able to interrupt a busy data line.
+            self.issue(Command::Stop, 0, &mut [])
+                .map_err(|_| Cleanup::Stop)?;
+            emmc::ready(self).map_err(|_| Cleanup::Stop)?;
+        }
+        if self.changed {
+            self.identification_clock()
+                .map_err(|_| Cleanup::Controller)?;
+            self.width(emmc::Width::One)
+                .map_err(|_| Cleanup::Controller)?;
+            // CMD0 resets volatile settings. Confirm TRAN and transfer an
+            // EXT_CSD at the identification width before gating the clock.
+            emmc::initialize(self).map_err(|_| Cleanup::Card)?;
+        }
+        self.wait(PRESENT, INHIBIT, 0)
+            .map_err(|_| Cleanup::Controller)?;
+        self.check_deadline().map_err(|_| Cleanup::Controller)
+    }
+
+    fn restore<O>(mut self, result: Result<O, Error>) -> Result<O, SessionError> {
+        let result = result.and_then(|out| self.check_deadline().map(|_| out));
+        let original = *self.status;
+        self.cleanup = true;
+        self.start = self.timer.now();
+        let card = self.finish_card(result.is_err());
+        *self.status = original;
+        self.io.write16(CLOCK, 0);
+        self.io.write(IRQ, u32::MAX);
+        self.io.write(ENABLE, 0);
+        self.io.write(CONTROL, self.control);
+        self.io.write16(TIMING, self.timing);
+        let idle = bus::idle_clock(self.clock);
+        self.io.write16(CLOCK, idle);
+        let restored = self.io.read(CONTROL) == self.control
+            && (self.io.read(HOST_CONTROL_2_WORD) >> 16) as u16 == self.timing
+            && self.io.read(IRQ) == 0
+            && self.io.read(ENABLE) == 0
+            && self.io.read(SIGNAL) == 0
+            && self
+                .wait(CLOCK, u16::MAX.into(), u32::from(idle | bus::STABLE))
+                .is_ok()
+            && self.check_deadline().is_ok();
+        let cleanup = card
+            .err()
+            .or_else(|| (!restored).then_some(Cleanup::Controller));
+        match (result, cleanup) {
+            (Ok(out), None) => Ok(out),
+            (res, cleanup) => Err(SessionError {
+                cause: res.err().unwrap_or(Error::Controller),
+                cleanup,
+            }),
+        }
+    }
+}
+
+/// Optional observations, separate from the result of reading the disk.
+#[derive(Default)]
+pub struct Observation {
+    pub initial: Option<[u32; 5]>,
+    pub transfer: Option<Transfer>,
+}
+
+pub struct Transfer {
+    pub timing: u32,
+    pub status: Status,
+    pub result: Result<(), SessionError>,
+    pub restored: [u32; 3],
+}
+
+pub struct Controller<'a, R, T> {
+    io: &'a mut R,
+    timer: &'a T,
+    slot: Slot,
+}
+
+impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
+    pub fn new(io: &'a mut R, timer: &'a T, slot: Slot) -> Self {
+        Self { io, timer, slot }
+    }
+
+    /// Lend the controller for exactly one host session.
+    /// Restore the controller before sampling it, even on initialization errors.
+    pub fn with_host<O>(
+        mut self,
+        active: bool,
+        mut observer: Option<&mut Observation>,
+        run: impl FnOnce(&mut Session<'_, R, T>) -> Result<O, Error>,
+    ) -> Result<O, SessionError> {
+        if let Some(out) = observer.as_deref_mut() {
+            out.initial = Some(self.snapshot());
+            out.transfer = None;
+        }
+        if !active {
+            return Err(Error::NotReady.into());
+        }
+        let timing = observer.as_ref().map(|_| self.timing());
+        let mut status = Status::default();
+        let result = self.transfer(&mut status, run);
+        if let (Some(out), Some(timing)) = (observer, timing) {
+            out.transfer = Some(Transfer {
+                timing,
+                status,
+                result: result.as_ref().map(|_| ()).map_err(|e| *e),
+                restored: self.final_state(),
+            });
+        }
+        result
+    }
+
+    fn snapshot(&self) -> [u32; 5] {
+        [PRESENT, CONTROL, CLOCK, IRQ, 0x100].map(|reg| self.io.read(reg))
+    }
+
+    fn timing(&self) -> u32 {
+        self.io.read(HOST_CONTROL_2_WORD)
+    }
+
+    fn final_state(&self) -> [u32; 3] {
+        [self.io.read(PRESENT), self.io.read(CLOCK), self.timer.now()]
+    }
+
+    fn transfer<O>(
+        &mut self,
+        status: &mut Status,
+        run: impl FnOnce(&mut Session<'_, R, T>) -> Result<O, Error>,
+    ) -> Result<O, SessionError> {
+        *status = Status::default();
+        let io = &*self.io;
+        let timer = self.timer;
+        let control = io.read(CONTROL);
+        let clock = io.read(CLOCK);
+        if io.read(PRESENT) & 3 != 0
+            || control & 0x100 == 0
+            || clock & 7 != 3
+            || clock >> 24 != 0
+            || io.read(IRQ) != 0
+            || !timer.delay(10)
+        {
+            return Err(Error::NotReady.into());
+        }
+        let timing = (io.read(HOST_CONTROL_2_WORD) >> 16) as u16;
+        let mut session = Session {
+            io,
+            timer,
+            status,
+            control,
+            clock: clock as u16,
+            timing,
+            start: timer.now(),
+            sd_transfer: false,
+            slot: self.slot,
+            changed: false,
+            outstanding: false,
+            cleanup: false,
+        };
+        io.write(SIGNAL, 0);
+        io.write(ENABLE, 0x03ff_0023);
+        io.write(CONTROL, control & !0x3e);
+        // CMD0 returns the card to SDR. Firmware may have left the host in DDR50.
+        io.write16(TIMING, timing & !0x80c7);
+        let result = (|| {
+            session.identification_clock()?;
+            session.delay(1000)?;
+            run(&mut session)
+        })();
+        session.restore(result)
+    }
+}
+
+#[cfg(feature = "sd")]
+impl<R: Port, T: Timer> super::sd::SdHost for Session<'_, R, T> {
+    fn transfer_clock(&mut self, max_hz: u32) -> Result<(), Error> {
+        self.sd_clock(max_hz)?;
+        self.sd_transfer = true;
+        Ok(())
+    }
+    fn capacity_field(&self) -> u32 {
+        // SDHCI exposes CSD[39:8] in RESPONSE0. C_SIZE fits in RESPONSE1.
+        (self.io.read(RESPONSE + 4) >> 8) & 0x3f_ffff
+    }
+}
+
+#[cfg(feature = "sd")]
+pub fn sd_ready(io: &impl Registers) -> bool {
+    const INSERTED_AND_STABLE: u32 = 3 << 16;
+    const POWER_33V: u32 = 0x0f << 8;
+    const SIGNAL_18V: u32 = 1 << 19;
+    // Only admit the longest defined SDHCI data timeout (2^27 ticks).
+    const TIMEOUT_CONTROL: u32 = 0xff << 16;
+    const MAX_DATA_TIMEOUT: u32 = 0xe << 16;
+    let present = io.read(PRESENT);
+    present != u32::MAX
+        && io.read(CLOCK) & TIMEOUT_CONTROL == MAX_DATA_TIMEOUT
+        && present & INSERTED_AND_STABLE == INSERTED_AND_STABLE
+        && io.read(CONTROL) & POWER_33V == POWER_33V
+        && io.read(HOST_CONTROL_2_WORD) & SIGNAL_18V == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+
+    struct Clock;
+    impl Timer for Clock {
+        fn now(&self) -> u32 {
+            0
+        }
+        fn delay(&self, _: u32) -> bool {
+            true
+        }
+        fn wait(&self, mut ready: impl FnMut() -> bool) -> bool {
+            ready()
+        }
+    }
+
+    struct Bank {
+        words: [Cell<u32>; 65],
+        unstable: bool,
+        stuck: bool,
+    }
+
+    impl Registers for Bank {
+        fn read(&self, offset: usize) -> u32 {
+            self.words[offset / 4].get()
+        }
+        fn write(&self, offset: usize, value: u32) {
+            let word = &self.words[offset / 4];
+            word.set(if offset == IRQ {
+                word.get() & !value
+            } else {
+                value
+            });
+        }
+    }
+
+    impl Port for Bank {
+        fn write8(&self, offset: usize, value: u8) {
+            assert_eq!(offset, 0x2f);
+            assert_eq!(value, 6);
+            if self.stuck {
+                self.write(CLOCK, self.read(CLOCK) | 6 << 24);
+            }
+        }
+        fn write16(&self, offset: usize, value: u16) {
+            let word = offset & !3;
+            let shift = (offset & 3) * 8;
+            let stable = u32::from(offset == CLOCK && value & 1 != 0 && !self.unstable) << 1;
+            self.write(
+                word,
+                (self.read(word) & !(0xffff << shift)) | (u32::from(value) << shift) | stable,
+            );
+        }
+    }
+
+    #[test]
+    fn reset_outcome_is_independent_of_card_or_clock_failure() {
+        for unstable in [false, true] {
+            for stuck in [false, true] {
+                let mut bank = Bank {
+                    words: core::array::from_fn(|_| Cell::new(0)),
+                    unstable,
+                    stuck,
+                };
+                bank.write(CONTROL, 0x13e);
+                bank.write(CLOCK, 0x103);
+                bank.write(0x3c, 0x8007_0000);
+                let mut observer = Observation::default();
+                let result = Controller::new(
+                    &mut bank,
+                    &Clock,
+                    crate::drivers::mmc::tegra::slot(emmc::Width::Eight, 25_500_000),
+                )
+                .with_host(true, Some(&mut observer), |session| {
+                    assert!(!unstable);
+                    session.io.write(ENABLE, 1);
+                    Err::<(), _>(Error::Card)
+                });
+                let cause = if unstable {
+                    Error::Timeout
+                } else {
+                    Error::Card
+                };
+                assert_eq!(
+                    result,
+                    Err(SessionError {
+                        cause,
+                        cleanup: if stuck {
+                            Some(Cleanup::Reset)
+                        } else {
+                            unstable.then_some(Cleanup::Controller)
+                        }
+                    })
+                );
+                assert_eq!(observer.transfer.unwrap().result, result);
+                assert_eq!(bank.read(CLOCK) & 0xfffd, 0x101);
+                assert_eq!(bank.read(CONTROL), 0x13e);
+                assert_eq!(bank.read(0x3c), 0x8007_0000);
+                assert_eq!(bank.read(IRQ) | bank.read(ENABLE), 0);
+            }
+        }
+    }
+}

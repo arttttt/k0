@@ -19,6 +19,8 @@ pub fn live(car: &impl Registers, gates: usize, reset: usize, mask: u32) -> bool
     enabled(car, gates, mask) && car.read(reset) & mask == 0
 }
 
+pub const SDMMC3_GATE: u32 = 69;
+pub const SDMMC4_GATE: u32 = 15;
 pub const SDMMC4_SOURCE: usize = 0x164;
 pub const SDMMC3_SOURCE: usize = 0x1bc;
 pub const SDMMC_SOURCE_HZ: u32 = 51_000_000;
@@ -44,7 +46,7 @@ mod tests {
     }
     #[test]
     fn unavailable_gated_and_reset_hosts_are_not_live() {
-        let host = 1 << 15;
+        let host = 1 << SDMMC4_GATE;
         for bank in [
             Bank(u32::MAX, 0),
             Bank(0, 0),
