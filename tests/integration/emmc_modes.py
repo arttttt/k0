@@ -6,8 +6,10 @@ import struct
 import subprocess
 import tempfile
 
-from unicorn import UC_HOOK_MEM_WRITE
+from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_MEM_WRITE, UC_MODE_ARM
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R1, UC_ARM_REG_R2
 
+import logo
 import normal_boot
 from plan_boot import REQUEST, boot_result, encode, v2_result
 from probe_image import unpack
@@ -200,6 +202,36 @@ class FastCard(release.Card):
             assert not self.taps and (POWER, CLASS) not in self.changes
         return self.reads
 
+def passive_sample(tree, binary, kernel):
+    """Trace firmware state without a data request or any controller write."""
+    trace = b"-------- " * 40
+    incoming = overlay(tree, 'k0,probe = "0-1234abcd"; k0,trace = "' + trace.decode() + '";')
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    card = FastCard(bytes(512 * release.SECTORS), "passive", None)
+
+    def unexpected(*args):
+        raise AssertionError("passive trace wrote SDMMC4")
+
+    cpu.mmio_map(0x700b0000, 4096, card.read, None, unexpected, None)
+    for address in (logo.TIMER, logo.CAR, logo.PMC):
+        cpu.mem_map(address, 4096)
+    cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
+    cpu.mem_write(logo.CAR + SOURCE, struct.pack("<I", 14))
+    for address, data in ((release.BASE, binary), (release.IN_TREE, incoming)):
+        cpu.mem_map(address, (len(data) + 4095) & ~4095)
+        cpu.mem_write(address, data)
+    cpu.reg_write(UC_ARM_REG_R1, 0x1234)
+    cpu.reg_write(UC_ARM_REG_R2, release.IN_TREE)
+    embedded = release.BASE + len(binary) - len(kernel)
+    cpu.emu_start(release.BASE, embedded, count=10_000_000)
+    assert cpu.reg_read(UC_ARM_REG_PC) == embedded
+    fields = cpu.mem_read(release.IN_TREE + incoming.index(trace), len(trace)).split()
+    assert [int(t, 16) for t in fields[11:17]] == [
+        INHERITED, 0, 7, (1 << 29) | 0x0202, 0, 0x12121010]
+    assert fields[21] == b"--------"
+    print("Passive pad trace, no SDMMC writes")
+
+
 def rail_cases(tree, dtb):
     """Replace one supply at a time without touching the actual regulator nodes."""
     def put(*args):
@@ -240,6 +272,7 @@ def run(tmp, control, rails_only):
     (tmp / "zImage").write_bytes(kernel)
     key, working, _ = prepare_kits(tmp, tmp, modules="handoff split logo")
     binary = (tmp / "out/mocha/k0.bin").read_bytes()
+    passive_sample(tree, binary, kernel)
     pair = tmp / "1234abcd"
     pair.mkdir()
 
