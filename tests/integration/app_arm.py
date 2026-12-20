@@ -25,7 +25,8 @@ SIZE = 64 * MIB
 A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
 (BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE,
- READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT, V2_BOOT) = range(15)
+ READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT,
+ V2_BOOT, OTHER_V2) = range(16)
 REPORT_BYTES = 176
 WATCHDOG_REGS = struct.Struct("<III")
 OTHER_SECONDS = 12
@@ -118,7 +119,7 @@ def run(tmp, control):
         cpu.mem_map(SCRATCH, 16*MIB)
         cpu.mem_write(BASE, binary)
         cpu.mem_write(DISK, disk)
-        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation in (OTHER_PORT, OTHER_CONFIRM, NO_REPORT) else "APP"))
+        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation in (OTHER_PORT, OTHER_CONFIRM, NO_REPORT, OTHER_V2) else "APP"))
         for offset, data in zip((A, B), pair, strict=True):
             cpu.mem_write(DISK+offset, data)
         if patch:
@@ -135,17 +136,19 @@ def run(tmp, control):
         cpu.emu_start(entry, END, timeout=120_000_000)
         assert cpu.reg_read(UC_ARM_REG_PC) == END
         after = tuple(bytes(cpu.mem_read(DISK+offset, 512)) for offset in (A, B))
-        result = bytes(cpu.mem_read(CONFIG+32, REPORT_BYTES if operation in (V2_BOOT, OTHER_PORT) else 128))
+        result = bytes(cpu.mem_read(CONFIG+32, REPORT_BYTES if operation in (V2_BOOT, OTHER_PORT, OTHER_V2) else 128))
         flag = cpu.reg_read(UC_ARM_REG_R0)
         registers = WATCHDOG_REGS.unpack(cpu.mem_read(CONFIG+len(key)+REPORT_BYTES, WATCHDOG_REGS.size))
-        if operation == OTHER_PORT:
-            assert result == bytes(REPORT_BYTES)
+        if operation in (OTHER_PORT, OTHER_V2):
             if flag:
                 assert registers == (watchdog.ENABLE | watchdog.PERIODIC | watchdog.RELOAD,
                                      watchdog.PMC_TO_CAR | (OTHER_SECONDS << 4) | watchdog.TIMER5,
                                      watchdog.ENABLED)
             else:
                 assert registers == (0, 0, 0)
+            if operation == OTHER_V2:
+                return flag, after, result
+            assert result == bytes(REPORT_BYTES)
             return flag, after
         if operation == NO_REPORT:
             assert flag == 0 and after == pair and registers == (0, 0, 0)
@@ -170,6 +173,10 @@ def run(tmp, control):
     assert start((ready, ready), NO_REPORT) == working_archive
     print("OS-B without a ticket channel selected working and preserved both records", flush=True)
     assert start((ready, ready), OTHER_PORT, alternate) == (OTHER_SECONDS * 1000, (ready, used))
+    expected = bytearray(boot_result(alternate, 2, 0, b"model", True))
+    expected[80] = 1
+    struct.pack_into(">I", expected, 84, OTHER_SECONDS * 1000)
+    assert start((ready, ready), OTHER_V2) == (1, (ready, used), v2_result(expected, "OS-B"))
     identity = sha256(alternate).digest() + alternate[8:16][::-1] + bytes([1]) + alternate[448:512]
     assert start((ready, used), OTHER_CONFIRM, identity)[:2] == (1, (done, used))
     print("OS-B model verified debit, 12 s watchdog and confirmation", flush=True)
