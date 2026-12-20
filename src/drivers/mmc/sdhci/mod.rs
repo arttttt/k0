@@ -75,6 +75,8 @@ pub struct Status {
     /// Raw TRAN_SPEED for comparison with the card's CSD in Linux.
     pub csd_speed: u8,
     pub setting: Option<emmc::Setting>,
+    pub rejected: Option<(emmc::Timing, emmc::Rejection)>,
+    pub read_error: bool,
     pub multiple: u32,
     pub cleanup_command: u32,
     /// The transfer clock was enabled after identification.
@@ -173,6 +175,21 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
 
 impl<R: Port, T: Timer> Session<'_, R, T> {
     fn issue(&mut self, cmd: Command, arg: u32, data: &mut [Block]) -> Result<u32, Error> {
+        let result = self.execute(cmd, arg, data);
+        if result.is_err()
+            && self.status.setting.is_some()
+            && self.status.fast
+            && matches!(
+                cmd,
+                Command::Read | Command::ReadMultiple | Command::SetBlockCount | Command::Status
+            )
+        {
+            self.status.read_error = true;
+        }
+        result
+    }
+
+    fn execute(&mut self, cmd: Command, arg: u32, data: &mut [Block]) -> Result<u32, Error> {
         use Command::*;
         let index = match cmd {
             #[cfg(feature = "sd")]
@@ -426,6 +443,11 @@ pub struct Controller<'a, R, T> {
 impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
     pub fn new(io: &'a mut R, timer: &'a T, slot: Slot) -> Self {
         Self { io, timer, slot }
+    }
+
+    /// A new session is possible only after the previous loan has ended.
+    pub fn lend(&mut self) -> Controller<'_, R, T> {
+        Controller::new(self.io, self.timer, self.slot)
     }
 
     /// Lend the controller for exactly one host session.

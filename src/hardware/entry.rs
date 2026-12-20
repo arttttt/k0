@@ -61,7 +61,7 @@ impl<'a> EntryMemory<'a> {
 #[cfg(feature = "stage")]
 impl<'a> EntryMemory<'a> {
     /// Reuse staging only once the previous borrow and all its slices ended.
-    #[cfg(feature = "split")]
+    #[cfg(feature = "verify")]
     pub fn lend(&mut self) -> EntryMemory<'_> {
         EntryMemory {
             image: self.image,

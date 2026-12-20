@@ -1,7 +1,7 @@
 //! The selected release owns the boot decision. Diagnostics can only observe it.
 use super::{
     Destination,
-    card::{Card, Measurements},
+    card::{Card, MODES, Measurements},
 };
 use crate::hardware::EntryMemory;
 use k0::{
@@ -30,27 +30,48 @@ pub(super) fn run<R: Port, T: Timer>(
         let (Some(source), Some(initrd)) = (inputs.source.as_ref(), inputs.initrd) else {
             return Destination::Embedded;
         };
-        let job = Job {
-            request,
-            marker: fields.marker,
-            source,
-            ram: _ram,
-            initrd,
-        };
-        let mut observation = trace.as_ref().map(|_| Measurements::default());
-        let card = Card {
-            device: inputs.device,
-            controller,
-            ready,
-            observer: observation.as_mut(),
-        };
-        let result = job.check(
-            card,
-            _timer,
+        let mut controller = controller;
+        let mut ram = _ram;
+        let mut observation = Measurements::default();
+        #[cfg(feature = "split")]
+        let baseline = report.clone();
+        let mut attempt = |modes, measurements: &mut Measurements| {
+            let job = Job {
+                request: &request,
+                marker: fields.marker,
+                source,
+                ram: ram.lend(),
+                initrd: initrd.clone(),
+            };
+            let card = Card {
+                device: inputs.device,
+                controller: controller.lend(),
+                modes,
+                ready,
+                observer: Some(measurements),
+            };
             #[cfg(feature = "split")]
-            report,
-        );
-        if let (Some(mut trace), Some(observation)) = (trace, observation) {
+            report.clone_from(&baseline);
+            job.check(
+                card,
+                _timer,
+                #[cfg(feature = "split")]
+                report,
+            )
+        };
+        let mut result = attempt(MODES, &mut observation);
+        // Retry the entire authenticated read once. Never mix ranges across
+        // sessions, retry a signature error, or reuse an unconfirmed controller.
+        if matches!(result, Err(Failure::Fetch))
+            && let Some(timing) = observation.retry_sdr()
+        {
+            observation = Measurements::default();
+            result = attempt(super::card::SDR, &mut observation);
+            if let Some(t) = &mut observation.host.transfer {
+                t.status.rejected = Some((timing, k0::drivers::mmc::emmc::Rejection::Read));
+            }
+        }
+        if let Some(mut trace) = trace {
             trace.firmware_args(fields.args_info);
             trace.storage(observation.host, observation.sectors);
             match &result {
@@ -86,6 +107,7 @@ pub(super) fn run<R: Port, T: Timer>(
         let card = Card {
             device: inputs.device,
             controller,
+            modes: MODES,
             ready,
             observer: Some(&mut observation),
         };
@@ -119,6 +141,7 @@ pub(super) fn run<R: Port, T: Timer>(
     let card = Card {
         device: inputs.device,
         controller,
+        modes: MODES,
         ready: active,
         observer: Some(&mut observation),
     };

@@ -92,9 +92,26 @@ pub enum Supply {
     High,
 }
 
+/// First reason a faster timing could not be used, for storage inspection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Rejection {
+    Card = 1,
+    Host = 2,
+    Wiring = 3,
+    Clock = 4,
+    Calibration = 5,
+    Power = 6,
+    Transition = 7,
+    Tuning = 8,
+    Verify = 9,
+    Read = 10,
+}
+
 pub trait EmmcHost: Host {
-    fn fast_bus(&self, _timing: Timing, _ceiling: u32) -> Option<FastBus> {
-        None
+    fn rejected(&mut self, _timing: Timing, _reason: Rejection) {}
+    fn fast_bus(&self, _timing: Timing, _ceiling: u32) -> Result<FastBus, Rejection> {
+        Err(Rejection::Host)
     }
     fn enter(&mut self, _setting: Setting) -> Result<(), Error> {
         Err(Error::NotReady)
@@ -215,7 +232,8 @@ impl Setting {
         }
         host.clock(self)?;
         if self.timing == Timing::Hs200 {
-            host.tune(self.width)?;
+            host.tune(self.width)
+                .inspect_err(|_| host.rejected(self.timing, Rejection::Tuning))?;
         }
         Ok(())
     }

@@ -40,7 +40,7 @@ pub(super) enum Failure {
 }
 
 pub(super) struct Job<'a, 'b> {
-    pub request: Verification<'a>,
+    pub request: &'b Verification<'a>,
     pub marker: Option<&'a str>,
     pub source: &'b BootSource<'a>,
     pub ram: EntryMemory<'b>,
@@ -74,7 +74,7 @@ impl Job<'_, '_> {
         let mut record = [0; 512];
         let linux = Linux {
             firmware,
-            request: &self.request,
+            request: self.request,
             initrd: self.initrd.clone(),
             marker: self.marker,
         };

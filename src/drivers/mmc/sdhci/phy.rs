@@ -1,12 +1,12 @@
 //! Optional platform clock, signaling and sampling controls.
 //! The SDHCI session gates SDCLK before changing platform registers.
 use super::{Error, Port, Session, Timer, bus, emmc};
-use emmc::{FastBus, Setting, Timing, Width};
+use emmc::{FastBus, Rejection, Setting, Timing, Width};
 
 pub trait Phy {
     /// Return the actual card rate without changing the clock tree.
-    fn bus(&self, _timing: Timing, _ceiling: u32) -> Option<FastBus> {
-        None
+    fn bus(&self, _timing: Timing, _ceiling: u32) -> Result<FastBus, Rejection> {
+        Err(Rejection::Host)
     }
     /// Return the resulting SDHCI input rate, in Hz.
     fn activate(&self, _setting: Setting) -> Result<u32, Error> {
@@ -36,6 +36,7 @@ const TUNING: u16 = EXECUTE | SAMPLED;
 const CMD21: u32 = 21;
 const SHORT_CRC: u32 = 0x0a;
 const TUNING_TIMEOUT_US: u32 = 5_000;
+const COMMAND_ERRORS: u32 = 0xf << 16;
 const DATA_CRC: u32 = 1 << 21;
 const DATA_END_BIT: u32 = 1 << 22;
 const DATA_TIMEOUT: u32 = 1 << 20;
@@ -165,7 +166,11 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             self.wait(super::PRESENT, super::INHIBIT, 0)?;
             return Ok(true);
         }
-        if irq & super::ERRORS & !(ERROR_SUMMARY | DATA_CRC | DATA_END_BIT | DATA_TIMEOUT) != 0 {
+        if irq
+            & super::ERRORS
+            & !(ERROR_SUMMARY | COMMAND_ERRORS | DATA_CRC | DATA_END_BIT | DATA_TIMEOUT)
+            != 0
+        {
             return Err(Error::Controller);
         }
         self.reset_lines()?;

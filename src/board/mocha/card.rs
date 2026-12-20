@@ -7,7 +7,10 @@ use k0::drivers::mmc::{
 };
 
 // The order expresses board preference. Both endpoints must grant each mode.
-const MODES: &[Mode] = &[HS200, DDR52, HS_SDR, LEGACY];
+pub(super) const MODES: &[Mode] = &[HS200, DDR52, HS_SDR, LEGACY];
+
+#[cfg(feature = "verify")]
+pub(super) const SDR: &[Mode] = &[HS_SDR, LEGACY];
 
 #[cfg(feature = "sd")]
 const SD_MAX_HZ: u32 = tegra::LEGACY_HZ;
@@ -38,9 +41,22 @@ pub(super) struct Measurements {
     pub sectors: u32,
 }
 
+#[cfg(feature = "verify")]
+impl Measurements {
+    pub fn retry_sdr(&self) -> Option<k0::drivers::mmc::emmc::Timing> {
+        let transfer = self.host.transfer.as_ref()?;
+        let timing = transfer.status.setting?.timing;
+        (timing.advanced()
+            && transfer.status.read_error
+            && transfer.result.as_ref().err()?.cleanup.is_none())
+        .then_some(timing)
+    }
+}
+
 pub(super) struct Card<'io, 'out, R, T> {
     pub controller: Controller<'io, R, T>,
     pub ready: bool,
+    pub modes: &'static [Mode],
     pub device: k0::config::request::BootDevice,
     pub observer: Option<&'out mut Measurements>,
 }
@@ -67,7 +83,7 @@ impl<R: Port, T: Timer> Card<'_, '_, R, T> {
             |session| {
                 use k0::config::request::BootDevice;
                 let mut disk = match self.device {
-                    BootDevice::Emmc => UserArea::identify(session, MODES)?,
+                    BootDevice::Emmc => UserArea::identify(session, self.modes)?,
                     #[cfg(feature = "sd")]
                     BootDevice::Sd => k0::drivers::mmc::sd::identify(session)?,
                 };

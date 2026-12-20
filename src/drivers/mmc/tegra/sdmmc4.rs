@@ -6,7 +6,7 @@ use crate::drivers::{
     clock::tegra124 as car,
     mmc::{
         Error,
-        emmc::{FastBus, Setting, Supply, Timing, Width},
+        emmc::{FastBus, Rejection, Setting, Supply, Timing, Width},
         sdhci::{Phy, Port},
     },
 };
@@ -14,7 +14,7 @@ use core::cell::Cell;
 
 const BASE_MHZ: u32 = 0xff << 8;
 const TAP_SHIFT: u32 = 16;
-const DDR_TAP: u32 = 4 << TAP_SHIFT;
+const INITIAL_TAP: u32 = 4 << TAP_SHIFT;
 const VENDOR_MISC: usize = 0x120;
 const ENABLE_SDR104: u32 = 1 << 3;
 const ENABLE_DDR50: u32 = 1 << 9;
@@ -65,10 +65,10 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
         }
     }
 
-    fn state(&self) -> Option<Snapshot> {
+    fn state(&self) -> Result<Snapshot, Rejection> {
         let source = self.car.read(car::SDMMC4_SOURCE);
         if source != car::SDMMC_PLLP_51MHZ || !car::PllP::read(self.car).fixed_rate() {
-            return None;
+            return Err(Rejection::Clock);
         }
         let clock = self.io.read(VENDOR_CLOCK);
         let misc = self.io.read(VENDOR_MISC);
@@ -81,9 +81,9 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
             || cal & mask != expected
             || status & CAL_ACTIVE != 0
         {
-            return None;
+            return Err(Rejection::Calibration);
         }
-        Some(Snapshot {
+        Ok(Snapshot {
             source,
             clock,
             misc,
@@ -138,10 +138,10 @@ impl<R: Port, C: Registers, T: Timer> Port for Sdmmc4<'_, R, C, T> {
     }
 }
 impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
-    fn bus(&self, timing: Timing, ceiling: u32) -> Option<FastBus> {
-        let (hz, _) = self.plan(timing, ceiling)?;
+    fn bus(&self, timing: Timing, ceiling: u32) -> Result<FastBus, Rejection> {
+        let (hz, _) = self.plan(timing, ceiling).ok_or(Rejection::Wiring)?;
         self.state()?;
-        Some(FastBus {
+        Ok(FastBus {
             width: self.width,
             hz,
             vcc: Supply::High,
@@ -155,11 +155,11 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
         if hz != setting.hz || self.saved.get().is_some() {
             return Err(Error::NotReady);
         }
-        let old = self.state().ok_or(Error::NotReady)?;
+        let old = self.state().map_err(|_| Error::NotReady)?;
         let source = car::PLLP_OUT0_HZ / divider;
         let (phase, cap) = match setting.timing {
-            Timing::Hs200 => (SDR_TRIM, ENABLE_SDR104),
-            Timing::Ddr52 => (DDR_TAP, ENABLE_DDR50),
+            Timing::Hs200 => (INITIAL_TAP | SDR_TRIM, ENABLE_SDR104),
+            Timing::Ddr52 => (INITIAL_TAP, ENABLE_DDR50),
             _ => return Err(Error::NotReady),
         };
         self.saved.set(Some(old));

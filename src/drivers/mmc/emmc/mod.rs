@@ -254,16 +254,24 @@ impl Identity {
             }
             let ceiling = mode.max_hz.min(self.max_hz(mode.timing));
             if ceiling == 0 {
+                if mode.timing.advanced() {
+                    host.rejected(mode.timing, Rejection::Card);
+                }
                 continue;
             }
             let (hz, wired, bus) = if mode.timing.advanced() {
-                let Some(b) = host.fast_bus(mode.timing, ceiling) else {
-                    continue;
+                let b = match host.fast_bus(mode.timing, ceiling) {
+                    Ok(bus) if bus.width != Width::One => bus,
+                    result => {
+                        host.rejected(mode.timing, result.err().unwrap_or(Rejection::Wiring));
+                        continue;
+                    }
                 };
                 if b.hz == 0
                     || b.hz > ceiling
                     || (mode.timing == Timing::Hs200 && b.hz <= HS_SDR.max_hz)
                 {
+                    host.rejected(mode.timing, Rejection::Clock);
                     continue;
                 }
                 (b.hz, b.width, Some(b))
@@ -275,22 +283,27 @@ impl Identity {
                 (hz, limits.width, None)
             };
             for width in mode.widths.into_iter().flatten() {
+                if width > wired {
+                    continue;
+                }
                 let class = match bus {
                     Some(b) => self.fast_power(b, mode.timing, width),
                     None => self.power_allowed(width, hz).then_some(PowerClass(0)),
                 };
                 let Some(class) = class else {
+                    if bus.is_some() {
+                        host.rejected(mode.timing, Rejection::Power);
+                    }
                     continue;
                 };
-                if width > wired {
-                    continue;
-                }
                 let candidate = Setting {
                     width,
                     timing: mode.timing,
                     hz,
                 };
+                let mut phase = Rejection::Transition;
                 let result = candidate.apply(host, self, class).and_then(|_| {
+                    phase = Rejection::Verify;
                     let check =
                         Self::parse(&read_ext(host, candidate.timing)?, self.legacy_hz, class)?;
                     if check != self {
@@ -300,6 +313,9 @@ impl Identity {
                 });
                 if result.is_ok() {
                     return result;
+                }
+                if bus.is_some() {
+                    host.rejected(mode.timing, phase);
                 }
                 // A failed switch can leave the host and card on different
                 // widths. Never try the next mode in that state.

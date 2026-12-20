@@ -43,6 +43,7 @@ pub enum Reason {
     Commit = 9,
 }
 
+#[derive(Clone)]
 pub struct Report {
     bytes: [u8; V2_SIZE],
     enabled: bool,

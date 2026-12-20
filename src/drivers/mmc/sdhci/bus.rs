@@ -1,6 +1,6 @@
 //! SDHCI host and slot limits. No board lookup or clock tree programming.
 use super::{CLOCK, CONTROL, Error, Phy, Port, Session, Timer};
-use crate::drivers::mmc::emmc::{EmmcHost, FastBus, Limits, Setting, Timing, Width};
+use crate::drivers::mmc::emmc::{EmmcHost, FastBus, Limits, Rejection, Setting, Timing, Width};
 
 #[derive(Clone, Copy)]
 pub struct Slot {
@@ -89,16 +89,19 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
 }
 
 impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
-    fn fast_bus(&self, timing: Timing, ceiling: u32) -> Option<FastBus> {
+    fn rejected(&mut self, timing: Timing, reason: Rejection) {
+        self.status.rejected.get_or_insert((timing, reason));
+    }
+    fn fast_bus(&self, timing: Timing, ceiling: u32) -> Result<FastBus, Rejection> {
         let caps = self.io.read(CAPABILITIES);
         if caps == u32::MAX || caps & SUPPORTS_HIGH_SPEED == 0 || !super::long_timeout(self.io) {
-            return None;
+            return Err(Rejection::Host);
         }
         let mut bus = self.io.phy().bus(timing, ceiling)?;
         if caps & EIGHT_BIT == 0 {
             bus.width = bus.width.min(Width::Four);
         }
-        Some(bus)
+        Ok(bus)
     }
     fn enter(&mut self, setting: Setting) -> Result<(), Error> {
         self.activate(setting)

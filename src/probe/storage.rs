@@ -236,6 +236,15 @@ impl Trace<'_> {
                 emmc::{Timing, Width},
                 sdhci::Cleanup,
             };
+            let code = |timing| match timing {
+                Timing::Legacy => 0,
+                Timing::HighSpeed => 1,
+                Timing::Ddr52 => 2,
+                Timing::Hs200 => 3,
+            };
+            if let Some((timing, why)) = status.rejected {
+                self.record_many(18, [code(timing), why as u32]);
+            }
             if let Some(setting) = status.setting {
                 let lanes = match setting.width {
                     Width::One => 1,
@@ -244,17 +253,7 @@ impl Trace<'_> {
                 };
                 self.record_many(
                     12,
-                    [
-                        lanes,
-                        match setting.timing {
-                            Timing::Legacy => 0,
-                            Timing::HighSpeed => 1,
-                            Timing::Ddr52 => 2,
-                            Timing::Hs200 => 3,
-                        },
-                        setting.hz,
-                        status.multiple,
-                    ],
+                    [lanes, code(setting.timing), setting.hz, status.multiple],
                 );
             }
             if let Err(error) = transfer.result
