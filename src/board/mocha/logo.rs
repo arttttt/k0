@@ -1,6 +1,7 @@
 //! Adopt only the linear boot window observed on Mocha's firmware path.
 use crate::hardware::{EntryMemory, physical_access};
 use k0::{
+    boot::Error,
     drivers::{
         Registers, Timer,
         display::{Band, Frame, tegra::Display},
@@ -24,14 +25,14 @@ pub(super) fn show<R: Registers, T: Timer>(
     translation: [u32; 3],
     ram: &mut EntryMemory<'_>,
     mut trace: Option<&mut Trace<'_>>,
-) -> bool {
+) -> Result<u32, Error> {
     if let Some(t) = trace.as_deref_mut() {
         t.display_state(display.snapshot(), translation);
     }
     // Global MC fields can read as all ones on this entry. Require the
     // observed disabled DC ASID, and identity addressing from the CPU.
     if translation[2] != 0 || !physical_access() {
-        return true;
+        return Ok(0);
     }
     let report = display.show(0xad01_2000, TOP, || {
         let bands = [
@@ -52,5 +53,8 @@ pub(super) fn show<R: Registers, T: Timer>(
     if let Some(t) = trace {
         t.presentation(&report);
     }
-    report.stage == 0 || report.restored
+    if report.stage != 0 && !report.restored {
+        return Err(Error::Scanout);
+    }
+    Ok(report.stage)
 }

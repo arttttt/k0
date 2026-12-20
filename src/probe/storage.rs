@@ -217,7 +217,7 @@ pub fn read<D: ReadBlocks>(
 }
 
 impl Trace<'_> {
-    pub fn storage(&mut self, observation: Observation) {
+    pub fn storage(&mut self, observation: Observation, sectors: u32) {
         if let Some(initial) = observation.initial {
             self.record_many(7, initial);
         }
@@ -233,7 +233,7 @@ impl Trace<'_> {
                 status.command,
                 status.irq,
                 status.response,
-                transfer.sectors,
+                sectors,
             ],
         );
         self.record_many(26, transfer.restored);

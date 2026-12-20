@@ -73,6 +73,8 @@ def main(directory):
                 struct.pack(">IIII", 3, 4, key, request) in tree for request in (2, 3)):
             # Standalone window and logo probes report a gated head in slot 7.
             snapshot = snapshot[:7 * 9] + b"00000001 " + snapshot[8 * 9:]
+        if b"k0,handoff\0" in tree and struct.pack(">IIII", 3, 4, key, 3) in tree:
+            snapshot = snapshot[:38 * 9] + b"00000000 " + snapshot[39 * 9:]
         if struct.pack(">IIII", 3, 4, key, 4) in tree:
             # The zeroed CAR leaves DISP1 gated (skip code 1, bits 31:27).
             snapshot = (b"00000000 " * 12 + b"-------- " * 8 + b"00000000 " * 5

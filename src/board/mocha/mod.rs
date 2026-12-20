@@ -21,6 +21,8 @@ use k0::drivers::display::tegra::{Host, Resolution};
 #[cfg(feature = "display")]
 mod display;
 #[cfg(feature = "storage")]
+mod emmc;
+#[cfg(feature = "storage")]
 mod storage;
 #[cfg(feature = "display")]
 const RESOLUTION: Resolution = Resolution {
@@ -70,7 +72,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 &mut clocks,
                 &timer,
                 &mut _ram,
-                inputs.probe.display,
+                inputs.display,
                 inputs.verification.is_some(),
                 trace.as_mut(),
             )?;
@@ -79,7 +81,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             }
             #[cfg(feature = "storage")]
             if let Some(emmc) = _emmc
-                && (inputs.verification.is_some() || !inputs.probe.display.standalone())
+                && (inputs.verification.is_some() || !inputs.display.standalone())
             {
                 return Ok(clocks
                     .with_sdmmc(emmc, |io, ready| {

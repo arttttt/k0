@@ -298,7 +298,7 @@ fn standalone_display_requests_require_their_own_trace() {
         if code == 3 && !cfg!(feature = "logo") {
             assert!(result.is_err());
         } else {
-            assert!(result.unwrap().probe.display == expected);
+            assert!(result.unwrap().display == expected);
         }
         for mut invalid in [
             tree(&[MARKER, request]),

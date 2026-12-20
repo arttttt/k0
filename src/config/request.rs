@@ -2,7 +2,9 @@
 use super::source::BootSource;
 use crate::boot::Error;
 use crate::linux::{scan_chosen, tree_size};
-use core::ops::Range;
+use core::{ffi::CStr, ops::Range};
+
+pub const MARKER: &CStr = c"k0,probe";
 
 #[cfg(feature = "ext4")]
 pub struct FileProbe<'a> {
@@ -32,6 +34,7 @@ pub struct Handoff<'a> {
     pub verification: Option<Verification<'a>>,
     pub initrd: Option<Range<u32>>,
     pub source: Option<BootSource<'a>>,
+    pub display: DisplayRequest,
     pub probe: Probe<'a>,
 }
 
@@ -61,7 +64,6 @@ pub struct Probe<'a> {
     pub trace: Option<&'a mut [u8; 360]>,
     pub sector: Option<&'a mut [u8; 512]>,
     pub partition: Option<PartitionProbe<'a>>,
-    pub display: DisplayRequest,
 }
 
 #[derive(Default)]
@@ -171,7 +173,7 @@ impl Fields {
                 }
                 self.source = Some(offset..offset + data.len());
             }
-            b"k0,probe" => {
+            key if key == MARKER.to_bytes() => {
                 let [b'0', b'-', nonce @ .., 0] = data else {
                     return None;
                 };
@@ -185,7 +187,6 @@ impl Fields {
                 }
                 self.marker = Some(offset);
             }
-            #[cfg(any(feature = "storage", feature = "display"))]
             b"k0,trace" => {
                 if self.trace.is_some() || data.len() != 361 || data[360] != 0 {
                     return None;
@@ -251,16 +252,15 @@ impl Fields {
                 }
                 self.result = Some(offset..offset + data.len());
             }
-            #[cfg(feature = "display")]
             b"k0,display" => {
                 if self.display != DisplayRequest::Off {
                     return None;
                 }
                 self.display = match data {
                     [0, 0, 0, 1] => DisplayRequest::Colors,
-                    [0, 0, 0, 2] => DisplayRequest::Inspect,
+                    [0, 0, 0, 2] if cfg!(feature = "display") => DisplayRequest::Inspect,
                     [0, 0, 0, 3] if cfg!(feature = "logo") => DisplayRequest::Logo,
-                    [0, 0, 0, 4] => DisplayRequest::PanelState,
+                    [0, 0, 0, 4] if cfg!(feature = "display") => DisplayRequest::PanelState,
                     _ => return None,
                 };
             }
@@ -270,30 +270,48 @@ impl Fields {
     }
 
     fn validate(&self) -> Result<(), Error> {
-        let trace = self.trace.is_some();
-        let display = self.display != DisplayRequest::Off;
-        let release = self.manifest.is_some();
+        if self.diagnostic && self.marker.is_none() {
+            return Err(Error::Tree);
+        }
+        if self.manifest.is_some() {
+            self.validate_release()?;
+        } else if self.handoff || self.archive_sha256.is_some() || self.verify.is_some() {
+            return Err(Error::Tree);
+        }
+
         let boot_logo = self.handoff && self.display == DisplayRequest::Logo;
-        // A normal boot has no writable diagnostic fields. A marked release
-        // still needs the complete legacy trace and verification report.
-        if (self.diagnostic && self.marker.is_none())
-            || (release && (self.source.is_none() || self.stage.is_some()))
-            || (!release
-                && (self.handoff || self.archive_sha256.is_some() || self.verify.is_some()))
-            || (release && self.marker.is_none() && !self.handoff)
-            || (release && self.marker.is_some() && (!trace || self.verify.is_none()))
-            || (release && display && !boot_logo)
-            || (self.display.standalone()
-                && !boot_logo
-                && (!trace || self.storage_probe || self.source.is_some()))
-            || (self.source.is_some() && self.storage_probe)
-            || (self.stage.is_some() && (self.source.is_none() || !trace || display))
+        if self.display != DisplayRequest::Off && !boot_logo {
+            if self.trace.is_none() || self.manifest.is_some() || self.stage.is_some() {
+                return Err(Error::Tree);
+            }
+            if self.display.standalone() && (self.storage_probe || self.source.is_some()) {
+                return Err(Error::Tree);
+            }
+        }
+        self.validate_storage()
+    }
+
+    fn validate_release(&self) -> Result<(), Error> {
+        if self.source.is_none() || self.stage.is_some() {
+            return Err(Error::Tree);
+        }
+        // An ordinary request must explicitly select handoff. A diagnostic
+        // request always has both outputs, even if it also selects handoff.
+        match self.marker {
+            None if self.handoff => Ok(()),
+            Some(_) if self.verify.is_some() && self.trace.is_some() => Ok(()),
+            _ => Err(Error::Tree),
+        }
+    }
+
+    fn validate_storage(&self) -> Result<(), Error> {
+        if (self.source.is_some() && self.storage_probe)
+            || (self.stage.is_some() && (self.source.is_none() || self.trace.is_none()))
             || (self.plan.is_some() && !self.sections)
             || (self.stream && (self.member.is_none() || self.sections))
             || self.path.is_some() != self.result.is_some()
             || ((self.member.is_some() || self.sections) && self.path.is_none())
-            || (self.path.is_some() && (self.label.is_none() || !trace))
-            || (display && !boot_logo && !trace)
+            || (self.path.is_some() && (self.label.is_none() || self.trace.is_none()))
         {
             return Err(Error::Tree);
         }
@@ -421,6 +439,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         verification,
         initrd,
         source,
+        display: fields.display,
         probe: Probe {
             args_info: chosen.args_info,
             marker,
@@ -431,7 +450,6 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             trace: trace.try_into().ok(),
             sector: sector.try_into().ok(),
             partition,
-            display: fields.display,
         },
     })
 }
@@ -514,7 +532,7 @@ mod tests {
         assert!(
             fields.trace.is_none()
                 && fields.sector.is_none()
-                && fields.display == DisplayRequest::Off
+                && handoff.display == DisplayRequest::Off
         );
         assert_eq!(blob, expected);
         assert!(parse(&mut blob).is_err());

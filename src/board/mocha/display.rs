@@ -55,16 +55,25 @@ pub(super) fn run(
                 k0::probe::display::inspect(display, colors, t);
             }
         }
-        true
+        Ok(0)
     });
-    match result {
-        Ok(false) => return Err(Error::Scanout),
-        Err(reason) if request.standalone() && !release => {
-            if let Some(t) = trace {
+    let stage = match result {
+        Ok(shown) => shown?,
+        Err(reason) => {
+            if request.standalone()
+                && !release
+                && let Some(t) = trace.as_deref_mut()
+            {
                 t.display_skipped(reason);
             }
+            0
         }
-        _ => {}
+    };
+    if request == DisplayRequest::Logo
+        && release
+        && let Some(t) = trace
+    {
+        t.boot_logo(stage);
     }
     Ok(())
 }

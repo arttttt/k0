@@ -83,6 +83,11 @@ fn skip_code(reason: Option<&Skip>) -> u32 {
 }
 
 impl Trace<'_> {
+    /// Release verification owns the other slots of a combined boot.
+    pub fn boot_logo(&mut self, stage: u32) {
+        self.record(38, stage);
+    }
+
     /// Standalone inspect and logo requests leave the storage slots unused.
     pub fn display_skipped(&mut self, reason: Skip) {
         self.record(PANEL_CLOCKS, skip_code(Some(&reason)));

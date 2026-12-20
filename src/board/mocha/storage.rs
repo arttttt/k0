@@ -1,11 +1,14 @@
 //! The selected release owns the boot decision. Diagnostics can only observe it.
-use super::Destination;
+use super::{
+    Destination,
+    emmc::{Emmc, Measurements},
+};
 use crate::hardware::EntryMemory;
 use k0::{
     config::request::Handoff,
     drivers::{
         Timer,
-        mmc::tegra::{Controller, Observation, Port},
+        mmc::tegra::{Controller, Port},
     },
     probe::Trace,
 };
@@ -32,11 +35,16 @@ pub(super) fn run<R: Port, T: Timer>(
             ram: _ram,
             initrd,
         };
-        let mut observation = trace.as_ref().map(|_| Observation::default());
-        let result = job.check(controller, ready, _timer, observation.as_mut());
+        let mut observation = trace.as_ref().map(|_| Measurements::default());
+        let emmc = Emmc {
+            controller,
+            ready,
+            observer: observation.as_mut(),
+        };
+        let result = job.check(emmc, _timer);
         if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
-            trace.storage(observation);
+            trace.storage(observation.host, observation.sectors);
             match &result {
                 Ok(checked) => {
                     if let Some(out) = fields.verification {
@@ -64,17 +72,22 @@ pub(super) fn run<R: Port, T: Timer>(
     let Some(mut trace) = trace else {
         return Destination::Embedded;
     };
-    let mut observation = Observation::default();
+    let mut observation = Measurements::default();
     #[cfg(feature = "stage")]
     if let (Some(out), Some(source)) = (fields.stage, inputs.source.as_ref()) {
-        let staged = controller.with_disk(ready, Some(&mut observation), |disk| {
+        let emmc = Emmc {
+            controller,
+            ready,
+            observer: Some(&mut observation),
+        };
+        let staged = emmc.read(|disk| {
             k0::loader::stage::read(disk, source, |sizes| {
                 let plan =
                     super::memory::plan(_ram.image(), _ram.tree(), inputs.initrd?, sizes).ok()?;
                 _ram.reserve(plan, sizes)
             })
         });
-        trace.storage(observation);
+        trace.storage(observation.host, observation.sectors);
         if let Ok(Some(parts)) = staged {
             let start = _timer.now();
             k0::probe::stage::report(parts, out, || {
@@ -87,17 +100,21 @@ pub(super) fn run<R: Port, T: Timer>(
     }
 
     #[cfg(feature = "ext4")]
-    let measure = fields.display == k0::config::request::DisplayRequest::Off
+    let measure = inputs.display == k0::config::request::DisplayRequest::Off
         && fields
             .partition
             .as_ref()
             .and_then(|part| part.file.as_ref())
             .is_some_and(|file| file.stream);
     let active = ready && (fields.sector.is_some() || fields.partition.is_some());
-    let _sizes = controller.with_disk(active, Some(&mut observation), |disk| {
-        k0::probe::storage::read(disk, fields.sector, fields.partition, &mut trace)
-    });
-    trace.storage(observation);
+    let emmc = Emmc {
+        controller,
+        ready: active,
+        observer: Some(&mut observation),
+    };
+    let _sizes = emmc
+        .read(|disk| k0::probe::storage::read(disk, fields.sector, fields.partition, &mut trace));
+    trace.storage(observation.host, observation.sectors);
     #[cfg(all(feature = "ext4", feature = "android"))]
     if let (Some(out), Some(initrd), Ok(Some(sizes))) = (fields.plan, inputs.initrd, _sizes)
         && let Ok(plan) = super::memory::plan(_ram.image(), _ram.tree(), initrd, sizes)

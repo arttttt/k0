@@ -1,14 +1,14 @@
 //! Only a verified release may replace the embedded kernel and tree.
-use super::{args, memory, tree};
+use super::{args, emmc::Emmc, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
 use k0::{
     boot::buffers::Buffers,
-    config::{request::Verification, source::BootSource},
-    drivers::{
-        Timer,
-        mmc::tegra::{Controller, Observation, Port},
+    config::{
+        request::{MARKER, Verification},
+        source::BootSource,
     },
+    drivers::{Timer, mmc::tegra::Port},
     linux::chosen,
     loader::release::{Policy, fetch},
 };
@@ -56,10 +56,8 @@ fn reserve(ram: EntryMemory<'_>, initrd: Range<u32>, mut sizes: [u32; 3]) -> Opt
 impl Job<'_, '_> {
     pub fn check<R: Port, T: Timer>(
         mut self,
-        controller: Controller<'_, R, T>,
-        ready: bool,
+        emmc: Emmc<'_, '_, R, T>,
         timer: &T,
-        observer: Option<&mut Observation>,
     ) -> Result<Checked, Failure> {
         let firmware = self.request.bootargs.ok_or(Failure::Fetch)?;
         let policy = Policy {
@@ -78,8 +76,8 @@ impl Job<'_, '_> {
             #[cfg(feature = "split")]
             {
                 let kit_sha256 = self.request.kit_sha256.as_ref().ok_or(Failure::Fetch)?;
-                let downloaded = controller
-                    .with_disk(ready, observer, |disk| {
+                let downloaded = emmc
+                    .read(|disk| {
                         k0::loader::release::split::fetch(
                             disk,
                             self.source,
@@ -98,8 +96,8 @@ impl Job<'_, '_> {
                     .ok_or(Failure::Verify)?
             }
         } else {
-            let downloaded = controller
-                .with_disk(ready, observer, |disk| {
+            let downloaded = emmc
+                .read(|disk| {
                     fetch(disk, self.source, self.request.manifest, policy, |size| {
                         self.ram.archive(size)
                     })
@@ -128,7 +126,7 @@ impl Job<'_, '_> {
         let edited = args::compose(prepared.command, firmware, &mut command)
             .filter(|_| tree::compatible(buffers.parts[2]))
             .and_then(|line| {
-                let extra = self.marker.map(|value| (c"k0,probe", value));
+                let extra = self.marker.map(|value| (MARKER, value));
                 chosen::prepare(buffers.parts[2], line, initrd?, extra).ok()
             })
             .filter(|_| !expired(start));
