@@ -192,7 +192,8 @@ def invalid_profiles(payload):
     board = board_tree(payload)
     _, _, props = node(board, b"mmc@700b0600")
     for prop, invalid in ((b"k0,tap-delay", 256), (b"k0,trim-delay", 32),
-                          (b"k0,ddr-trim-delay", 32), (b"k0,calibration-offsets", 128)):
+                          (b"k0,ddr-trim-delay", 32), (b"k0,calibration-offsets", 128),
+                          (b"k0,drive-ohms", 0)):
         changed = bytearray(board)
         struct.pack_into(">I", changed, props[prop] + 8, invalid)
         yield "invalid-" + prop.decode(), payload.replace(board, changed)

@@ -15,12 +15,11 @@ pub(super) const SDR: &[Mode] = &[HS_SDR, LEGACY];
 #[cfg(feature = "sd")]
 const SD_MAX_HZ: u32 = tegra::LEGACY_HZ;
 
-/// The R24.1 Mocha pinmux uses a 50 ohm GMA group with CLK unbiased
+/// The R24.1 Mocha pinmux routes CLK unbiased
 /// and CMD pulled up. Also accept the K1 TRM 29.7.1.6 external pull-up layout.
 pub(super) fn routed(signals: tegra::Signals) -> bool {
-    use tegra::{Bias, Drive};
-    signals.matches(Drive::Ohm50, Bias::None, Bias::PullUp)
-        || signals.matches(Drive::Ohm50, Bias::PullDown, Bias::None)
+    use tegra::Bias;
+    signals.matches(Bias::None, Bias::PullUp) || signals.matches(Bias::PullDown, Bias::None)
 }
 
 pub(super) fn emmc_slot(io: &impl Port, port: &Sdmmc) -> Slot {

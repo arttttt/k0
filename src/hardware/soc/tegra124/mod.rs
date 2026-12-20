@@ -28,6 +28,9 @@ type Pmc = Mmio<0x7000e400, 0x400>;
 pub type Sdmmc3 = Mmio<{ sdmmc::SD_BASE }, { sdmmc::SIZE }>;
 #[cfg(feature = "storage")]
 pub type Sdmmc4 = Mmio<{ sdmmc::BASE }, { sdmmc::SIZE }>;
+// APB_MISC_GP_GMACFGPADCTRL, Tegra K1 TRM 18.1.3.24.
+#[cfg(feature = "storage")]
+type Gma = Mmio<0x7000_0900, 4>;
 #[cfg(feature = "display")]
 type DisplayA = Mmio<0x54200000, 0x4000>;
 
@@ -114,7 +117,7 @@ impl Clocks {
         timer: &Counter,
         routed: impl FnOnce(k0::drivers::mmc::tegra::Signals) -> bool,
         run: impl FnOnce(
-            &mut k0::drivers::mmc::tegra::Sdmmc4<'_, Sdmmc4, Car, Counter>,
+            &mut k0::drivers::mmc::tegra::Sdmmc4<'_, Sdmmc4, Car, Counter, Gma>,
             bool,
             Option<k0::drivers::mmc::tegra::Signals>,
         ) -> O,
@@ -126,16 +129,13 @@ impl Clocks {
             // additionally require the 51 MHz source assumed by the divider.
             let mut io = unsafe { Sdmmc4::take() };
             let ready = self.car.read(gates::SDMMC4_SOURCE) == gates::SDMMC_PLLP_51MHZ;
+            // SAFETY: this exclusive lease covers only SDMMC4's drive
+            // register. The display's APB_MISC borrow has already ended.
+            let drive = k0::drivers::mmc::tegra::DriveGroup::new(unsafe { Gma::take() });
             let signals = (ready && gates::PllP::read(&self.car).fixed_rate()).then(|| {
-                // SAFETY: always-on APB_MISC and pinmux. Read only the
-                // SDMMC4 group, dropping both windows before borrowing CAR.
-                let (misc, mux) = unsafe {
-                    (
-                        Mmio::<0x7000_0000, 0x1000>::take(),
-                        Mmio::<0x7000_3000, 0x1000>::take(),
-                    )
-                };
-                k0::drivers::mmc::tegra::Signals::read(&misc, &mux)
+                // SAFETY: always-on pinmux, sampled read-only for routing.
+                let mux = unsafe { Mmio::<0x7000_3000, 0x1000>::take() };
+                k0::drivers::mmc::tegra::Signals::read(drive.read(), &mux)
             });
             let mut wiring = host.wiring;
             if !signals.is_some_and(routed) {
@@ -148,6 +148,7 @@ impl Clocks {
                 timer,
                 host.width,
                 wiring,
+                drive,
             );
             Some(run(&mut port, ready, signals))
         } else {

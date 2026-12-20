@@ -1,7 +1,9 @@
 //! Tegra124 SDHCI configuration. The port verifies the active CAR source.
+mod drive;
 mod pads;
 mod pins;
-pub use pins::{Bias, Drive, Signals};
+pub use drive::{DriveGroup, DriveProfile};
+pub use pins::{Bias, Signals};
 mod sdmmc4;
 use super::{emmc::Width, sdhci::Slot};
 use crate::drivers::{Registers, clock::tegra124::SDMMC_SOURCE_HZ};

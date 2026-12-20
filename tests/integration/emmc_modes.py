@@ -42,6 +42,9 @@ CMD21 = 0x152a0010
 SAMPLE, EXECUTE, HS200, DDR52 = 0x80, 0x40, 0x0b, 0x0c
 CRC_ERROR, BUFFER_READY = 0x208000, 32
 EMMC = "/mmc@700b0600"
+GMA_OFFSET = 0x900
+GMA_INHERITED = 0x00108040  # 1413E094 passive probe 25091000
+GMA_TARGET = 0x00204044  # R24.1 drive_gma, 50 ohms with HSM
 
 
 class FastCard(release.Card):
@@ -80,11 +83,39 @@ class FastCard(release.Card):
     def setup_car(self, cpu, base):
         # Mocha 1.8 V drive group, SDMMC4 clock, command and eight data pins.
         misc, mux = 0x70000000, 0x70003000
-        drive_gma, clock = 0x900, 0x258
+        clock = 0x258
         input_enable, pull_up = 1 << 5, 2 << 2
-        cpu.mem_map(misc, 4096)
+        self.initial_gma = GMA_INHERITED if self.name.startswith("cal-") or self.name in (
+            "passive", "io-reset", "wrong-pull", "drive-live", "drive-lost", "drive-restore"
+        ) else GMA_TARGET
+        self.gma = self.initial_gma
+        self.drive_writes = []
+        if self.name in ("drive-lost", "drive-restore", "io-reset", "wrong-pull"):
+            self.initial_config = CAL_STEP
+            self.put(CAL_CONFIG, CAL_STEP)
+
+        def read_drive(cpu, offset, size, data):
+            assert offset == GMA_OFFSET and size == 4
+            return self.gma
+
+        def write_drive(cpu, offset, size, value, data):
+            assert offset == GMA_OFFSET and size == 4 and not self.busy
+            assert self.name not in ("passive", "wrong-pull", "io-reset", "drive-live", "cal-periodic")
+            assert self.initial_gma != GMA_TARGET and not self.word(0x2c) & 4
+            assert self.word(CAL_CONFIG) == self.initial_config
+            self.drive_writes.append(value)
+            if value == GMA_TARGET:
+                assert self.word(0x2c) & 7 == 3 and self.gma == self.initial_gma
+                if self.name == "drive-lost":
+                    return
+            else:
+                assert value == self.initial_gma
+                if self.name == "drive-restore":
+                    return
+            self.gma = value
+
+        cpu.mmio_map(misc, 4096, read_drive, None, write_drive, None)
         cpu.mem_map(mux, 4096)
-        cpu.mem_write(misc + drive_gma, struct.pack("<I", 0x00204044))
         inputs = [input_enable | pull_up] * 9
         if self.name == "io-reset":
             inputs[0] |= 1 << 8
@@ -137,6 +168,7 @@ class FastCard(release.Card):
         if reg in (PAD_CONTROL, CAL_CONFIG):
             assert size == 4 and not self.word(0x2c) & 4
             if reg == CAL_CONFIG and value & CAL_START:
+                assert self.gma == GMA_TARGET
                 assert self.word(0x2c) & 7 == 3
                 assert value == CAL_ENABLE | CAL_STEP | OFFSETS | CAL_START
                 assert self.word(PAD_CONTROL) == (self.initial_pad & ~VREF_MASK) | VREF | PAD_POWER
@@ -282,6 +314,15 @@ class FastCard(release.Card):
         self.fifo = struct.unpack("<128I", data)
 
     def check(self, trace=None):
+        if self.name == "drive-restore":
+            assert self.drive_writes[0] == GMA_TARGET and self.drive_writes[-1] == GMA_INHERITED
+            assert self.gma == GMA_TARGET and self.commands.count(0) == 1
+            assert int(trace[16], 16) == CONTROLLER_FAILURE and int(trace[21], 16) == 2
+            return self.reads
+        if self.name != "cal-stuck":
+            assert self.gma == self.initial_gma
+        if self.name == "drive-lost":
+            assert self.drive_writes == [GMA_TARGET, GMA_INHERITED] and not self.calibrations
         if self.name in ("cal-stuck", "invalid-codes"):
             assert self.calibrations == 1 and self.busy == (self.name == "cal-stuck")
             assert not self.bus and not self.sources and self.commands.count(0) == 1
@@ -366,6 +407,7 @@ def passive_sample(tree, binary, kernel):
     cpu.mmio_map(0x700b0000, 4096, card.read, None, unexpected, None)
     for address in (logo.TIMER, logo.CAR, logo.PMC):
         cpu.mem_map(address, 4096)
+    card.setup_car(cpu, logo.CAR)
     cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
     cpu.mem_write(logo.CAR + SOURCE, struct.pack("<I", 14))
     for address, data in ((release.BASE, binary), (release.IN_TREE, incoming)):
@@ -380,7 +422,8 @@ def passive_sample(tree, binary, kernel):
     assert [int(t, 16) for t in fields[11:17]] == [
         INHERITED, 0, 7, (1 << 29) | 0x0202, 0, 0x12121010]
     assert fields[21] == b"--------"
-    print("Passive pad trace, no SDMMC writes")
+    assert int(fields[29], 16) == GMA_INHERITED and not card.drive_writes
+    print("Passive pad trace, no SDMMC or GMA writes")
 
 
 def rail_cases(tree, dtb):
@@ -473,6 +516,9 @@ def run(tmp, control, rails_only):
         normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
                              split=True, full=True, marked=True,
                              model=FastCard(disk, fault, None))
+    normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
+                         split=True, full=True, marked=True,
+                         model=FastCard(disk, "drive-restore", (WIDTH8, 2, HS)))
     for fault in RESTORE_FAULTS:
         print(f"Testing {fault}")
         normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
@@ -486,6 +532,8 @@ def run(tmp, control, rails_only):
                          model=FastCard(disk, "no-window", (WIDTH8, 1, DDR)))
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
+    boot("drive-live", (0, 0, LEGACY))
+    boot("drive-lost", (0, 0, LEGACY))
     boot("io-reset", (0, 0, LEGACY))
     boot("wrong-pull", (0, 0, LEGACY))
     boot("cal-sticky-start", (WIDTH8, 2, HS))

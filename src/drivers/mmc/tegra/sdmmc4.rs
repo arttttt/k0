@@ -1,9 +1,9 @@
 //! Tegra K1 TRM 29.7.1, 29.7.2 and 29.7.9. Only SDMMC4 is owned.
 //! The parent PLL and voltage rails are outside the controller lease.
 use super::pads::{
-    AUTO_CAL_CONFIG, AUTO_CAL_INTERVAL, AUTO_CAL_STATUS, Calibration, PAD_CONTROL, Pads,
+    AUTO_CAL_CONFIG, AUTO_CAL_INTERVAL, AUTO_CAL_STATUS, CAL_ENABLE, Calibration, PAD_CONTROL, Pads,
 };
-use super::{Delays, TAP, TAP_SHIFT, TRIM, VENDOR_CLOCK};
+use super::{Delays, DriveGroup, DriveProfile, TAP, TAP_SHIFT, TRIM, VENDOR_CLOCK};
 use crate::drivers::{
     Registers, Timer,
     clock::tegra124 as car,
@@ -33,6 +33,7 @@ pub struct Wiring {
     pub power_class: u8,
     pub calibration: Option<Calibration>,
     pub delays: Option<Delays>,
+    pub drive: Option<DriveProfile>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,7 +44,7 @@ struct Snapshot {
 }
 
 /// Separate instance per eMMC lease. No CAR capability is given to SD.
-pub struct Sdmmc4<'a, R, C, T> {
+pub struct Sdmmc4<'a, R, C, T, G> {
     io: &'a mut R,
     car: &'a mut C,
     timer: &'a T,
@@ -51,10 +52,18 @@ pub struct Sdmmc4<'a, R, C, T> {
     wiring: Wiring,
     saved: Cell<Option<Snapshot>>,
     pads: Pads,
+    drive: DriveGroup<G>,
 }
 
-impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
-    pub fn new(io: &'a mut R, car: &'a mut C, timer: &'a T, width: Width, wiring: Wiring) -> Self {
+impl<'a, R: Port, C: Registers, T: Timer, G: Registers> Sdmmc4<'a, R, C, T, G> {
+    pub fn new(
+        io: &'a mut R,
+        car: &'a mut C,
+        timer: &'a T,
+        width: Width,
+        wiring: Wiring,
+        drive: DriveGroup<G>,
+    ) -> Self {
         Self {
             io,
             car,
@@ -63,6 +72,7 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
             wiring,
             saved: Cell::new(None),
             pads: Pads::default(),
+            drive,
         }
     }
 
@@ -77,6 +87,13 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
         let profile = self.wiring.calibration.ok_or(Rejection::Wiring)?;
         if clock == u32::MAX || misc == u32::MAX || !self.pads.available(self.io, profile) {
             return Err(Rejection::Calibration);
+        }
+        let drive = self.wiring.drive.ok_or(Rejection::Wiring)?;
+        if !self
+            .drive
+            .available(drive, self.io.read(AUTO_CAL_CONFIG) & CAL_ENABLE != 0)
+        {
+            return Err(Rejection::Wiring);
         }
         Ok(Snapshot {
             source,
@@ -111,7 +128,7 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
     }
 }
 
-impl<R: Port, C, T> Registers for Sdmmc4<'_, R, C, T> {
+impl<R: Port, C, T, G> Registers for Sdmmc4<'_, R, C, T, G> {
     fn read(&self, reg: usize) -> u32 {
         self.io.read(reg)
     }
@@ -119,7 +136,7 @@ impl<R: Port, C, T> Registers for Sdmmc4<'_, R, C, T> {
         self.io.write(reg, value)
     }
 }
-impl<R: Port, C: Registers, T: Timer> Port for Sdmmc4<'_, R, C, T> {
+impl<R: Port, C: Registers, T: Timer, G: Registers> Port for Sdmmc4<'_, R, C, T, G> {
     fn phy(&self) -> impl Phy + '_ {
         self
     }
@@ -148,7 +165,7 @@ impl<R: Port, C: Registers, T: Timer> Port for Sdmmc4<'_, R, C, T> {
         self.io.write16(reg, value)
     }
 }
-impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
+impl<R: Port, C: Registers, T: Timer, G: Registers> Phy for &Sdmmc4<'_, R, C, T, G> {
     fn vcc(&self) -> Option<Supply> {
         self.wiring.vcc
     }
@@ -165,6 +182,9 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
     fn prepare(&self) -> Result<(), Error> {
         self.state().map_err(|_| Error::NotReady)?;
         let profile = self.wiring.calibration.ok_or(Error::NotReady)?;
+        let drive = self.wiring.drive.ok_or(Error::NotReady)?;
+        self.drive
+            .prepare(drive, self.io.read(AUTO_CAL_CONFIG) & CAL_ENABLE != 0)?;
         self.pads.prepare(self.io, self.timer, profile)
     }
     fn activate(&self, setting: Setting) -> Result<u32, Error> {
@@ -216,7 +236,12 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
         self.pads.busy(self.io)
     }
     fn restore(&self) -> Result<(), Error> {
-        let pads = self.pads.restore(self.io);
+        // Restore static drive only after the calibration engine is idle
+        // and its original controls have been confirmed.
+        let pads = self
+            .pads
+            .restore(self.io)
+            .and_then(|()| self.drive.restore());
         if let Some(old) = self.saved.get() {
             // Try all three even when one readback fails. Retain the snapshot
             // until the final session cleanup has confirmed restoration.
@@ -352,9 +377,20 @@ mod tests {
                     hs200_hz: RATE,
                     calibration: Calibration::new(OFFSETS_18V),
                     delays: Delays::new(4, 4, 0),
+                    drive: DriveProfile::new(50, true),
                     ..Wiring::default()
                 };
-                let port = Sdmmc4::new(&mut io, &mut car, &timer, Width::Eight, wiring);
+                let group = Bank::default();
+                const GMA_50_OHMS: u32 = 0x0020_4044;
+                group.write(0, GMA_50_OHMS);
+                let port = Sdmmc4::new(
+                    &mut io,
+                    &mut car,
+                    &timer,
+                    Width::Eight,
+                    wiring,
+                    DriveGroup::new(group),
+                );
                 let phy = port.phy();
                 let setting = Setting {
                     width: Width::Eight,
