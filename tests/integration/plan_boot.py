@@ -207,13 +207,13 @@ def check_plans(tmp, control, key, working, trial):
                          "valid", None, split=True, full=True,
                          result=boot_result(installed, 1, 0, kernel))
     legacy_trial = desc.with_name("kit.bin")
-    legacy_trial.write_bytes(saved)
+    desc.rename(legacy_trial)
     installed = encode(root, key, 8, "APP", working.path, trial.path, legacy=True)
     publish(old_path, installed)
     normal_boot.exercise(tmp, pair, trial.image, release.make_volume(tmp, sectors=131072),
                          "valid", None, split=True, full=True,
                          result=boot_result(installed, 2, 0, kernel))
-    legacy_trial.unlink()
+    legacy_trial.rename(desc)
     current.write_bytes(saved_working)
     previous.write_bytes(saved)
     publish(plan, first)
