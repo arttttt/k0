@@ -35,7 +35,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 
 const APP: u32 = 2048;
 const LAST: u32 = 0x0747bfff;
-const VOLUME: usize = 33 * 2048;
+const VOLUME: usize = 64 * 2048;
 const STAGING: usize = 16 * 1024 * 1024;
 const CONFIRM: u32 = 1;
 const NO_WATCHDOG: u32 = 2;
