@@ -82,7 +82,8 @@ pub struct Status {
     pub rejected: Option<(emmc::Timing, emmc::Rejection)>,
     read_error: bool,
     pub multiple: u32,
-    pub cleanup_command: u32,
+    /// Last command actually issued while recovering the bus.
+    pub cleanup_command: Option<u32>,
     /// The transfer clock was enabled after identification.
     pub fast: bool,
     pub reads: u32,
@@ -272,6 +273,9 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         if let Switch(emmc::Switch::Hs200, ms) = cmd {
             self.hs200_timeout = Some(ms);
         }
+        if self.cleanup {
+            self.status.cleanup_command = Some(index);
+        }
         self.io.write(COMMAND, flags);
         self.event(COMMAND_COMPLETE)?;
         let response = if cmd == Csd {
@@ -385,11 +389,10 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         self.cleanup = true;
         self.start = self.timer.now();
         let card = self.finish_card(result.is_err(), finish);
-        let cleanup_command = self.status.command;
-        *self.status = original;
-        if card.is_err() {
-            self.status.cleanup_command = cleanup_command;
-        }
+        *self.status = Status {
+            cleanup_command: self.status.cleanup_command,
+            ..original
+        };
         let platform = self.restore_phy();
         self.io.write16(CLOCK, 0);
         self.io.write(IRQ, u32::MAX);

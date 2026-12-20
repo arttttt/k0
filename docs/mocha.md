@@ -350,8 +350,9 @@ When storage owns the diagnostic slots, word 16 identifies the first
 unrecovered step. Code 1 means the command/data line reset failed,
 2 means reselecting or checking the card failed, and 3 means the host
 could not restore its bus, PHY or controller state. Word 17 records the
-last command during recovery. A register readback can fail without a
-new command. Words 22–24 retain the original command, IRQ and response.
+last command issued during recovery, including when the final register
+check fails. It stays blank (`--------`) if no command was issued.
+A zero means CMD0. Words 22–24 retain the original command, IRQ and response.
 
 After an eMMC error, mode change or counted read, the host recovers any
 interrupted transfer. For an orderly HS200 exit it first reduces the

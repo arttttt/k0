@@ -267,7 +267,10 @@ impl Trace<'_> {
                     Cleanup::Card => 2,
                     Cleanup::Controller => 3,
                 };
-                self.record_many(16, [cause, status.cleanup_command]);
+                self.record(16, cause);
+                if let Some(command) = status.cleanup_command {
+                    self.record(17, command);
+                }
             }
         }
         self.record(29, transfer.timing);

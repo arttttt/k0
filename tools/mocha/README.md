@@ -889,7 +889,7 @@ that the corresponding measurement was skipped.
 | 0–6 | Clock gates L, reset L, gates H and U, power domains, SDMMC4 source, start time in microseconds |
 | 7–11 | SDHCI present state, host/power, clock, interrupt status, vendor clock |
 | 12–16 with passive storage only | Vendor misc, pad control, auto-calibration configuration, interval and status (0x120, 0x1e0, 0x1e4, 0x1e8, 0x1ec) |
-| 12–17 with active storage and free display slots | Data lines, timing (0 legacy, 1 HS SDR, 2 DDR52, 3 HS200), card clock in Hz, CMD18 count, cleanup failure (1 reset, 2 card, 3 controller) and cleanup command |
+| 12–17 with active storage and free display slots | Data lines, timing (0 legacy, 1 HS SDR, 2 DDR52, 3 HS200), card clock in Hz, CMD18 count, cleanup failure (1 reset, 2 card, 3 controller) and last command issued during cleanup (blank if none, 0 for CMD0) |
 | 18–19 with active storage and free display slots | First rejected timing and reason, or failed timing and reason 10 after a full SDR retry |
 | 12–19 with display | Display command, power, state access, state control, window selector, outputs, active size, background |
 | 20 | Time after display checks |

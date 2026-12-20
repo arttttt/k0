@@ -13,6 +13,9 @@ from probe_image import sections
 from release import BASE, BOOTARGS, IN_TREE, SCRATCH, Card, check_firmware, firmware, volume
 
 
+CARD_FAILURE, CONTROLLER_FAILURE = 2, 3
+
+
 class FaultCard(Card):
     def __init__(self, case, disk):
         super().__init__(disk, False)
@@ -109,8 +112,15 @@ class FaultCard(Card):
         assert cmd.count(12) == int(case not in ("last", "count", "cmd-stuck")), (case, cmd)
         if case not in ("cmd-stuck", "dat-stuck"):
             assert cmd.count(0) == 2, (case, cmd)
-        if failed:
-            assert int(trace[16], 16) == 2
+        if case == "lost-reset":
+            assert [int(t, 16) for t in trace[16:18]] == [CARD_FAILURE, 0]
+        if case in ("cmd-stuck", "dat-stuck"):
+            # Inhibit never clears, so the host cannot set its identification clock.
+            assert int(trace[16], 16) == CONTROLLER_FAILURE
+            if case == "cmd-stuck":
+                assert trace[17] == b"--------"
+            else:
+                assert int(trace[17], 16) == cmd[-1] == 13
         if case == "lost-stop":
             assert cmd.index(0, 1) > cmd.index(12)
 

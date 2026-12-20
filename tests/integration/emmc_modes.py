@@ -23,7 +23,7 @@ INHERITED, SDR_PROFILE = 0x0004d00d, 4 << 24
 FAST_SOURCE, ORIGINAL_SOURCE = 8, 14
 COMMAND_CRC, SWITCH_FAILED = 0x28000, 0x980
 CARD_FAILURE, CONTROLLER_FAILURE = 2, 3
-RESTORE_FAULTS = ("restore-car", "restore-clock", "restore-misc", "restore-card")
+RESTORE_FAULTS = ("restore-car", "restore-clock", "restore-misc", "restore-card", "final-timing")
 IDENT, LEGACY, DDR, HS, REDUCED = 0x4007, 0x407, 0x107, 7, 0x107
 WIDTH4, WIDTH8 = 2, 32
 POWER, TIMING, BUS_WIDTH = 187, 185, 183
@@ -93,6 +93,10 @@ class FastCard(release.Card):
             if self.name == "restore-clock" and reg == VENDOR_CLOCK and value == self.inherited:
                 return
             self.put(reg, value)
+            return
+        # Ignore the final HOST_CONTROL2 restore after a clean reselection.
+        if self.name == "final-timing" and reg == 0x3e and value == 4:
+            assert self.commands[-1] == 8 and self.commands.count(0) == 2
             return
         super().write(cpu, off, size, value, data)
 
@@ -213,8 +217,9 @@ class FastCard(release.Card):
             assert self.commands.count(18) == 1 and not self.word(0x2c) & 4
             assert int(trace[21], 16) == 2 and int(trace[22], 16) == 18
             assert int(trace[23], 16) & CRC_ERROR == CRC_ERROR
-            if self.name == "restore-card":
-                assert [int(t, 16) for t in trace[16:18]] == [CARD_FAILURE, 8]
+            if self.name in ("restore-card", "final-timing"):
+                failure = CARD_FAILURE if self.name == "restore-card" else CONTROLLER_FAILURE
+                assert [int(t, 16) for t in trace[16:18]] == [failure, 8]
                 assert self.commands.count(0) == 2
             else:
                 assert int(trace[16], 16) == CONTROLLER_FAILURE
