@@ -16,7 +16,7 @@ def make_fit(directory, parts):
     # the complete file, so this fixture needs no per-node signatures.
     nodes = []
     # Use the model's placement for this specific fixture only.
-    addresses = (0x84000000, 0x84794000, 0x84948000)
+    addresses = (0x84000000, 0x847b4000, 0x84968000)
     for name, kind, address in zip(parts, ("kernel", "ramdisk", "flat_dt"), addresses):
         os_prop = 'os = "linux";' if kind != "flat_dt" else ""
         nodes.append(f"""

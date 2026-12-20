@@ -57,7 +57,7 @@ def pages(start, length):
     return range(start // PAGE, (start + length + PAGE - 1) // PAGE)
 
 
-def measure(image, initrd, tree, address, arg_size):
+def measure(image, initrd, tree, address, arg_size, *, rd_address=release.USB_INITRD):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     cpu.mem_map(0x80000000, 0x80000000)
@@ -67,7 +67,7 @@ def measure(image, initrd, tree, address, arg_size):
     pc = 0x80008000
     cpu.mem_write(pc, image)
     cpu.mem_write(address, tree)
-    cpu.mem_write(release.USB_INITRD, initrd)
+    cpu.mem_write(rd_address, initrd)
     cpu.reg_write(UC_ARM_REG_CPSR, 0xd3)
     cpu.reg_write(UC_ARM_REG_R1, 0xffffffff)
     cpu.reg_write(UC_ARM_REG_R2, address)
@@ -111,7 +111,13 @@ def measure(image, initrd, tree, address, arg_size):
     banks = regions(cpu, memory)
     reserved = regions(cpu, memory + 20)
     assert sum(size for _, size, _ in banks) == RAM
-    assert (address, len(tree), 0) in reserved
+    # Linux may merge the page-aligned initrd reservation with the adjacent DTB.
+    rd_end = (rd_address + len(initrd) + PAGE - 1) & -PAGE
+    if rd_end == address:
+        assert (rd_address, address + len(tree) - rd_address, 0) in reserved
+    else:
+        assert (address, len(tree), 0) in reserved
+    assert cpu.mem_read(rd_address, len(initrd)) == initrd
     assert (0xf9400000, CMA, 32) in reserved
     used = set()
     for start, length, flags in banks:
@@ -123,6 +129,30 @@ def measure(image, initrd, tree, address, arg_size):
     kib = (RAM - CMA - sum(freed) * PAGE) // 1024
     print(f"r2={address:#x} fdt={len(tree)} copies={copies} freed={sum(freed)} reserved={kib} KiB")
     return kib, used
+
+
+def replay_kit(zimage, initrd, tree, arg_size):
+    """Resume the checked kernel-1 payloads at zImage entry on a fresh CPU."""
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
+    cpu.mem_map(0x80000000, 128 << 20)
+    cpu.mem_write(release.KERNEL, zimage)
+    cpu.mem_write(release.RAMDISK, initrd)
+    cpu.mem_write(release.TREE, tree)
+    cpu.reg_write(UC_ARM_REG_CPSR, 0xd3)
+    cpu.reg_write(UC_ARM_REG_R1, 0x1234)
+    cpu.reg_write(UC_ARM_REG_R2, release.TREE)
+    entry = 0x80008000
+    cpu.emu_start(release.KERNEL, entry, timeout=30_000_000)
+    assert cpu.reg_read(UC_ARM_REG_PC) == entry
+    assert cpu.reg_read(UC_ARM_REG_R2) == release.TREE
+    assert cpu.mem_read(release.RAMDISK, len(initrd)) == initrd
+    assert cpu.mem_read(release.TREE, len(tree)) == tree
+    expected = zlib.decompress(zimage[zimage.index(b"\x1f\x8b\x08"):], 31)
+    image = bytes(cpu.mem_read(entry, len(expected)))
+    assert image == expected and hashlib.sha256(image).hexdigest() == IMAGE_SHA256
+    print("zImage reached Image with intact initramfs and DTB")
+    measure(image, initrd, tree, release.TREE, arg_size, rd_address=release.RAMDISK)
 
 
 def compare(tmp, pair):

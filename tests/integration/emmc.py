@@ -100,7 +100,9 @@ def expected_plan(report=REPORT, tree_extra=16 * 1024):
     _, kernel, _, ramdisk, _, tree = struct.unpack_from("<6I", report)
     end = 0x84000000
     ranges = []
-    for size in (kernel, ramdisk, tree + tree_extra):
+    zimage_workspace = 128 * 1024
+    for size, gap in ((kernel, 0), (ramdisk, zimage_workspace), (tree + tree_extra, 0)):
+        end += gap
         start = (end + 4095) & ~4095
         end = start + size
         ranges.extend((start, end))

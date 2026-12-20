@@ -17,6 +17,9 @@ pub(super) fn plan(
 ) -> Result<Placement, Error> {
     const RAM: Range<u32> = 0x8000_0000..0xfd00_0000;
     const FRAMEBUFFER: Range<u32> = 0xad01_2000..0xad01_2000 + 25_296_896;
+    // ARM zImage writes BSS, a 4 KiB stack and up to 64 KiB of heap
+    // above its last file byte. See docs/mocha.md for the tested profile.
+    const ZIMAGE_WORKSPACE: u32 = 128 * 1024;
     const TREE_EXTRA: u32 = 16 * 1024;
     let live = [image, tree, initrd, FRAMEBUFFER];
     for (i, range) in live.iter().enumerate() {
@@ -29,5 +32,5 @@ pub(super) fn plan(
             }
         }
     }
-    placement::plan(STAGING, sizes, &live, TREE_EXTRA)
+    placement::plan(STAGING, sizes, &live, ZIMAGE_WORKSPACE, TREE_EXTRA)
 }

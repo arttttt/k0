@@ -235,6 +235,15 @@ mod tests {
     }
 
     #[test]
+    fn version_is_checked_before_reading_any_section() {
+        let mut selected = policy();
+        selected.kernel_version = Some("1.0");
+        assert!(parse(&header(), &selected).is_some());
+        selected.kernel_version = Some("1.0.1");
+        assert!(parse(&header(), &selected).is_none());
+    }
+
+    #[test]
     fn lengths_are_bounded_before_reservation() {
         for (offset, number) in [
             (8, 0),

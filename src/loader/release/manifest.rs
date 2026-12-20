@@ -185,6 +185,14 @@ mod tests {
     }
 
     #[test]
+    fn requested_version_must_match_exactly() {
+        for version in ["7.3.9", "7.3.9-test2", "7.3.9-TEST", ""] {
+            assert!(payload(SAMPLE, "board", "os-v1", Some(version)).is_none());
+        }
+        assert!(payload(SAMPLE, "board", "os-v1", Some("7.3.9-test")).is_some());
+    }
+
+    #[test]
     fn numbered_tag_must_match_a_canonical_sequence() {
         for number in [
             "2",

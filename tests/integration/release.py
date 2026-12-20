@@ -21,7 +21,8 @@ from emmc import ARCHIVE, FILE, gpt, output_offset
 
 BASE, IN_TREE = 0x80a00000, 0x83400000
 USB_INITRD = 0x82000000
-KERNEL, RAMDISK, TREE = 0x84000000, 0x84794000, 0x84948000
+KERNEL, RAMDISK, TREE = 0x84000000, 0x847b4000, 0x84968000
+STAGING_END = TREE + 0x19000  # 84,727 bytes plus 16 KiB edit space, page aligned
 SCRATCH = 0x86000000
 APP, SECTORS = 2048, 65536
 STACK = 32 * 1024
@@ -313,11 +314,11 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
     cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
     for addr, length in ((BASE, len(payload)), (IN_TREE, len(tree)), (0x60006000, 4096),
-                         (0x7000e000, 4096), (KERNEL, 0x84961000 - KERNEL)):
+                         (0x7000e000, 4096), (KERNEL, STAGING_END - KERNEL)):
         cpu.mem_map(addr, (length + 4095) & ~4095)
     if split:
         # Distinguish an early refusal (untouched) from cleanup after a partial load.
-        cpu.mem_write(KERNEL, b"\xa5" * (0x84961000 - KERNEL))
+        cpu.mem_write(KERNEL, b"\xa5" * (STAGING_END - KERNEL))
     else:
         cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
     size = (len(initrd) + 4095) & ~4095

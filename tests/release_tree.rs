@@ -35,7 +35,7 @@ fn prepare_mocha_tree() {
     let size = k0::linux::chosen::prepare(
         &mut copy,
         command,
-        0x84794000..0x84947981,
+        0x847b4000..0x84967981,
         Some((c"k0,probe", "1-01234567")),
     )
     .unwrap();

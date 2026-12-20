@@ -30,6 +30,7 @@ pub enum ReleaseMode {
     Kit,
 }
 
+#[non_exhaustive]
 pub struct Verification<'a> {
     pub mode: ReleaseMode,
     pub kernel_version: Option<&'a str>,
@@ -459,7 +460,10 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     } else {
         Some(Verification {
             mode: fields.mode,
-            kernel_version: core::str::from_utf8(version).ok().filter(|s| !s.is_empty()),
+            kernel_version: match fields.mode {
+                ReleaseMode::Kit => Some(core::str::from_utf8(version).map_err(|_| Error::Tree)?),
+                ReleaseMode::Inspect | ReleaseMode::UsbControl => None,
+            },
             archive_sha256: fields.archive_sha256,
             kit_sha256: fields.kit_sha256,
             manifest,

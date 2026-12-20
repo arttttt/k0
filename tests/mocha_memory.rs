@@ -16,9 +16,9 @@ const SIZES: [u32; 3] = [7_944_712, 1_784_193, 84_727];
 fn stages_the_measured_kit_above_the_decompressor() {
     let p = memory::plan(IMAGE, TREE, INITRD, SIZES).unwrap();
     assert_eq!(p.kernel, 0x8400_0000..0x8479_3a08);
-    assert_eq!(p.ramdisk, 0x8479_4000..0x8494_7981);
-    assert_eq!(p.tree, 0x8494_8000..0x8496_0af7);
-    assert_eq!(p.span(), 0x8400_0000..0x8496_0af7);
+    assert_eq!(p.ramdisk, 0x847b_4000..0x8496_7981);
+    assert_eq!(p.tree, 0x8496_8000..0x8498_0af7);
+    assert_eq!(p.span(), 0x8400_0000..0x8498_0af7);
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn rejects_missing_inputs_and_ranges_outside_ram() {
 
 #[test]
 fn protects_the_full_staged_span_and_limits_its_size() {
-    for range in [0x8400_0000..0x8400_0001, 0x8496_0af6..0x8496_0af7] {
+    for range in [0x8400_0000..0x8400_0001, 0x8498_0af6..0x8498_0af7] {
         assert_eq!(
             memory::plan(IMAGE, range, INITRD, SIZES),
             Err(Error::Overlap)

@@ -65,7 +65,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         cpu.mem_write(base, data)
         if base == USB_INITRD or (base == IN_TREE and not marked):
             cpu.mem_protect(base, size, UC_PROT_READ)
-    cpu.mem_map(KERNEL, 0x84961000 - KERNEL)
+    cpu.mem_map(KERNEL, release.STAGING_END - KERNEL)
     if not halted and not split:
         cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)

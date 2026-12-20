@@ -14,6 +14,7 @@ from pack_split import NAMES, pack, public_key, verify
 from probe_image import unpack
 import release
 import normal_boot
+import early_memory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/mocha"))
 from release_control import check_kernel
@@ -164,6 +165,10 @@ def main(args, tmp):
                              split=opts.split, full=True)
     for pair in (complete_zip, complete[working]):
         exercise("valid", pair=pair)
+        # release.check_release compared all three inputs at zImage entry.
+        kernel, ramdisk, _ = unpack(working.image)
+        command = working.image[64:576].split(b"\0", 1)[0] + b" " + release.PLATFORM.encode()
+        early_memory.replay_kit(kernel, ramdisk, (tmp / "out.dtb").read_bytes(), len(command) + 1)
         exercise("wrong-version", pair=pair)
     exercise("valid", trial, pair=complete[trial])
     # Substitute the working ramdisk under trial's valid signed record. Never
