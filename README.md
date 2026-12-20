@@ -119,7 +119,12 @@ has verified kernel-1 on APP and started its kernel with its own DTB.
 The USB test initramfs reported the release version, a fresh boot ID
 and the k0 marker, then returned the tablet to fastboot.
 
-The release path retains the trusted USB initramfs. The host can package
+The USB control path retains the temporary initramfs. A separate
+[full kit handoff](tools/mocha/README.md#full-kit-handoff) selects the
+verified kernel, DTB and initramfs together. Only the ARM model has
+exercised this path. The kernel-1 initramfs can mount UDA for writing.
+
+The host can package
 a [working or trial kit](tools/mocha/README.md#manual-kit-selection)
 using the numbered release format. k0 checks the selected archive against
 both its signed manifest and the digest supplied in the RAM image.

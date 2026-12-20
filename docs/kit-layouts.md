@@ -21,7 +21,8 @@ Each CMD17 reads one 512-byte sector.
 The section buffers hold 7,944,712 bytes of zImage, 1,784,193 of initramfs,
 84,727 of DTB and 16,384 for edits. ZIP also needs a 10,743,146-byte copy.
 The split test leaves the ZIP workspace unmapped. These counts exclude
-alignment gaps, firmware inputs and the embedded fallback. The 1,784 fewer
+alignment gaps, the [128 KiB decompressor workspace](mocha.md#staging-policy),
+firmware inputs and the embedded fallback. The 1,784 fewer
 reads (8.5%) measure I/O volume only. Timing on the tablet remains open.
 
 | Mocha build with `display fast-emmc` | ZIP | ZIP + split |

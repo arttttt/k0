@@ -82,6 +82,8 @@ chosen {
 };
 ```
 
+This example keeps the temporary USB initramfs. For an entire verified
+release, use [full kit handoff](#full-kit-handoff).
 A split request still requires both digest pins. The firmware input
 stays unchanged on success and on fallback. Only the copied Linux tree
 receives the composed bootargs and two initrd bounds. A malformed
@@ -416,7 +418,8 @@ k0 does not program the watchdog.
 
 Add `--plan` to `--sections`. The six big-endian cells of `k0.plan`
 give start and exclusive end for each of the kernel, ramdisk and DTB.
-The last range includes 16 KiB for later DTB edits. All zeros mean that
+The gap after the kernel includes 128 KiB for decompression. The last
+range includes 16 KiB for later DTB edits. All zeros mean that
 no plan was issued. This probe does not copy bytes to those destinations.
 The ARM test uses `dtc` and `fdtoverlay` on PATH to model the firmware's
 initramfs properties. Use `--fast` with the eMMC model whenever the
@@ -631,7 +634,7 @@ python3 -B tests/integration/early_memory.py "out/probe/$NONCE"
   control DTB. That allowance was observed on an earlier probe. ARM
   `setup_arch` reserves the range starting at `r2` for the FDT's total
   size. Increasing 86,016 to 86,020 bytes adds one page. Swapping the
-  page-aligned addresses `0x83400000` and `0x84948000` leaves the counts
+  page-aligned addresses `0x83400000` and `0x84968000` leaves the counts
   unchanged.
 - **Command line.** Linux `setup_command_line` allocates two copies
   aligned to 64 bytes. The k0 text has 145 bytes plus its terminator.
@@ -663,6 +666,58 @@ original paired run did not capture the final FDT headers or the control's
 exact argument length. Confirm those on hardware using the procedure above.
 The replay does not exercise the physical firmware or later Linux startup.
 
+### Full kit handoff
+
+The `handoff` module supports two mutually exclusive packaging options.
+
+| Option | Firmware request | Initramfs passed to the verified kernel |
+| --- | --- | --- |
+| `--handoff` | `k0,handoff = <1>` | Temporary USB control from the firmware image |
+| `--kit-handoff VERSION` | `k0,handoff = <2>` and `k0,kernel-version` | The selected kit's own verified initramfs |
+
+**The kernel-1 initramfs can write to UDA.** Its `/init` locates the
+MMC partition named UDA, makes the block device read-only and inspects
+ext4 with `ro,noload`. If `/etc/smokemainline-release` contains the
+`smokemainline-armhf-v1` line, the script unmounts the partition,
+enables writes, mounts it with `rw,noatime` and runs Debian through
+`switch_root`. An early failure calls `/bin/bootloader`. This behavior
+belongs to the release. A RAM boot can therefore change persistent data.
+For a read-only hardware check keep the USB control or use an independently
+reviewed, signed kit whose init does not enable writes.
+
+To package a model input with the [manual selection](#manual-kit-selection)
+file and the expected version of kernel-1, run
+
+```sh
+make MODULES="handoff split display fast-emmc" ZIMAGE="$BUILD/zImage"
+python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --no-probe \
+    --kits kits.toml --select working --kit-handoff 7.3.9-smoke-f4277af8b3ed
+```
+
+For separate files add `--split` and use the two-digest tables described
+below. The version is a single NUL-terminated ASCII string of 1–63
+characters. It starts with a letter or digit and also permits dots,
+underscores and hyphens. The selected archive digest is mandatory.
+The version must match the signed `latest.json` payload or `kit.bin`
+field exactly. The release producer is responsible for matching the
+kernel and modules to this version. k0 never installs modules.
+
+The copied DTB receives the filtered command line and exact initramfs
+bounds from the verified kit. Its exclusive end excludes page padding.
+The control image still contains the original USB initramfs. A failed
+verification selects the embedded kernel, original tree and original
+initramfs together. Once Linux takes over, k0 cannot recover from a
+failing init. Keep a known working request available for a manual reboot.
+
+The [split kit model](#split-kit-model) tests both formats with and
+without diagnostic fields. For both full kit paths it also replays
+kernel-1's ARM decompressor and compares the initramfs and edited DTB
+byte for byte at Image entry. A separate replay checks their Linux
+memblock reservation through `kmem_cache_init`. Neither replay executes
+userspace. The test substitutes the working ramdisk into the trial
+directory, checks fallback and then boots the working selection from
+the same disk.
+
 ### Split kit model
 
 Use the original `K0_TEST_MANIFEST`, `K0_TEST_ARCHIVE` and `K0_TEST_KEY`
@@ -676,8 +731,8 @@ python3 -B tests/integration/split_kit.py "$BUILD" "$MKBOOTIMG"
 
 The test builds `MODULES="handoff split display fast-emmc"`. It packages
 both `working` and `trial` using one binary and two trusted request trees.
-The synthetic trial changes the gzip timestamp without changing the
-decompressed Linux Image. The same binary also handles the original ZIP.
+The synthetic trial changes the gzip timestamps of both the kernel
+and ramdisk while preserving their decompressed bytes. The same binary also handles the original ZIP.
 The [example generator](../../docs/kit-layouts.md#reproduce) shows how to
 inspect the files separately. The production key cannot authenticate
 the generated test record.
@@ -702,8 +757,8 @@ kernel.
 
 The working example uses `APP` and `/kernels/kernel-1/zImage` with no
 member. The manifest is `/kernels/kernel-1/kit.bin`. A successful report
-still contains the original ZIP digest. A direct entry uses the trusted
-USB initramfs. The model stops at the first Linux instruction.
+still contains the original ZIP digest. USB control stops in the model
+at zImage entry. Full kit handoff also checks decompression as above.
 
 For each role the test changes only the sequence and signs the record
 again with the same test key. The ZIP and all three sections stay intact.
@@ -758,8 +813,8 @@ for role in working trial; do
 done
 ```
 
-Keep each printed nonce with its role. Omitting `--handoff` runs the
-verification diagnostic only. The packaging tool derives both paths
+Keep each printed nonce with its role. Omitting both handoff options
+runs the verification diagnostic only in a marked pair. The packaging tool derives both paths
 from one directory and writes the expected ZIP digest to the firmware
 tree as 32 bytes in `/chosen/k0,archive-sha256`. The pin is an input.
 The existing `k0,verify` field remains an output. The release tree
@@ -781,8 +836,8 @@ python3 -B tests/integration/kit_choice.py "$BUILD" "$MKBOOTIMG"
 ```
 
 The test builds in a temporary directory with an ephemeral signing key.
-It changes the gzip timestamp in the trial zImage so the staged bytes
-differ while the decompressed kernel stays identical. It checks both
+It changes gzip timestamps in the trial zImage and initramfs so the
+staged bytes differ while the decompressed data stays identical. It checks both
 entry addresses, read isolation and explicit recovery on the same APP
 image. No test key or test kit is needed on the tablet.
 

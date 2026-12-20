@@ -317,8 +317,19 @@ grant no execution rights.
 For [manual kit selection](../tools/mocha/README.md#manual-kit-selection),
 the host resolves a role to a directory, the expected ZIP digest and,
 for split kits, the expected digest of the signed record. Only the
-chosen paths and digests reach k0. The reader does not know role names.
+chosen paths, digests and requested kernel version reach k0. The reader
+does not know role names.
 A failure never triggers a search for a different kit.
+
+The [request parser](../src/config/request.rs) distinguishes three modes.
+Inspection edits a copy of the kit DTB and returns to the embedded kernel.
+USB control enters the verified kernel with the firmware initramfs.
+Full kit handoff requires an archive pin and the expected kernel version.
+Both readers compare that version with signed metadata before opening
+the payload. The [board](../src/board/mocha/release.rs) takes the exact
+initramfs range from the same verified buffers that hold the kernel and
+DTB. A bad section rejects the entire kit. Only the USB control mode
+can pair the selected kernel with the temporary initramfs.
 
 ### ZIP input
 
@@ -381,8 +392,9 @@ rollback counter.
 
 The default path starts the embedded standalone zImage with a separate
 DTB. The optional handoff uses a verified standalone zImage and its
-own DTB. Both paths keep the temporary USB initramfs. Appended DTBs
-and a configuration file remain future work.
+own DTB. Its explicit mode selects either the firmware initramfs or
+the verified kit initramfs. Appended DTBs and a configuration file
+remain future work.
 
 See the [Mocha port](mocha.md) for the actual entry sequence, physical
 layout and peripheral wiring.

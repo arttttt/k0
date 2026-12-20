@@ -102,7 +102,23 @@ and the kernel ABI.
 to `[0x84000000, 0x88000000)`. This leaves the low 64 MiB free for kernel
 decompression and keeps all three inputs within the first 128 MiB of
 RAM. The measured kernel expands into `[0x80008000, 0x81370064)`.
-Recheck the decompression footprint for a new kernel.
+ARM's compressed kernel also needs writable memory immediately **after**
+the zImage file. Mocha leaves 128 KiB there before aligning the ramdisk.
+The gap is outside the payload length and all hashes. For kernel-1 the
+file ends at `0x84793a08`. BSS and the stack extend to `0x84794a20`, with
+up to 64 KiB of heap above the stack. Starting the ramdisk at the next
+page alone would let the decompressor overwrite it.
+
+| kernel-1 data | Start | Exclusive end |
+| --- | --- | --- |
+| zImage | `0x84000000` | `0x84793a08` |
+| Verified initramfs | `0x847b4000` | `0x84967981` |
+| DTB including edit capacity | `0x84968000` | `0x84980af7` |
+
+The workspace is a port assumption for these builds. Recheck both the
+output footprint and workspace with each new kernel. The ARM model
+[executes the decompressor](../tests/integration/early_memory.py)
+and compares the initramfs and edited DTB at the Image entry point.
 
 The loaded image includes the stack and embedded kernel. Its bounds
 come from entry, the tree length comes from its validated header, and
@@ -158,10 +174,12 @@ inputs must be clear of the entire window. The port currently requires
 an empty FDT reservation map and checks the release's named reservations,
 memory geometry, board compatibility and PSCI method.
 
-Verification alone prepares the release ramdisk addresses. Direct entry
-instead preserves the temporary USB initramfs at `0x82000000` and limits
-its end to `0x83400000`. The release initramfs is never executed in this
-mode. The release tree receives bootargs and both initrd bounds in
+Verification alone prepares the release ramdisk addresses for inspection.
+USB control (`k0,handoff = <1>`) preserves the temporary initramfs at
+`0x82000000` and limits its end to `0x83400000`. Full kit handoff
+(`k0,handoff = <2>`) uses the verified initramfs at its staged address.
+The firmware initramfs remains available for the embedded fallback.
+The release tree receives bootargs and both initrd bounds in
 its empty chosen node. Only a diagnostic boot adds a fourth property,
 the updated `k0,probe` marker.
 The [argument policy](../src/board/mocha/args.rs) checks the known release
