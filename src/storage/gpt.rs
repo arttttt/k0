@@ -285,6 +285,17 @@ mod tests {
     }
 
     #[test]
+    fn failed_run_never_reads_beyond_the_first_error() {
+        let mut disk = Disk::new();
+        disk.fail = Some(103);
+        let mut part = open(&mut disk, "APP").unwrap();
+        let mut blocks = [[0; 512]; 3];
+        assert_eq!(part.read_blocks(0, &mut blocks), Err(Error::Io(())));
+        assert!(disk.reads.ends_with(&[102, 103]));
+        assert_eq!(blocks[2], [0; 512]);
+    }
+
+    #[test]
     fn preflight_the_whole_run_before_reading_any_sector() {
         let mut disk = Disk::new();
         let mut part = open(&mut disk, "APP").unwrap();
