@@ -91,7 +91,7 @@ impl Identity {
             let Some(hz) = host.rate(ceiling).filter(|hz| *hz != 0 && *hz <= ceiling) else {
                 continue;
             };
-            for &width in mode.widths {
+            for width in mode.widths {
                 if width > limits.width {
                     continue;
                 }

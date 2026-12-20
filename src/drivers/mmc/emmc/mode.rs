@@ -18,10 +18,10 @@ pub enum Timing {
 pub struct Mode {
     pub timing: Timing,
     pub max_hz: u32,
-    pub widths: &'static [Width],
+    pub widths: [Width; 3],
 }
 
-const SDR_WIDTHS: &[Width] = &[Width::Eight, Width::Four, Width::One];
+const SDR_WIDTHS: [Width; 3] = [Width::Eight, Width::Four, Width::One];
 pub const HS_SDR: Mode = Mode {
     timing: Timing::HighSpeed,
     max_hz: 52_000_000,

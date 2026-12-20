@@ -90,7 +90,12 @@ impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
     fn limits(&self) -> Limits {
         let caps = self.io.read(CAPABILITIES);
         Limits {
-            width: self.slot.wired,
+            // An absent capabilities register cannot qualify a wide bus.
+            width: if matches!(caps, 0 | u32::MAX) {
+                Width::One
+            } else {
+                self.slot.wired
+            },
             max_hz: self.slot.max_hz,
             high_speed: caps != u32::MAX && caps & SUPPORTS_HIGH_SPEED != 0,
         }
