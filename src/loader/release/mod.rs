@@ -2,7 +2,7 @@
 use super::stage::{self, Buffers};
 use crate::{
     config::source::BootSource,
-    formats::zip,
+    formats::{android, zip},
     fs,
     storage::{ReadAt, ReadBlocks, gpt},
 };
@@ -140,16 +140,11 @@ impl<'a> Download<'a> {
         // from the immutable, authenticated copy, including the command line.
         let mut bytes = Bytes(self.archive);
         let mut member = zip::open(&mut bytes, "boot.img").ok()?;
-        let start = member.offset() as usize;
-        if member.size() < 576 {
-            return None;
-        }
-        let field = self.archive.get(start + 64..start + 576)?;
-        let end = field.iter().position(|&b| b == 0)?;
-        if field[end..].iter().any(|&b| b != 0) {
-            return None;
-        }
-        let command = core::str::from_utf8(&field[..end]).ok()?;
+        let image = self
+            .archive
+            .get(member.offset() as usize..)?
+            .get(..member.size() as usize)?;
+        let command = android::command_line(image)?;
         let buffers = stage::copy(&mut member, reserve).ok()??;
         Some(Prepared {
             buffers,

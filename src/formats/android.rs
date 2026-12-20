@@ -2,6 +2,21 @@
 //! File ranges are independent of any physical addresses in the header.
 use crate::storage::ReadAt;
 
+// Legacy boot_img_hdr.cmdline follows the 16-byte product name.
+const CMDLINE_OFFSET: usize = 64;
+const CMDLINE_SIZE: usize = 512;
+
+/// Borrow the primary command line from a bounded legacy image.
+/// This checks only the field. Layout validation is separate.
+pub fn command_line(image: &[u8]) -> Option<&str> {
+    let field = image.get(CMDLINE_OFFSET..CMDLINE_OFFSET + CMDLINE_SIZE)?;
+    let end = field.iter().position(|&b| b == 0)?;
+    if field[end..].iter().any(|&b| b != 0) {
+        return None;
+    }
+    core::str::from_utf8(&field[..end]).ok()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
     Io(E),
@@ -69,6 +84,34 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_line_borrows_only_the_primary_field() {
+        let mut image = [0; CMDLINE_OFFSET + CMDLINE_SIZE + 1];
+        image[CMDLINE_OFFSET - 1] = 0xff;
+        image[CMDLINE_OFFSET + CMDLINE_SIZE] = 0xff;
+        assert_eq!(command_line(&image), Some(""));
+        let args = b"console=tty0 quiet";
+        image[CMDLINE_OFFSET..][..args.len()].copy_from_slice(args);
+        assert_eq!(command_line(&image), Some("console=tty0 quiet"));
+
+        image[CMDLINE_OFFSET..][..CMDLINE_SIZE - 1].fill(b'x');
+        assert_eq!(command_line(&image).unwrap().len(), CMDLINE_SIZE - 1);
+    }
+
+    #[test]
+    fn reject_incomplete_or_malformed_command_lines() {
+        let mut image = [0; CMDLINE_OFFSET + CMDLINE_SIZE];
+        assert_eq!(command_line(&image[..image.len() - 1]), None);
+        let last = image.len() - 1;
+        image[last] = b'x';
+        assert_eq!(command_line(&image), None); // Nonzero padding after NUL.
+        image[CMDLINE_OFFSET..].fill(b'x');
+        assert_eq!(command_line(&image), None); // No terminator.
+        image[CMDLINE_OFFSET] = 0xff;
+        image[last] = 0;
+        assert_eq!(command_line(&image), None); // Invalid UTF-8.
+    }
 
     struct Image {
         header: [u8; 48],

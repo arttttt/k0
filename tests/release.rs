@@ -221,7 +221,11 @@ fn authenticated_kernel_1_snapshot() {
         )
         .unwrap();
     assert_eq!(prepared.digest, <[u8; 32]>::from(Sha256::digest(&zip)));
-    let cmd = &zip[boot + 64..boot + 576];
+    // Independent check against the legacy boot_img_hdr in the fixture.
+    const CMDLINE_OFFSET: usize = 64;
+    const CMDLINE_SIZE: usize = 512;
+    let start = boot + CMDLINE_OFFSET;
+    let cmd = &zip[start..start + CMDLINE_SIZE];
     assert_eq!(
         prepared.command.as_bytes(),
         cmd.split(|&b| b == 0).next().unwrap()

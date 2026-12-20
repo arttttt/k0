@@ -32,8 +32,8 @@ library
   drivers/backlight → drivers::Timer, drivers/i2c
   linux             → boot, config::source, fs::valid_path (when enabled)
   loader::stage     → storage, config::source, fs, formats::{zip, android}, linux, sha2
-  loader::release   → loader::stage, config::source, storage, fs, formats::zip, sha2
-                      loader::release::manifest
+  loader::release   → loader::stage, config::source, storage, fs, sha2,
+                      formats::{zip, android}, loader::release::manifest
     manifest        → ed25519-dalek, base64ct
     split           → loader::release, loader::release::manifest, loader::stage,
                       storage, config::source, fs, ed25519-dalek
@@ -146,7 +146,7 @@ and the recovery object cannot issue panel commands.
 | Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
 | Resolve a path and map file offsets to sectors | [fs](../src/fs/) | Partition selection, executable selection |
 | Resolve a stored archive member and translate byte offsets | [zip](../src/formats/zip.rs) | Filesystem paths, boot image formats |
-| Derive section offsets and sizes in a boot image | [android](../src/formats/android.rs) | Physical destinations, handoff, archive discovery |
+| Read boot image sections and the legacy command line | [android](../src/formats/android.rs) | Physical destinations, handoff, archive discovery |
 | Copy sections into caller-provided buffers | [loader/stage](../src/loader/stage.rs) | Trust policy, physical addresses |
 | Verify the selected kit and prepare its image | [loader/release](../src/loader/release/) | Board arguments, final transfer |
 | Request optional measurements and encode results | [probe](../src/probe/) | Required boot validation, hardware cleanup |
@@ -304,6 +304,10 @@ A failure never triggers a search for a different kit.
    into a separate RAM grant. After the controller closes, it compares
    the digest of **all** the bytes with the signed digest. An immutable
    borrow of that copy is the only input to archive extraction.
+   The [Android reader](../src/formats/android.rs) borrows the primary
+   command line within the selected member. It requires a complete
+   512-byte field, valid UTF-8 up to the first NUL and zero padding.
+   The board decides which arguments to accept.
 3. [The staging code](../src/loader/stage.rs) checks the image layout and asks
    the port for destinations. Copying or parsing a section cannot
    authorize a jump. The port verifies board compatibility, selects
