@@ -84,9 +84,9 @@ impl Wiring {
             backlight_io: read(self.backlight_io.pin),
         };
         let requests = Requests {
-            reset_asserted: self.reset.active(reset),
-            vsp_enabled: self.vsp.active(vsp),
-            vsn_enabled: self.vsn.active(vsn),
+            reset_asserted: self.reset.active(pins.reset),
+            vsp_enabled: self.vsp.active(pins.vsp),
+            vsn_enabled: self.vsn.active(pins.vsn),
         };
         (pins, requests)
     }
