@@ -246,15 +246,15 @@ def check_control(directory, image, initrd):
     print("Release control matches the signed kernel, command and DTB plus the nonce")
 
 
-def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform):
+def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
     assert (k, r, d) == (7944712, 1784193, 84727)
     ram = page + k + (-k % page)
     tree = ram + r + (-r % page)
     assert cpu.mem_read(KERNEL, k) == image[page:page + k]
-    if not handoff:
-        assert cpu.mem_read(RAMDISK, r) == image[ram:ram + r]
+    assert cpu.mem_read(RAMDISK, r) == image[ram:ram + r]
+    assert cpu.mem_read(USB_INITRD, len(initrd)) == initrd != image[ram:ram + r]
     if report is None:
         address = TREE
         length = struct.unpack(">I", cpu.mem_read(address + 4, 4))[0]
@@ -272,7 +272,9 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
                                   text=True)
     chosen = dts.split("\n\tchosen {", 1)[1].split("\n\t};", 1)[0].strip().splitlines()
     args = image[64:576].split(b"\0", 1)[0].decode() + " " + platform
-    start, end = (USB_INITRD, USB_INITRD + len(initrd)) if handoff else (RAMDISK, 0x84947981)
+    start, end = RAMDISK, RAMDISK + r
+    if handoff and not full:
+        start, end = USB_INITRD, USB_INITRD + len(initrd)
     expected = [
         f'bootargs = "{args}";',
         f'linux,initrd-start = <{start:#x}>;',
@@ -356,7 +358,8 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         phase = 3
     assert int(trace[39], 16) == phase, (case, trace)
     if success:
-        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd, digest, platform)
+        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd, digest, platform,
+                      full=getattr(args, "full", False))
     else:
         assert report == bytes(40)
     if status != 1:
@@ -364,7 +367,7 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         print(f"{case}: PC {pc:#x}, bootargs status {status}, no SDMMC access", flush=True)
         return
     reads = card.check(trace)
-    early = case in ("missing-manifest", "signature", "incompatible", "substitute",
+    early = case in ("wrong-version", "missing-manifest", "signature", "incompatible", "substitute",
                      "kit-mismatch", "unpinned", "missing-kit", "empty-kit", "short-kit", "long-kit")
     opens = 4 if split else 2
     if early:

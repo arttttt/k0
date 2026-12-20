@@ -51,10 +51,14 @@ def trial_archive(original):
     result = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(original)) as src, zipfile.ZipFile(result, "w") as dst:
         image = bytearray(src.read("boot.img"))
-        kernel, _, _ = unpack(image)
+        kernel, original_rd, _ = unpack(image)
         gzip = kernel.index(b"\x1f\x8b\x08")
         image[2048 + gzip + 4] ^= 1  # gzip MTIME
+        # Give trial its own gzip bytes even though /init behaves identically.
+        assert original_rd.startswith(b"\x1f\x8b\x08") and image.count(original_rd) == 1
+        image[image.index(original_rd) + 4] ^= 1
         changed, ramdisk, tree = unpack(image)
+        assert ramdisk != original_rd and zlib.decompress(ramdisk, 31) == zlib.decompress(original_rd, 31)
         assert changed != kernel and zlib.decompress(changed[gzip:], 31) == zlib.decompress(kernel[gzip:], 31)
         # Android v0 ID includes the zero length of the absent second stage.
         identity = hashlib.sha1()
@@ -84,6 +88,7 @@ def signed(key, fields):
 class Kit:
     def __init__(self, role, number, key, original, archive):
         self.role = role
+        self.version = original["version"]
         self.path = f"/kernels/kernel-{number}"
         self.archive = archive
         self.digest = hashlib.sha256(archive).hexdigest()
@@ -116,12 +121,18 @@ class Kit:
         (folder / "latest.json").write_bytes(manifest)
         (folder / "kernel.zip").write_bytes(archive)
 
-    def probe(self, tmp, args, pinned=True, *, split=False, handoff=True, no_probe=False):
+    def probe(self, tmp, args, pinned=True, *, split=False, handoff=True, no_probe=False, full=False):
         out = tmp / (self.role if pinned else "unpinned")
         config = tmp / ("split.toml" if split else "kits.toml")
         choice = (["--kits", config, "--select", self.role] if pinned else
                   ["--verify", self.path + "/latest.json", "--boot-source", "APP",
                    self.path + "/kernel.zip", "boot.img"])
+        if full:
+            assert pinned and handoff
+            out /= "full"
+            choice.extend(["--kit-handoff", self.version])
+        else:
+            choice.append("--handoff" if handoff else "--acm")
         if no_probe:
             out /= "ordinary"
             choice.append("--no-probe")
@@ -131,18 +142,21 @@ class Kit:
         else:
             out /= "zip"
         subprocess.run([sys.executable, "-B", "tools/mocha/probe.py", args.build, args.mkbootimg,
-                        *choice, "--handoff" if handoff else "--acm", "--out", out], cwd=tmp, check=True)
+                        *choice, "--out", out], cwd=tmp, check=True)
         directory, = out.iterdir()
         kernel, initrd, tree = sections(directory / "control.img")
         payload, other_initrd, other_tree = sections(directory / "k0.img")
         assert tree == other_tree and initrd == other_initrd and payload.endswith(kernel)
         assert (b"k0,handoff\0" in tree) == handoff and (b"k0,archive-sha256\0" in tree) == pinned
+        assert (b"k0,kernel-version\0" in tree) == full
+        if full:
+            assert self.version.encode() + b"\0" in tree
         if pinned:
             assert bytes.fromhex(self.digest) in tree
         assert (b"k0,kit-sha256\0" in tree) == split
         if split:
             assert tree.count(self.record_digest(tmp)) == 1
-        return argparse.Namespace(directory=directory, handoff=handoff), kernel, payload, tree, initrd
+        return argparse.Namespace(directory=directory, handoff=handoff, full=full, split=split), kernel, payload, tree, initrd
 
 
 def write_kits(tmp, kits, *, split=False):

@@ -30,11 +30,12 @@ class BootDisplay(logo.Head):
         return super().read(cpu, off, size, base)
 
 
-def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False):
+def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
     assert b"k0,handoff\0" in tree and b"k0,manifest\0" in tree
+    assert (b"k0,kernel-version\0" in tree) == full
     assert (b"k0,display\0" in tree) == (frame is not None)
     for name in (b"k0,probe", b"k0,trace", b"k0,verify"):
         assert (name + b"\0" in tree) == marked
@@ -103,7 +104,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False):
     assert cpu.reg_read(UC_ARM_REG_R2) == (TREE if direct else IN_TREE)
     reads = card.check(trace)
     if direct:
-        release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256, release.PLATFORM)
+        release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
+                              release.PLATFORM, full=full)
     mode = "marked" if marked else "read-only DTB"
     print(f"{case}: PC {pc:#x}, {reads} CMD17, {mode}, stack watermark {depth}/{release.STACK}")
 

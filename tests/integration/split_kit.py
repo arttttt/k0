@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import sys
 import tempfile
 
 from kit_choice import Kit, build, extents, sign, trial_archive, write_kits
@@ -13,6 +14,9 @@ from pack_split import NAMES, pack, public_key, verify
 from probe_image import unpack
 import release
 import normal_boot
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/mocha"))
+from release_control import check_kernel
 
 
 FILES = ("kit.bin", *NAMES)
@@ -47,6 +51,7 @@ def main(args, tmp):
     pack(folder, archive, manifest, key)
     original = json.loads(json.loads(manifest)["payload"])
     working = Kit("working", 1, key, original, archive)
+    check_kernel(unpack(working.image)[0], working.version)
     assert folder == working.folder(tmp)
     trial = Kit("trial", 2, key, original, trial_archive(archive))
     install_trial(tmp, key, working, trial)
@@ -59,6 +64,11 @@ def main(args, tmp):
     write_kits(tmp, kits, split=True)
     write_kits(tmp, kits)
     direct = {kit: kit.probe(tmp, args, split=True) for kit in kits}
+    complete = {kit: kit.probe(tmp, args, split=True, full=True) for kit in kits}
+    complete_zip = working.probe(tmp, args, full=True)
+    plain = [working.probe(tmp, args, full=True, split=split, no_probe=True)
+             for split in (False, True)]
+    assert all(pair[2] == direct[working][2] for pair in [*complete.values(), complete_zip, *plain])
     ordinary = working.probe(tmp, args, split=True, no_probe=True)
     assert ordinary[2] == direct[working][2]
     inspect = working.probe(tmp, args, split=True, handoff=False)
@@ -83,6 +93,10 @@ def main(args, tmp):
                  fault_block=None):
         opts, kernel, payload, tree, initrd = pair or direct[chosen]
         other = trial if chosen is working else working
+        if case == "wrong-version":
+            version = chosen.version.encode() + b"\0"
+            assert tree.count(version) == 1
+            tree = tree.replace(version, b"0" + version[1:])
         if case == "substitute":
             # Keep the header and its signature intact. Pin a different ZIP.
             digest = bytes.fromhex(chosen.digest)
@@ -95,8 +109,8 @@ def main(args, tmp):
             previous = chosen.record_digest(tmp)
             assert current != previous and tree.count(previous) == 1
             tree = tree.replace(previous, current)
-        split = pair is not legacy
-        print(f"{chosen.role} {'split' if split else 'ZIP'}, handoff={opts.handoff}, "
+        split = opts.split
+        print(f"{chosen.role} {'split' if split else 'ZIP'}, handoff={opts.handoff}, full={opts.full}, "
               f"rebind={rebind}", flush=True)
         reads = release.run(tmp, opts, kernel, payload, tree, chosen.image, initrd, disk,
                             case, raw, 1, kit=chosen.path, digest=chosen.digest,
@@ -106,7 +120,11 @@ def main(args, tmp):
         assert accessed.isdisjoint(set().union(*blocks[other].values())), (case, other.role)
         files = blocks[chosen]
         if not split:
-            assert files["kernel.zip"] <= reads and reads.isdisjoint(files["kit.bin"])
+            assert reads.isdisjoint(files["kit.bin"])
+            if case == "wrong-version":
+                assert reads.isdisjoint(files["kernel.zip"])
+            else:
+                assert files["kernel.zip"] <= reads
             return
         assert accessed.isdisjoint(files["kernel.zip"] | files["latest.json"])
         for name, opened in zip(FILES, reads):
@@ -140,6 +158,25 @@ def main(args, tmp):
     # No archive workspace is mapped for the ordinary split handoff.
     normal_boot.exercise(tmp, ordinary[0].directory, working.image, disk, "valid", None, split=True)
     normal_boot.exercise(tmp, ordinary[0].directory, working.image, disk, "io", None, split=True)
+    for pair in plain:
+        opts = pair[0]
+        normal_boot.exercise(tmp, opts.directory, working.image, disk, "valid", None,
+                             split=opts.split, full=True)
+    for pair in (complete_zip, complete[working]):
+        exercise("valid", pair=pair)
+        exercise("wrong-version", pair=pair)
+    exercise("valid", trial, pair=complete[trial])
+    # Substitute the working ramdisk under trial's valid signed record. Never
+    # pair trial's kernel with that file or with the USB control ramdisk.
+    name = "initramfs.cpio.gz"
+    offset = position(trial, name)
+    working_rd, trial_rd = (unpack(kit.image)[1] for kit in kits)
+    assert working_rd[:8] != trial_rd[:8] and working_rd[8:] == trial_rd[8:]
+    assert disk[offset:offset + 8] == trial_rd[:8]
+    disk[offset:offset + 8] = working_rd[:8]
+    exercise("corrupt-ramdisk", trial, pair=complete[trial])
+    exercise("valid", working, pair=complete[working])
+    disk[offset:offset + 8] = trial_rd[:8]
     for kit in kits:
         exercise("valid", kit)
         # Re-sign only the sequence. Both records identify the exact same ZIP.
