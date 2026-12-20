@@ -15,7 +15,7 @@ use k0::{
         report::Report,
         trial::{
             Kit, StateIo,
-            app::{self, AppTail, Watchdog},
+            app::{self, AppTail},
         },
     },
     storage::{Block, ReadBlocks},
@@ -25,6 +25,7 @@ use k0::{
 mod args;
 #[path = "../../src/board/mocha/tree.rs"]
 mod tree;
+mod watchdog;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
@@ -105,31 +106,21 @@ impl StateIo for Disk<'_> {
         }
     }
 }
-struct Timer<'a> {
-    op: u32,
-    readback: &'a Cell<u8>,
-    armed: bool,
-}
-impl Watchdog for Timer<'_> {
-    fn ready(&self) -> bool {
-        self.op != NO_WATCHDOG
-    }
-    fn arm(&mut self, ms: u32) -> bool {
-        assert_eq!(self.readback.get(), 3);
-        assert_eq!(ms, 30_000);
-        self.armed = self.op != ARM_FAILED;
-        self.armed
-    }
+
+#[repr(C)]
+pub struct Exchange {
+    data: [u8; 160],
+    watchdog: [u32; 3],
 }
 
 #[inline(never)]
 pub extern "C" fn simulate_trial(
     data: &mut [Block; VOLUME + 4],
-    config: &mut [u8; 160],
+    config: &mut Exchange,
     scratch: &mut [u8; STAGING],
     op: u32,
 ) -> u32 {
-    let (key, output) = config.split_first_chunk_mut::<32>().unwrap();
+    let (key, output) = config.data.split_first_chunk_mut::<32>().unwrap();
     let policy = Policy {
         key,
         device: "mocha",
@@ -155,11 +146,7 @@ pub extern "C" fn simulate_trial(
         );
     }
     let mut report = Report::new(Profile::Dev, true);
-    let mut control = AppTail(Timer {
-        op,
-        readback: &readback,
-        armed: false,
-    });
+    let mut control = AppTail(watchdog::Pair::new(op, &readback));
     let state = (op != MISSING_OPT_IN).then_some(TrialState::AppTailV1);
     let result = plan::load(
         &mut disk,
@@ -212,5 +199,6 @@ pub extern "C" fn simulate_trial(
         }
     };
     output.copy_from_slice(&bytes);
-    u32::from(control.0.armed)
+    config.watchdog = control.0.snapshot();
+    config.watchdog[2]
 }

@@ -11,6 +11,7 @@ from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_A
                                UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR)
 
 import normal_boot
+import watchdog
 from pack_split import field, public_key
 from plan_boot import REQUEST, boot_result, encode
 from probe_image import unpack
@@ -126,6 +127,11 @@ def run(tmp, control):
         if operation in (CONFIRM, LATE):
             print(f"confirmation accepted={flag}", flush=True)
         else:
+            registers = struct.unpack("<III", cpu.mem_read(CONFIG+32+128, 12))
+            if flag:
+                watchdog.check_handoff(registers, struct.unpack_from(">I", result, 84)[0])
+            else:
+                assert registers == ((watchdog.ENABLE if operation == NO_WATCHDOG else 0), 0, 0)
             assert result[:5] == b"K0BR\x01"
             print(f"operation={operation} armed={flag} role={result[6]} reason={result[7]}", flush=True)
         return flag, after, result
