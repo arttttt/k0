@@ -844,7 +844,8 @@ slots otherwise used by storage. A matching module is required.
 Use ImageMagick 7 with SVG support, DejaVu Sans Mono and a trusted local
 image on the build host. Pin the [build date](../../README.md#versioning) once for Make
 and the reference frame. Run the ARM tests with Unicorn.
-The capture covers the 512 × 2048 RGBA window, including the version.
+The test reads the 512 × 1088 RGBA window from guest RAM. It adds the
+controller's black margins to reconstruct a 512 × 2048 strip for comparison.
 
 ```sh
 export K0_VERSION="$(python3 -B tools/version.py)"

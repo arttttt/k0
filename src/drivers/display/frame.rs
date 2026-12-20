@@ -135,6 +135,12 @@ mod tests {
         for top in [0, 1, 5, u16::MAX] {
             assert!(Frame::compose(1, 5, &[row(1), row(top)], background, &mut out).is_none());
         }
+        let empty = Band {
+            height: 0,
+            runs: &[],
+            ..row(0)
+        };
+        assert!(Frame::compose(1, 5, &[empty], background, &mut out).is_none());
         assert!(Frame::compose(1, 4, &[row(1)], background, &mut out).is_none());
         assert!(Frame::compose(5, 1, &[row(0)], background, &mut out).is_none());
     }

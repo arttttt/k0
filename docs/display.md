@@ -15,15 +15,16 @@ k0 never dereferences the old address or writes into the old image.
 | Window A | Firmware | k0 | After restore |
 | --- | --- | --- | --- |
 | Buffer | `0xad012000` | `0x84000000` | `0xad012000` |
-| Position | 0, 0 | 512, 0 | 0, 0 |
-| Size | 1536 × 2048 | 512 × 2048 | 1536 × 2048 |
-| Source width in bytes × height | 6144 × 2048 | 2048 × 2048 | 6144 × 2048 |
+| Position | 0, 0 | 512, 896 | 0, 0 |
+| Size | 1536 × 2048 | 512 × 1088 | 1536 × 2048 |
+| Source width in bytes × height | 6144 × 2048 | 2048 × 1088 | 6144 × 2048 |
 | Line stride register | `0x0c001800` | `0x00000800` | `0x0c001800` |
 
-Window A spans the middle third of the screen. The 512 × 256 logo starts
+Window A covers rows 896 through 1983. The 512 × 256 logo starts
 at row 896, as before. A separate 512 × 64 band starts at row 1920 and
 centers the version 96 pixels above the bottom edge. Black rows separate
-the two assets. Windows B and C stay disabled.
+the two assets. The controller supplies the black margins outside A.
+Windows B and C stay disabled.
 
 1. [SoC access](../src/hardware/soc/tegra124/mod.rs) checks the display
    domain, isolation clamps, gates and resets. The supported firmware
@@ -39,12 +40,14 @@ the two assets. Windows B and C stay disabled.
    update. The board requires the CPU MMU and data cache off and a zero
    DC address-space register. The other two MC reads returned all ones.
    They cannot establish the global SMMU state.
-3. [Entry](../src/hardware/entry.rs) lends the first 4 MiB of staging
+3. [Entry](../src/hardware/entry.rs) lends the first 2.125 MiB of staging
    RAM only with known initrd bounds, an empty FDT reservation map and
    the whole staging region clear of the image, tree and initrd.
-   [Frame](../src/drivers/display/frame.rs) decodes both assets directly
-   into that borrow. The build host rasterizes the caption, so k0 needs
-   no font renderer.
+   [ARM32](../src/hardware/arch/arm32/mod.rs) initializes the aligned
+   buffer to opaque black in groups of eight words using STMIA. It
+   refuses empty or partial blocks. [Frame](../src/drivers/display/frame.rs)
+   validates every run and skips stores for pixels already black.
+   The build host rasterizes the caption, so k0 needs no font renderer.
 4. Only five window fields change. k0 writes the assembly bank, requests
    UPDATE and ACT_REQ for general state and A, verifies the active bank,
    then holds the frame for three seconds. It restores the five fields
@@ -62,10 +65,31 @@ borrow alone cannot stop a controller from fetching pixels.
 against a register model, captures window A from guest RAM and checks
 the bytes against the [reference frame](../tools/logo.py). For a successful
 presentation with the version, trace slots 30–34 should read
-`84000000 00000200 08000200 00000001 00000003`. Slot 35 measures scratch initialization
+`84000000 03800200 04400200 00000001 00000003`. Slot 35 measures scratch initialization
 and decoding in hexadecimal microseconds. It excludes both display
 commits and the three-second hold. Only the tablet can supply the actual
 elapsed time.
+
+### Measurements on Mocha
+
+RAM boots used the same `7.3.9-smoke-c2de5df13fb4` kernel and default
+logo. Slot 35 measures preparation only. Each row below reports one boot
+unless multiple measurements are listed.
+
+| k0 commit | Pair | Render path | Microseconds |
+| --- | --- | --- | ---: |
+| `a92ec7b` | `be36d6ac` | Original 512 × 256 logo | 140396 |
+| `cd6f42d` | `4c2c78ab` | Caption in a 512 × 2048 window | 1077767 |
+| `9c2227c` | `bd4e0fb7` | Cropped window and aligned pixels | 313201 |
+| `8b5df94` | `dcc86a8e` | Single-word fill | 274657 |
+| `dbd088e` | `055d956d` | ARM store multiple | 84587 |
+| `fc88516` | `6fccfdb4` | Skip redundant background stores | 36150, 36149, 36158 |
+
+All three final boots reported `1-6fccfdb4` with distinct Linux boot IDs.
+Trace slots 30–34 matched the values above. Slot 35 read `00008d36`,
+`00008d35` and `00008d3e`. Linux reported `tegradrmfb` and DSI-1 connected
+and enabled. The modeled output matched the original full-height version
+frame byte for byte. The USB trace cannot establish visual legibility.
 
 ### Hardware evidence for the earlier 512 × 256 window
 
