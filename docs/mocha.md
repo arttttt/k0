@@ -145,6 +145,45 @@ the observed framebuffer and upper firmware reservations.
 and checks the complete span, including gaps and tree growth. Addresses
 in the Android header have no role in this calculation.
 
+## Partition and file selection
+
+The packer places the request in the outer boot image's firmware DTB.
+On the inherited entry EBT passes that tree in r2. For example, the
+signed-plan layout uses these properties inside `/chosen`.
+
+```dts
+k0,boot-device = "emmc";
+k0,boot-source = "APP", "/kernels/plan.bin";
+k0,signed-plan;
+k0,handoff = <2>;
+```
+
+Omitting `k0,boot-device` selects eMMC. There is no implicit partition
+or plan path. The board DTS describes the controller. A plain embedded
+boot with no request never looks for a plan.
+
+| Selection | Source |
+| --- | --- |
+| Medium, GPT label and absolute plan path | Incoming [request](../src/config/request.rs) |
+| First sector and length | Matching entry in the checked [GPT](../src/storage/gpt.rs) |
+| Expected GPT label and directories for both roles | [Signed plan](boot-plan.md#wire-format) |
+| Local working override | Plan path with `.working` appended |
+| Files within each directory | The split format requires `kit.bin`, `zImage`, `initramfs.cpio.gz` and `board.dtb` |
+| Embedded fallback | Kernel in the loaded payload, initramfs and tree supplied at entry |
+
+Moving the plan within a partition requires updating the incoming path
+and moving any override with it. Changing the label or kit directories
+also requires signing a matching plan. Neither change requires recompiling
+the generic reader. Keep the packer and installer in sync. k0 never
+opens a partition named `LNX` for fallback. Linux userspace selects its
+own root filesystem.
+
+The optional [K0BR v1 report](boot-plan.md#boot-report) has fixed source
+codes. The [Mocha port](../src/board/mocha/reporting.rs) rejects a report
+request for any location outside eMMC `APP` before peripheral access.
+For a different label or SD, omit `k0,boot-result` and `k0,trial-state`.
+Reporting such a source would require a compatible reporting format.
+
 ## Finding eMMC
 
 The [Mocha port](../src/board/mocha/mod.rs) has three distinct trees.
@@ -257,6 +296,8 @@ machine ID in r1 and the edited DTB address in r2, following the
 For a signed plan, set `k0,profile = "dev";` under the firmware DTB's
 `/chosen` to enable UART. The default is `public`. The [board policy](../src/board/mocha/args.rs)
 requires an exact match between the profile, signed command and kit DTB.
+Changing an allowed signed command requires updating the corresponding
+k0 profile and deploying a compatible k0 build before switching kits.
 
 | Profile | Signed command | Required original APP DTB /chosen |
 | --- | --- | --- |

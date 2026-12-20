@@ -19,6 +19,11 @@ that the loader commits the attempt before arming the watchdog and
 that only a timely confirmation for the running kit changes the next
 boot. Mocha stays read-only even with `k0,trial-state = "app-tail-v1";`.
 
+The model supplies the allowed GPT label and watchdog period together.
+The request and signed plan must both match that label. A second model
+uses `OS-B` and 12 seconds to test admission only. K0BR v1 cannot describe
+this source, so that test stops before writing state or arming a timer.
+
 Use the [split test inputs](../tools/mocha/README.md#split-kit-model),
 LLVM, LLD and a plain Android v0 RAM control image with a distinct initramfs.
 

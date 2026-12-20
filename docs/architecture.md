@@ -384,16 +384,20 @@ for split kits, the expected digest of the signed record. Only the
 chosen paths, digests and requested kernel version reach k0. The reader
 does not know role names.
 
-With a [signed plan](boot-plan.md) the port instead supplies the plan path
-and public key. The plan reader authenticates both roles and resolves the
-working override. Each eligible role supplies its directory, pins and
+For a [signed plan](boot-plan.md), the incoming request supplies the
+partition label and path. The port provides the trusted public key.
+The plan reader authenticates both roles and resolves the working override.
+Each eligible role supplies its directory, pins and
 kernel version to the same split reader. A rejected trial can yield only
 to the working role in that verified plan. A transport failure ends
 the session. The board supplies a read-only trial policy on Mocha.
 The [ARM state model](trials.md#app-tail-model) composes the loader with a
-durable store and watchdog through `plan::Control`. Only the checked
-target can reach the entry code. The optional [boot report](boot-plan.md#boot-report)
-identifies the Linux that receives control.
+durable store and watchdog through `plan::Control`. The control decides
+whether to admit an automatic trial. A pending attempt carries the same
+nonzero period into the report and the watchdog commit. The port checks
+whether the requested medium and partition have a K0BR v1 source code
+before acquiring peripherals. Only the checked target can reach the entry code.
+The optional [boot report](boot-plan.md#boot-report) identifies the Linux that receives control.
 
 The [request parser](../src/config/request.rs) distinguishes three modes.
 Inspection edits a copy of the kit DTB and returns to the embedded kernel.

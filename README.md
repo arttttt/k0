@@ -141,8 +141,11 @@ explicit `K0_DEV_REVISION` append a short commit ID.
 ## Boot source
 
 The optional [boot source](tools/mocha/README.md#boot-source) lives in
-the DTB. A single binary accepts a partition label, a path and an optional
-archive member. The default operation validates the location. The optional
+the incoming DTB under `/chosen/k0,boot-source`. For example, the
+[Mocha packaging layout](docs/mocha.md#partition-and-file-selection)
+uses `"APP", "/kernels/plan.bin"` for a signed plan. A single binary
+accepts a GPT partition label, an absolute path and an optional archive member.
+The default operation validates the location. The optional
 [staging diagnostic](tools/mocha/README.md#stage-sections-in-ram)
 copies sections into checked RAM and reports SHA-256 digests before
 starting the embedded kernel. The experimental [release path](tools/mocha/README.md#signed-release)
