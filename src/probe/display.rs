@@ -185,6 +185,7 @@ impl Trace<'_> {
                 result.size,
                 u32::from(result.restored),
                 result.stage,
+                result.render_us,
             ],
         );
     }
