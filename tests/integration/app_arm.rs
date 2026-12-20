@@ -53,6 +53,7 @@ const OTHER_PORT: u32 = 9;
 const OTHER_CONFIRM: u32 = 10;
 const FRACTIONAL_PERIOD: u32 = 11;
 const EXCESSIVE_PERIOD: u32 = 12;
+const NO_REPORT: u32 = 13;
 const OTHER_LABEL: &str = "OS-B";
 const OTHER_PERIOD_MS: u32 = 12_000;
 
@@ -149,14 +150,14 @@ pub extern "C" fn simulate_trial(
         readback: &readback,
     };
     let state = (op != MISSING_OPT_IN).then_some(TrialState::AppTailV1);
-    let other = matches!(op, OTHER_PORT | OTHER_CONFIRM);
+    let other = matches!(op, OTHER_PORT | OTHER_CONFIRM | NO_REPORT);
     let (label, path) = if other {
         (OTHER_LABEL, "/boot/next")
     } else {
         (MOCHA_LABEL, "/kernels/plan.bin")
     };
     let ms = match op {
-        OTHER_PORT | OTHER_CONFIRM => OTHER_PERIOD_MS,
+        OTHER_PORT | OTHER_CONFIRM | NO_REPORT => OTHER_PERIOD_MS,
         FRACTIONAL_PERIOD => 12_500,
         EXCESSIVE_PERIOD => 300_000,
         _ => MOCHA_PERIOD_MS,
@@ -182,7 +183,10 @@ pub extern "C" fn simulate_trial(
             .unwrap(),
         );
     }
-    let mut report = Report::new(Profile::Dev, Some(KitSource::EmmcApp));
+    let mut report = Report::new(
+        Profile::Dev,
+        (op != NO_REPORT).then_some(KitSource::EmmcApp),
+    );
     let mut control = AppTail {
         tail,
         watchdog: watchdog::Pair::new(op, &readback),
@@ -221,6 +225,7 @@ pub extern "C" fn simulate_trial(
             _ => panic!(),
         };
     }
+    let mut checks = 0;
     let result = plan::load(
         &mut disk,
         &source,
@@ -228,6 +233,7 @@ pub extern "C" fn simulate_trial(
         &mut report,
         &mut control,
         |disk, slot, result| {
+            checks += 1;
             let mut record = [0; 512];
             let downloaded = plan::fetch(slot, disk, &source, policy, &mut record, |[k, r, t]| {
                 let (kernel, other) = scratch.split_at_mut_checked(k as usize)?;
@@ -258,11 +264,20 @@ pub extern "C" fn simulate_trial(
             {
                 return Ok(None);
             }
-            Ok(result)
+            Ok(Some((result, prepared.digest)))
         },
     );
+    if op == NO_REPORT {
+        // With no ticket channel only the working kit may be checked.
+        let (bytes, archive) = result.unwrap().unwrap();
+        assert_eq!(checks, 1);
+        assert!(bytes.is_none() && !disk.flushed.get());
+        assert_eq!(control.watchdog.snapshot(), [0; 3]);
+        output[..archive.len()].copy_from_slice(&archive);
+        return 0;
+    }
     let bytes = match result {
-        Ok(Some(bytes)) => bytes,
+        Ok(Some((Some(bytes), _))) => bytes,
         other => {
             if other.is_err() {
                 report.transport_error();

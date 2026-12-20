@@ -25,7 +25,7 @@ SIZE = 64 * MIB
 A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
 (BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE,
- READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD) = range(13)
+ READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT) = range(14)
 REPORT_BYTES = 128
 WATCHDOG_REGS = struct.Struct("<III")
 OTHER_SECONDS = 12
@@ -118,7 +118,7 @@ def run(tmp, control):
         cpu.mem_map(SCRATCH, 16*MIB)
         cpu.mem_write(BASE, binary)
         cpu.mem_write(DISK, disk)
-        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation in (OTHER_PORT, OTHER_CONFIRM) else "APP"))
+        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation in (OTHER_PORT, OTHER_CONFIRM, NO_REPORT) else "APP"))
         for offset, data in zip((A, B), pair, strict=True):
             cpu.mem_write(DISK+offset, data)
         if patch:
@@ -147,6 +147,9 @@ def run(tmp, control):
             else:
                 assert registers == (0, 0, 0)
             return flag, after
+        if operation == NO_REPORT:
+            assert flag == 0 and after == pair and registers == (0, 0, 0)
+            return result[:32]
         if operation in (CONFIRM, LATE, OTHER_CONFIRM):
             print(f"confirmation accepted={flag}", flush=True)
         else:
@@ -163,6 +166,9 @@ def run(tmp, control):
         before = (record(signed, 0),) * 2
         assert start(before, OTHER_PORT, signed) == (0, before)
     ready, used, done = [record(alternate, i) for i in range(3)]
+    working_archive = alternate[256:288]
+    assert start((ready, ready), NO_REPORT) == working_archive
+    print("OS-B without a ticket channel selected working and preserved both records", flush=True)
     assert start((ready, ready), OTHER_PORT, alternate) == (OTHER_SECONDS * 1000, (ready, used))
     identity = sha256(alternate).digest() + alternate[8:16][::-1] + bytes([1]) + alternate[448:512]
     assert start((ready, used), OTHER_CONFIRM, identity)[:2] == (1, (done, used))
