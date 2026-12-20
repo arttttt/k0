@@ -41,12 +41,12 @@ class BootReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "k0,boot-result"
             path.write_bytes(raw)
-            result = run_reader("--lang", "ru", path)
+            result = run_reader(path)
             self.assertEqual(path.read_bytes(), raw)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, run_reader("--lang", "ru", "-", data=raw).stdout)
+        self.assertEqual(result.stdout, run_reader("-", data=raw).stdout)
         output = result.stdout.decode()
-        for field in ("APP / trial", "Попытка  1/1", "30000 мс", str(2**40 + 3),
+        for field in ("APP / trial", "Attempt     1/1", "30000 ms", str(2**40 + 3),
                       "dev", PLAN.hex(), TRIAL.hex()):
             self.assertIn(field, output)
 
@@ -67,7 +67,7 @@ class BootReport(unittest.TestCase):
             with self.subTest(reason=reason, role=role):
                 raw = report(reason, role, requested)
                 raw[82] = 0
-                result = run_reader("--lang", "en", "-", data=raw)
+                result = run_reader("-", data=raw)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 output = result.stdout.decode()
                 self.assertIn(f"Reason [{reason}]", output)
@@ -85,7 +85,7 @@ class BootReport(unittest.TestCase):
         for limit in (0, 1):
             raw = report()
             raw[81] = limit
-            result = run_reader("--lang", "en", "-", data=raw)
+            result = run_reader("-", data=raw)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b"No pending ticket", result.stdout)
             self.assertNotIn(b"confirmed", result.stdout)

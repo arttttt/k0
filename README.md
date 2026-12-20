@@ -135,7 +135,7 @@ give it a saved 128-byte binary report on any host.
 ```sh
 python3 tools/k0br.py
 python3 tools/k0br.py boot-result
-python3 tools/k0br.py --lang ru - < boot-result
+python3 tools/k0br.py - < boot-result
 ```
 
 The report describes the handoff decision. It cannot establish whether
