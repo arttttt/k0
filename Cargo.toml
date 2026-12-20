@@ -28,6 +28,7 @@ stage = ["ext4", "zip", "android", "dep:sha2"]
 verify = ["stage", "dep:ed25519-dalek", "dep:base64ct"]
 handoff = ["verify"]
 split = ["verify"]
+trial-model = ["split"]
 
 [dependencies]
 ed25519-dalek = { version = "3.0", default-features = false, optional = true }

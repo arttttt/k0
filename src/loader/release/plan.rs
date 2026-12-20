@@ -101,13 +101,7 @@ fn read<'a, D: ReadBlocks>(
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
         _ => return Ok(None),
     }
-    let Some(plan) = (|| {
-        let (body, sig) = raw.split_first_chunk::<SIGNED>()?;
-        let key = VerifyingKey::from_bytes(policy.key).ok()?;
-        key.verify_strict(body, &Signature::from_slice(sig).ok()?)
-            .ok()?;
-        parse(body, policy, source.partition())
-    })() else {
+    let Some(plan) = verify(raw, policy, source.partition()) else {
         return Ok(None);
     };
     if let Some(trial) = plan.manual {
@@ -161,4 +155,30 @@ pub fn fetch<'a, D: ReadBlocks>(
         record,
         reserve,
     )
+}
+
+fn verify<'a>(raw: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
+    let (body, sig) = raw.split_first_chunk::<SIGNED>()?;
+    let key = VerifyingKey::from_bytes(policy.key).ok()?;
+    key.verify_strict(body, &Signature::from_slice(sig).ok()?)
+        .ok()?;
+    parse(body, policy, partition)
+}
+#[cfg(feature = "trial-model")]
+pub(super) fn automatic(
+    raw: &[u8; SIZE],
+    policy: &Policy<'_>,
+    partition: &str,
+) -> Option<(u64, u8, Digest, Digest)> {
+    verify(raw, policy, partition)?;
+    if raw[16] != 2 {
+        return None;
+    }
+    let trial = slot(&raw[320..SIGNED])?;
+    Some((
+        u64::from_le_bytes(raw[8..16].try_into().ok()?),
+        raw[17],
+        trial.archive,
+        trial.record,
+    ))
 }

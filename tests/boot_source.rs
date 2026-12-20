@@ -512,3 +512,40 @@ fn reset_policy_is_confined_to_an_explicit_full_handoff() {
     }
     assert!(parse(&mut tree(&[policy])).is_err());
 }
+
+#[test]
+fn signed_plan_excludes_per_kit_and_diagnostic_overrides() {
+    let source = (SOURCE, b"APP\0/kernels/plan.bin\0".as_slice());
+    let request = [
+        source,
+        ("k0,handoff", &[0, 0, 0, 2]),
+        ("k0,signed-plan", &[]),
+    ];
+    let mut blob = tree(&request);
+    if cfg!(all(feature = "split", feature = "handoff")) {
+        let request = parse(&mut blob).unwrap().verification.unwrap();
+        assert!(request.signed_plan && request.kernel_version.is_none());
+    } else {
+        assert!(parse(&mut blob).is_err());
+    }
+    for conflict in [
+        MARKER,
+        ("k0,manifest", b"/kernels/kit.bin\0"),
+        ("k0,kernel-version", b"version\0"),
+        ("k0,kit-sha256", &[1; 32]),
+        ("k0,archive-sha256", &[2; 32]),
+        ("k0,signed-plan", &[]),
+        ("k0,wdt-probe", b"service\0"),
+        ("k0,trace", &[0; 361]),
+    ] {
+        let mut fields = request.to_vec();
+        fields.push(conflict);
+        let mut input = tree(&fields);
+        let before = input.clone();
+        assert!(parse(&mut input).is_err());
+        assert_eq!(input, before);
+    }
+    let mut fields = request;
+    fields[0] = (SOURCE, b"APP\0/os/kernel.zip\0boot.img\0");
+    assert!(parse(&mut tree(&fields)).is_err());
+}

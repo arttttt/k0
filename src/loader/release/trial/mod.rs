@@ -1,0 +1,216 @@
+//! Durable trial protocol. Only a test device implements StateIo. No
+//! physical card or filesystem acquires write access through this module.
+use super::{Policy, plan};
+use crate::storage::{Block, ReadBlocks, crc32, gpt};
+
+pub trait StateIo: ReadBlocks {
+    fn write_record(&mut self, sector: u32, bytes: &Block) -> Result<(), Self::Error>;
+    /// Complete all media writes, including the volatile device cache.
+    fn flush(&mut self) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error<E> {
+    Partition(gpt::Error<E>),
+    Geometry,
+    Read(E),
+    Write(E),
+    Flush(E),
+    Readback,
+    Stale,
+    Arm,
+}
+
+type Digest = [u8; 32];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kit {
+    pub archive: Digest,
+    pub descriptor: Digest,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding {
+    generation: u64,
+    limit: u8,
+    plan: Digest,
+    trial: Kit,
+}
+impl Binding {
+    pub fn from_plan(
+        bytes: &[u8; plan::SIZE],
+        policy: &Policy<'_>,
+        partition: &str,
+    ) -> Option<Self> {
+        let (generation, limit, archive, descriptor) = plan::automatic(bytes, policy, partition)?;
+        Some(Self {
+            generation,
+            limit,
+            plan: super::digest(bytes, || false)?,
+            trial: Kit {
+                archive,
+                descriptor,
+            },
+        })
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Record {
+    binding: Binding,
+    spent: u8,
+    confirmed: bool,
+}
+impl Record {
+    fn encode(self) -> Block {
+        let mut bytes = [0; 512];
+        bytes[..8].copy_from_slice(b"K0TRY\x01\0\0");
+        bytes[8..16].copy_from_slice(&self.binding.generation.to_le_bytes());
+        bytes[16..19].copy_from_slice(&[self.binding.limit, self.spent, u8::from(self.confirmed)]);
+        bytes[24..56].copy_from_slice(&self.binding.plan);
+        bytes[56..88].copy_from_slice(&self.binding.trial.archive);
+        bytes[88..120].copy_from_slice(&self.binding.trial.descriptor);
+        let crc = !crc32(!0, &bytes[..508]);
+        bytes[508..].copy_from_slice(&crc.to_le_bytes());
+        bytes
+    }
+    fn decode(bytes: &Block, binding: Binding) -> Option<Self> {
+        let record = Self {
+            binding,
+            spent: bytes[17],
+            confirmed: bytes[18] == 1,
+        };
+        (record.spent <= binding.limit
+            && (!record.confirmed || record.spent > 0)
+            && record.encode() == *bytes)
+            .then_some(record)
+    }
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum Choice {
+    Working,
+    Trial(Ticket),
+    Confirmed,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ticket(Record);
+impl Ticket {
+    /// This property is emitted only for an unconfirmed trial.
+    pub fn chosen(&self) -> [u8; 41] {
+        let mut bytes = [0; 41];
+        bytes[..32].copy_from_slice(&self.0.binding.plan);
+        bytes[32..40].copy_from_slice(&self.0.binding.generation.to_be_bytes());
+        bytes[40] = self.0.spent;
+        bytes
+    }
+}
+
+pub struct Store<'a, D> {
+    disk: &'a mut D,
+    sectors: [u32; 2],
+    binding: Binding,
+}
+impl<'a, D: StateIo> Store<'a, D> {
+    /// Dedicated synthetic partition, never the APP filesystem.
+    pub fn open(disk: &'a mut D, binding: Binding) -> Result<Self, Error<D::Error>> {
+        let part = gpt::open(disk, "K0STATE").map_err(Error::Partition)?;
+        if part.sectors() < 2 {
+            return Err(Error::Geometry);
+        }
+        let start = part.start();
+        let end = start
+            .checked_add(part.sectors() - 1)
+            .ok_or(Error::Geometry)?;
+        Ok(Self {
+            disk,
+            sectors: [start, end],
+            binding,
+        })
+    }
+    fn load(&mut self) -> Result<Option<Record>, Error<D::Error>> {
+        let mut copies = [[0; 512]; 2];
+        for (lba, data) in self.sectors.into_iter().zip(&mut copies) {
+            self.disk.read(lba, data).map_err(Error::Read)?;
+        }
+        Ok(if copies[0] == copies[1] {
+            Record::decode(&copies[0], self.binding)
+        } else {
+            None
+        })
+    }
+    fn commit(&mut self, record: Record) -> Result<(), Error<D::Error>> {
+        let data = record.encode();
+        for lba in self.sectors {
+            self.disk.write_record(lba, &data).map_err(Error::Write)?;
+            self.disk.flush().map_err(Error::Flush)?;
+        }
+        if self.load()? != Some(record) {
+            return Err(Error::Readback);
+        }
+        Ok(())
+    }
+    /// Installer only. A boot never creates or repairs missing state.
+    pub fn initialize_new_generation(&mut self) -> Result<(), Error<D::Error>> {
+        let mut bytes = [0; 512];
+        for lba in self.sectors {
+            self.disk.read(lba, &mut bytes).map_err(Error::Read)?;
+            if bytes != [0; 512] {
+                return Err(Error::Stale);
+            }
+        }
+        self.commit(Record {
+            binding: self.binding,
+            spent: 0,
+            confirmed: false,
+        })
+    }
+
+    /// The caller supplies digests only after a full verification. Any
+    /// error requires independent recovery, never a repeated debit loop.
+    pub fn select(
+        &mut self,
+        verified: Option<Kit>,
+        watchdog_ready: bool,
+        arm: impl FnOnce() -> bool,
+    ) -> Result<Choice, Error<D::Error>> {
+        if verified != Some(self.binding.trial) {
+            return Ok(Choice::Working);
+        }
+        let Some(mut record) = self.load()? else {
+            return Ok(Choice::Working);
+        };
+        if record.confirmed {
+            return Ok(Choice::Confirmed);
+        }
+        if !watchdog_ready || record.spent >= self.binding.limit {
+            return Ok(Choice::Working);
+        }
+        record.spent += 1;
+        self.commit(record)?;
+        if !arm() {
+            return Err(Error::Arm);
+        }
+        Ok(Choice::Trial(Ticket(record)))
+    }
+
+    pub fn confirm(
+        &mut self,
+        chosen: &[u8],
+        running: Kit,
+        healthy_before_deadline: bool,
+    ) -> Result<(), Error<D::Error>> {
+        let Some(mut record) = self.load()? else {
+            return Err(Error::Stale);
+        };
+        if !healthy_before_deadline
+            || record.confirmed
+            || record.spent == 0
+            || running != self.binding.trial
+            || chosen != Ticket(record).chosen()
+        {
+            return Err(Error::Stale);
+        }
+        record.confirmed = true;
+        self.commit(record)
+    }
+}
+#[cfg(test)]
+mod tests;

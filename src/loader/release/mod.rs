@@ -14,6 +14,8 @@ pub mod manifest;
 pub mod plan;
 #[cfg(feature = "split")]
 pub mod split;
+#[cfg(feature = "trial-model")]
+pub mod trial;
 
 pub struct Policy<'a> {
     pub key: &'a [u8; 32],

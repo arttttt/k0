@@ -136,7 +136,7 @@ enum Boot {
     Working,
     Trial(Record),
     Confirmed,
-    Reset,
+    Recovery,
 }
 
 fn automatic(store: &mut Store, plan: Plan, watchdog: Watchdog, fault: Fault) -> Boot {
@@ -152,11 +152,11 @@ fn automatic(store: &mut Store, plan: Plan, watchdog: Watchdog, fault: Fault) ->
     // The candidate has passed verification. Charge it before arming.
     record.spent += 1;
     if !store.commit(record, fault) {
-        return Boot::Reset;
+        return Boot::Recovery;
     }
     match watchdog {
         Watchdog::Armed => Boot::Trial(record),
-        _ => Boot::Reset,
+        _ => Boot::Recovery,
     }
 }
 
@@ -325,8 +325,8 @@ fn a_watchdog_is_required_before_entry() {
     let mut store = Store::installed();
     for (wd, decision, spent) in [
         (Watchdog::Unavailable, Boot::Working, 0),
-        (Watchdog::ArmFailed, Boot::Reset, 1),
-        (Watchdog::ArmFailed, Boot::Reset, 2),
+        (Watchdog::ArmFailed, Boot::Recovery, 1),
+        (Watchdog::ArmFailed, Boot::Recovery, 2),
     ] {
         assert_eq!(automatic(&mut store, PLAN, wd, Fault::None), decision);
         assert_eq!(store.load(PLAN).unwrap().spent, spent);
@@ -470,7 +470,7 @@ fn no_sequence_of_interrupted_writes_can_extend_the_trial() {
                     assert!(entries < PLAN.limit);
                     explore(next, entries + 1, resets - 1);
                 }
-                Boot::Reset => explore(next, entries, resets - 1),
+                Boot::Recovery => {}
                 Boot::Working => assert_eq!(boot(&mut next), Boot::Working),
                 Boot::Confirmed => panic!("promotion without Linux confirmation"),
             }

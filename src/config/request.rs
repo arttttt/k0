@@ -216,6 +216,7 @@ impl Fields {
                 }
                 self.entry_map = Some(offset..offset + data.len());
             }
+            b"k0,wdt-probe" => return None,
             b"k0,on-failure" => {
                 if !cfg!(feature = "handoff") || self.recovery || data != b"bootloader\0" {
                     return None;
