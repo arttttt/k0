@@ -86,7 +86,7 @@ can check whether the light is off during startup and shutdown. Inside
 the frame-end callback, confirm zero LP8556 brightness and a low enable
 latch before stopping video. The register checks cannot measure light output.
 
-Keep the [Mocha light session](../src/board/mocha/backlight.rs) and
+Keep the [Mocha light session](../src/board/mocha/panel/backlight.rs) and
 its original bus until the callback confirms darkness. On `Light::Unknown`,
 inspect `Session::failure`, preserve scanout and call `retry_off()` after
 resolving the fault. PBB4 low alone cannot confirm a previous brightness

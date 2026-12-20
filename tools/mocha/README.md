@@ -831,7 +831,7 @@ slots otherwise used by storage. A matching module is required.
 
 - `--display-info` requires `display`. It reads window A without committing
   a frame. Slots 21–23 contain MC offsets `0x010`, `0x228` and `0x240`.
-  Slots 24–39 follow the [window register list](../../src/drivers/display/tegra.rs).
+  Slots 24–39 follow the [window register list](../../src/drivers/display/tegra/mod.rs).
 - `--logo` requires `logo`, which includes `display`. Slots 21–23 use
   the same MC layout. Slots 30–34 report buffer address, position, size,
   restore success and stage. Stage 1 means programming started, 2 means

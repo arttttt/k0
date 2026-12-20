@@ -200,7 +200,7 @@ the port's bus ownership, clock and pinmux guarantees. The integrated
 frame callback. DC frame progress and RAM release are tested separately. Completion of
 a host transfer alone cannot confirm that the panel accepted a command.
 
-The firmware does not construct [panel power](../src/board/mocha/panel.rs).
+The firmware does not construct [panel power](../src/board/mocha/panel/mod.rs).
 A real entry must first establish bus and GPIO ownership, determine who
 controls shared LDO5 and supply measured clocks. The [clock checks](../src/drivers/display/tegra/clocks.rs)
 require a stable configuration. They cannot start PLLD or establish the
@@ -235,7 +235,7 @@ firmware or k0 prepared the panel. The components follow the existing
 | `board/mocha/` | Specify LDO voltages, CABC mode, panel endpoints and GPIO wiring. Connect the above objects to the clock, GPIO, I²C and Palmas providers. Decide when the frame may be released. |
 
 The [panel connector](https://www.beyondinfinite.com/lcd/Library/Sharp/LQ079L1SX01.pdf#page=16)
-defines IOVCC, VSP, VSN and reset. The [Mocha adapter](../src/board/mocha/panel.rs)
+defines IOVCC, VSP, VSN and reset. The [Mocha adapter](../src/board/mocha/panel/mod.rs)
 uses one verified IOVCC source. Mocha P2B schematic sheets 8, 10 and 24
 (PDF pages 13, 15 and 29) show these connections to J1101 pin 17.
 
@@ -307,7 +307,7 @@ revision and actual fixed supplies before testing.
    `0x1f` and board configuration bytes. Check [register readback](https://github.com/arttttt/SmokeMainline/blob/ff15ba62ea4fe5db61847ea009eeaf02bd1cb820/patches/lp855x-backlight/0001-backlight-lp855x-register-readback.patch)
    and confirm a visible pattern on both halves. With control `0x83`
    and PWM_DIRECT clear, [brightness depends on both PWM and the register](https://www.ti.com/lit/ds/symlink/lp8556.pdf#page=15).
-   The [board session](../src/board/mocha/backlight.rs) accepts a fresh
+   The [board session](../src/board/mocha/panel/backlight.rs) accepts a fresh
    frame-end event, raises PBB4 and waits 2 ms before I²C. The
    [driver](../src/drivers/backlight/lp8556.rs) requires evidence
    of a high PWM input and a completed frame before lighting the panel.

@@ -16,7 +16,7 @@ use k0::drivers::{
 mod dsi;
 #[path = "mocha_panel/gpio.rs"]
 mod gpio;
-#[path = "../src/board/mocha/panel.rs"]
+#[path = "../src/board/mocha/panel/mod.rs"]
 mod panel;
 #[path = "../src/board/mocha/pins.rs"]
 mod pins;
