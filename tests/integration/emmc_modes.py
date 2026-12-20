@@ -184,7 +184,8 @@ class FastCard(release.Card):
         if cmd in (17, 18):
             if self.name.startswith("cal-") and self.high_speed:
                 assert self.calibrations and self.word(CAL_STATUS) == CODES
-                assert self.word(CAL_CONFIG) == CAL_ENABLE | CAL_STEP | OFFSETS
+                trigger = CAL_START if self.name == "cal-sticky-start" else 0
+                assert self.word(CAL_CONFIG) == trigger | CAL_ENABLE | CAL_STEP | OFFSETS
                 assert not self.word(PAD_CONTROL) & PAD_POWER
             self.bus.add((self.width, self.high_speed, clock))
 
