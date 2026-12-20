@@ -109,6 +109,7 @@ class Card:
 
     def __init__(self, disk, fault, fault_block=None, *, sd=False):
         self.sd = sd
+        self.transfer_clock = 0x0407 if sd else 0x0107
         self.disk, self.fault = disk, fault
         self.fault_block = fault_block
         self.sectors, remainder = divmod(len(disk), 512)
@@ -201,7 +202,7 @@ class Card:
             assert self.word(0x28) & 0x22 == self.width
         if cmd in (17, 18):
             self.bus.add((self.width, self.high_speed, clock))
-            assert clock == (0x0407 if self.sd else 0x0107)
+            assert clock == self.transfer_clock
         if self.count:
             assert cmd == 18
         struct.pack_into("<I", self.reg, 0x10, 0xc0ff8080 if cmd == 1 else 0x900)

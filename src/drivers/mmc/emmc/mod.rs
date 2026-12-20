@@ -225,6 +225,10 @@ mod tests {
         bad_lane: Option<Width>,
         stuck: bool,
         resets: usize,
+        read_failure: Option<Error>,
+        sending: bool,
+        lost_stop: bool,
+        fail_clock: bool,
     }
 
     impl Host for Card {
@@ -242,6 +246,12 @@ mod tests {
                 OpCond if self.fault == 1 => Ok(0x8000_0000),
                 OpCond => Ok(0xc000_0000),
                 Csd => Ok(0x9012_0032),
+                Status if self.sending => Ok(5 << 9),
+                Stop if self.lost_stop => Err(Error::Timeout),
+                Stop => {
+                    self.sending = false;
+                    Ok(0x900)
+                }
                 Status if self.fault == 2 => Ok(0x800),
                 Status => Ok(0x900),
                 ExtCsd => {
@@ -274,6 +284,20 @@ mod tests {
             }
         }
 
+        fn max_blocks(&self) -> usize {
+            3
+        }
+        fn multiple(&mut self, lba: u32, blocks: &mut [Block]) -> Result<(), Error> {
+            assert_eq!(self.commands.last(), Some(&Command::SetBlockCount));
+            self.commands.push(Command::ReadMultiple);
+            assert_eq!((lba, blocks.len()), (0, 3));
+            blocks[0].fill(42);
+            if let Some(error) = self.read_failure {
+                return Err(error);
+            }
+            Ok(())
+        }
+
         fn delay(&self, us: u32) -> Result<(), Error> {
             assert!(matches!(us, 2000 | 10000));
             Ok(())
@@ -296,6 +320,7 @@ mod tests {
                 return Err(Error::Timeout);
             }
             self.width = None;
+            self.sending = false;
             self.hs = false;
             Ok(())
         }
@@ -304,12 +329,71 @@ mod tests {
             Ok(())
         }
         fn clock(&mut self, setting: Setting) -> Result<(), Error> {
+            if core::mem::take(&mut self.fail_clock) {
+                return Err(Error::Timeout);
+            }
             let max_hz = setting.hz;
             assert_eq!(self.width.unwrap_or(Width::One), setting.width);
             assert_eq!(self.hs, setting.timing == Timing::HighSpeed);
             assert!(self.clock_limit.replace(max_hz).is_none());
             Ok(())
         }
+    }
+
+    #[test]
+    fn counted_read_invalidates_the_lease_on_error() {
+        for failure in [None, Some(Error::Controller), Some(Error::Timeout)] {
+            let mut h = Card {
+                read_failure: failure,
+                ..Card::default()
+            };
+            let mut disk = UserArea {
+                host: &mut h,
+                sectors: 3,
+                counted: true,
+                failed: None,
+            };
+            let mut blocks = [[0; 512]; 3];
+            assert_eq!(disk.read_blocks(1, &mut blocks), Err(Error::OutOfRange));
+            assert_eq!(disk.read_blocks(0, &mut blocks).err(), failure);
+            if let Some(error) = failure {
+                assert_eq!(disk.read(1, &mut blocks[1]), Err(error));
+            }
+            let events = if failure.is_some() { 2 } else { 3 };
+            assert_eq!(
+                h.commands,
+                [
+                    Command::SetBlockCount,
+                    Command::ReadMultiple,
+                    Command::Status
+                ][..events]
+            );
+        }
+    }
+
+    #[test]
+    fn abort_only_an_active_transfer_and_reidentify_even_after_lost_stop() {
+        for (sending, lost_stop) in [(false, false), (true, false), (true, true)] {
+            let mut h = Card {
+                sending,
+                lost_stop,
+                ..Card::default()
+            };
+            restore(&mut h, true).unwrap();
+            assert_eq!(h.commands[0], Command::Status);
+            assert_eq!(h.commands.contains(&Command::Stop), sending);
+            assert!(h.commands.contains(&Command::Idle));
+            assert_eq!(h.commands.last(), Some(&Command::ExtCsd));
+        }
+    }
+
+    #[test]
+    fn failed_high_speed_clock_restarts_before_using_four_lines() {
+        let mut h = host(Width::Eight, true, 3);
+        h.fail_clock = true;
+        UserArea::identify(&mut h, &[HS_SDR, LEGACY]).unwrap();
+        assert_eq!(h.resets, 1);
+        assert_eq!(h.width, Some(Width::Four));
     }
 
     fn host(width: Width, high_speed: bool, device_type: u8) -> Card {

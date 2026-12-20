@@ -597,5 +597,5 @@ if __name__ == "__main__":
         depth = max(depth, check(args, broken=True))
         for fault in ("middle", "last", "timeout"):
             depth = max(depth, check(args, fault))
-        print("Full member CRC, CMD17 count, late failures and session deadline verified")
+        print("Full member CRC, sector count, late failures and session deadline verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")
