@@ -264,7 +264,7 @@ def destinations(image):
     return rd, dt, (end + 4095) & ~4095
 
 
-def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False):
+def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False, result=None):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
     rd, dt, _ = destinations(image)
@@ -300,7 +300,13 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
     ]
     if nonce is not None:
         expected.append(f'k0,probe = "1-{nonce}";')
-    assert [line.strip() for line in chosen] == expected, chosen
+    if result is not None:
+        assert len(result) == 128 and blob.count(result) == 1
+        words = " ".join(f"{n:#x}" for n in struct.unpack(">32I", result))
+        expected.append(f'k0,boot-result = <{words}>;')
+        if result[82] == 1:
+            expected.append('stdout-path = "serial0:115200n8";')
+    assert [line.strip() for line in chosen] == expected, (chosen, expected)
 
 
 def check_firmware(tree, incoming, nonce, embedded, payload_size):

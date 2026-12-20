@@ -1,5 +1,6 @@
 """One fixed boot image, two signed roles and a local return to working."""
 from pathlib import Path
+from hashlib import sha256
 import sys
 import struct
 from unittest.mock import patch
@@ -14,10 +15,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from boot_plan import encode, publish
 
 
+def boot_result(plan, role, reason, embedded, dev=False):
+    """Independent oracle for all 128 bytes, including zero padding."""
+    out = bytearray(128)
+    struct.pack_into(">4s5B", out, 0, b"K0BR", 1, 1 if role else 2, role, reason, 0)
+    out[82] = int(dev)
+    if plan:
+        out[8:16] = plan[8:16][::-1]
+        out[48:80] = sha256(plan).digest()
+        out[81] = plan[17]
+        out[83] = 2 if plan[16] else 1
+        out[88:120] = plan[480:512] if plan[16] else plan[288:320]
+    out[16:48] = (sha256(embedded).digest() if not role else
+                  plan[288:320] if role == 1 else plan[480:512])
+    return bytes(out)
+
+
+REQUEST = ('k0,signed-plan; k0,boot-source = "APP", "/kernels/plan.bin"; k0,handoff = <2>;'
+           + 'k0,boot-result = [' + '00 ' * 128 + '];')
+
+
 def check_plans(tmp, control, key, working, trial):
     base = control.read_bytes()
     kernel, _, tree = unpack(base)
-    tree = overlay(tree, 'k0,signed-plan; k0,boot-source = "APP", "/kernels/plan.bin"; k0,handoff = <2>;')
+    tree = overlay(tree, REQUEST)
     pair = tmp / "fixed"
     pair.mkdir()
     (pair / "control.img").write_bytes(repack(base, kernel, tree))
@@ -40,14 +61,20 @@ def check_plans(tmp, control, key, working, trial):
                 raise AssertionError("fault ignored")
         assert plan.read_bytes() == first
 
-    def boot(chosen, case="valid", dirty=False):
+    def boot(chosen, case="valid", dirty=False, reason=0, fault=None):
         disk = release.make_volume(tmp, sectors=131072)
         if dirty:
             # needs_recovery in s_feature_incompat
             pos = 1024 + 96
             disk[pos] |= 4
+        raw = None if dirty or case.startswith("bad-") else plan.read_bytes()
+        role = (2 if chosen is trial else 1) if case == "valid" else 0
+        result = boot_result(raw, role, reason if raw else 2, kernel)
+        block = min(extents(tmp, trial.path + fault)) if fault else None
         reads = normal_boot.exercise(tmp, pair, chosen.image, disk, case, None,
-                                     split=True, full=True)
+                                     split=True, full=True, result=result, fault_block=block)
+        if reason in (4, 5):
+            return
         other = working if chosen is trial else trial
         if other.folder(tmp).exists():
             for item in ("", "/zImage", "/kit.bin", "/initramfs.cpio.gz", "/board.dtb"):
@@ -56,18 +83,18 @@ def check_plans(tmp, control, key, working, trial):
     publish(plan, both)
     boot(trial)
     marker.write_bytes(b"working\n")
-    boot(working)
+    boot(working, reason=1)
     original = trial.folder(tmp)
     missing = tmp / "absent"
     original.rename(missing)
-    boot(working)
+    boot(working, reason=1)
     marker.unlink()
-    boot(trial, "missing")
+    boot(working, reason=4)
     publish(plan, first)
     boot(working)
     missing.rename(original)
     publish(plan, automatic)
-    boot(working)
+    boot(working, reason=6)
     boot(working, "dirty", dirty=True)
     for bad in (both[:-1], both + b"\0", both[:-1] + bytes([both[-1] ^ 1])):
         publish(plan, bad)
@@ -81,11 +108,22 @@ def check_plans(tmp, control, key, working, trial):
     publish(plan, both)
     desc = original / "kit.bin"
     saved = desc.read_bytes()
-    desc.write_bytes((working.folder(tmp) / "kit.bin").read_bytes())
-    boot(trial, "substitute")
+    saved_working = (working.folder(tmp) / "kit.bin").read_bytes()
+    desc.write_bytes(saved_working)
+    boot(working, reason=4)
     marker.write_bytes(b"working\n")
-    boot(working)
+    boot(working, reason=1)
     desc.write_bytes(saved)
     marker.unlink()
+    boot(trial, "io", reason=3, fault="/board.dtb")
+    tree_file = original / "board.dtb"
+    valid = tree_file.read_bytes()
+    tree_file.write_bytes(valid[:-1] + bytes([valid[-1] ^ 1]))
+    boot(working, reason=4)
+    other = working.folder(tmp) / "kit.bin"
+    other.unlink()
+    boot(working, "both-invalid", reason=5)
+    other.write_bytes(saved_working)
+    tree_file.write_bytes(valid)
     plan.unlink()
     print("Signed plan, manual override and rejected substitutions verified", flush=True)

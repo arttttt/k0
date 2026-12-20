@@ -30,7 +30,8 @@ class BootDisplay(logo.Head):
         return super().read(cpu, off, size, base)
 
 
-def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False):
+def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
+             result=None, fault_block=None):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
@@ -43,7 +44,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     tree = release.chosen_overlay(tmp, tree, initrd, BOOTARGS)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
-    card = release.Card(disk, case == "io")
+    card = release.Card(disk, case == "io", fault_block)
     halted = case == "stuck-restore"
     if not halted:
         cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
@@ -64,7 +65,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         size = (len(data) + 4095) & ~4095
         cpu.mem_map(base, size)
         cpu.mem_write(base, data)
-        if base == USB_INITRD or (base == IN_TREE and not marked):
+        if base == USB_INITRD or (base == IN_TREE and not marked and (result is None or case == 'valid')):
             cpu.mem_protect(base, size, UC_PROT_READ)
     _, dt, end = release.destinations(image)
     cpu.mem_map(KERNEL, end - KERNEL)
@@ -87,6 +88,10 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         trace, report = release.check_firmware(tree, incoming, nonce, embedded, len(payload))
         assert int(trace[38], 16) == 3 and int(trace[39], 16) == 4
         assert 0 < int(trace[33], 16) <= depth
+    elif result is not None and case != "valid":
+        offset = release.output_offset(tree, b"k0,boot-result", 128)
+        assert incoming == tree[:offset] + result + tree[offset+128:], (
+            incoming[offset:offset+128].hex(), result.hex())
     else:
         assert incoming == tree
     assert cpu.mem_read(embedded, len(kernel)) == kernel
@@ -107,7 +112,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     reads = card.check(trace)
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
-                              release.PLATFORM, full=full)
+                              release.PLATFORM, full=full, result=result)
     mode = "marked" if marked else "read-only DTB"
     print(f"{case}: PC {pc:#x}, {reads} CMD17, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
     return card.app_blocks
