@@ -1,6 +1,7 @@
 """Check Mocha's eMMC selection on a real --acm --verify probe pair."""
 
 import argparse
+import os
 import struct
 import subprocess
 import tempfile
@@ -179,6 +180,27 @@ def release_tree(tmp, directory):
     return subprocess.check_output(["fdtoverlay", "-i", base, "-o", "-", overlay])
 
 
+def board_tree(payload):
+    """Match the exact DTB embedded by src/board/link.rs."""
+    source = Path(__file__).resolve().parents[2] / "src/board/mocha/mocha.dts"
+    board = subprocess.check_output([os.getenv("DTC", "dtc"), "-I", "dts", "-O", "dtb", "-o", "-", source])
+    assert payload.count(board) == 1
+    return board
+
+
+def invalid_profiles(payload):
+    board = board_tree(payload)
+    _, _, props = node(board, b"mmc@700b0600")
+    for prop, invalid in ((b"k0,tap-delay", 256), (b"k0,trim-delay", 32),
+                          (b"k0,ddr-trim-delay", 32), (b"k0,calibration-offsets", 128)):
+        changed = bytearray(board)
+        struct.pack_into(">I", changed, props[prop] + 8, invalid)
+        yield "invalid-" + prop.decode(), payload.replace(board, changed)
+        # Keep the embedded DTB size and all offsets unchanged.
+        missing = board.replace(prop + b"\0", b"x" + prop[1:] + b"\0")
+        yield "missing-" + prop.decode(), payload.replace(board, missing)
+
+
 def main(directory):
     kernel, initrd, tree = sections(directory / "control.img")
     payload, other_initrd, other_tree = sections(directory / "k0.img")
@@ -192,6 +214,8 @@ def main(directory):
             incoming = firmware(Path(work), fixture, initrd, BOOTARGS, False)
             for case, blob in variants(incoming):
                 exercise(case, blob, kernel, payload, directory.name)
+            for case, profile in invalid_profiles(payload):
+                exercise(case, incoming, kernel, profile, directory.name)
 
 
 if __name__ == "__main__":

@@ -267,9 +267,12 @@ Tegra124 uses VREF 7 and a 1 µs calibration step.
 Clock delays are independent of pad calibration. The built-in SDMMC4
 node supplies `k0,tap-delay` (8 bits), `k0,trim-delay` and
 `k0,ddr-trim-delay` (5 bits each). Missing or out-of-range values
-invalidate that board host. Incoming DT properties cannot replace
-these settings. The board checks the GMA
-drive configuration, clock, command and data pins before granting fast
+invalidate that board host. The host also requires `max-frequency`,
+`k0,sdr-max-hz`, `k0,calibration-offsets` and `k0,max-power-class`.
+DDR support requires `k0,ddr-max-hz`. The incoming tree can limit the
+bus width and clock but cannot replace the board profile.
+
+The board checks the GMA drive configuration, clock, command and data pins before granting fast
 timings. Mismatched routing restricts the session to SDR.
 
 For each fast transition k0 gates the card clock while keeping the internal

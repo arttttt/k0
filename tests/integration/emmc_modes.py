@@ -9,6 +9,7 @@ import tempfile
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R1, UC_ARM_REG_R2
 
+from emmc_tree import board_tree, node
 import logo
 import normal_boot
 from plan_boot import REQUEST, boot_result, encode, v2_result
@@ -24,7 +25,10 @@ PAD_POWER, VREF, VREF_MASK = 1 << 31, 7, 0xf
 CAL_OVERRIDE = 1 << 30
 CAL_STEP, OFFSETS, CODES = 1 << 16, 0x0202, 0x12121010
 STATIC_PAD, EBT_MISC = 0xa9318007, 0xffff0099
-INHERITED, SDR_PROFILE = 0x0004d00d, 4 << 24
+INHERITED = 0x0004d00d
+MOCHA_DELAYS = (4, 4, 0)
+ALTERNATE_DELAYS = (7, 5, 2)
+TAP_SHIFT, TRIM_SHIFT = 16, 24
 FAST_SOURCE, ORIGINAL_SOURCE = 8, 14
 COMMAND_CRC, SWITCH_FAILED = 0x28000, 0x980
 CARD_FAILURE, CONTROLLER_FAILURE = 2, 3
@@ -41,13 +45,14 @@ EMMC = "/mmc@700b0600"
 
 
 class FastCard(release.Card):
-    def __init__(self, disk, name, expected):
+    def __init__(self, disk, name, expected, delays=MOCHA_DELAYS):
         super().__init__(disk, False)
         self.name, self.expected = name, expected
         self.taps, self.sources, self.changes = [], [], []
         self.pending_sample = None
         self.power = CLASS if name == "retained" else 0
-        self.inherited = SDR_PROFILE if name == "ddr-switch-error" else INHERITED
+        self.tap, self.trim, self.ddr_trim = delays
+        self.inherited = self.trim << TRIM_SHIFT if name == "ddr-switch-error" else INHERITED
         self.lost_source = None
         self.exit_fault = False
         self.put(VENDOR_CLOCK, self.inherited)
@@ -149,6 +154,9 @@ class FastCard(release.Card):
             assert not self.word(0x2c) & 4 and size == 4
             if self.name in ("cleanup-error", "restore-misc") and reg == VENDOR_MISC and not value:
                 return
+            if reg == VENDOR_CLOCK and value != self.inherited and not self.taps:
+                trim = self.trim if self.high_speed == 2 else self.ddr_trim
+                assert value >> TAP_SHIFT == self.tap | (trim << (TRIM_SHIFT - TAP_SHIFT))
             if self.name == "restore-clock" and reg == VENDOR_CLOCK and value == self.inherited:
                 return
             self.put(reg, value)
@@ -177,7 +185,7 @@ class FastCard(release.Card):
                 assert not mode and clock == REDUCED and self.source() == ORIGINAL_SOURCE
             elif self.high_speed:
                 assert mode == DDR52 and clock == DDR and self.source() == 8
-                assert self.word(VENDOR_CLOCK) >> 8 == (4 << 8) | 82
+                assert self.word(VENDOR_CLOCK) >> 8 == (self.ddr_trim << 16) | (self.tap << 8) | 82
                 assert self.word(VENDOR_MISC) & (1 << 9)
             else:
                 assert not mode and self.source() == 14
@@ -213,7 +221,7 @@ class FastCard(release.Card):
             assert self.word(4) == {WIDTH8: 128, WIDTH4: 64}[self.width]
             assert self.word(0x3c) >> 16 == HS200 | EXECUTE
             assert self.word(VENDOR_CLOCK) & 0x0c == 8
-            assert self.word(VENDOR_CLOCK) >> 24 == 4
+            assert self.word(VENDOR_CLOCK) >> TRIM_SHIFT == self.trim
             assert (self.word(VENDOR_CLOCK) >> 8) & 255 == 82
             assert self.word(VENDOR_MISC) & (1 << 3)
             tap = (self.word(VENDOR_CLOCK) >> 16) & 255
@@ -425,19 +433,19 @@ def run(tmp, control, rails_only):
             subprocess.run(["fdtput", dtb, EMMC, prop], check=True)
         select_tree()
 
-    def select_tree():
+    def select_tree(payload=binary):
         chosen = overlay(dtb.read_bytes(), REQUEST.replace("00 " * 128, "00 " * 176))
-        for filename, image in (("control.img", kernel), ("k0.img", binary)):
+        for filename, image in (("control.img", kernel), ("k0.img", payload)):
             (pair / filename).write_bytes(repack(base, image, chosen))
 
-    def boot(name, expected, signed=None):
+    def boot(name, expected, signed=None, delays=MOCHA_DELAYS):
         print(f"Testing {name}", flush=True)
         role, reason, case = (1, 0, "valid") if signed else (0, 2, "bad-plan")
         if name == "cleanup-error":
             reason = 3
         result = v2_result(boot_result(signed, role, reason, kernel))
         normal_boot.exercise(tmp, pair, working.image, disk, case, None, split=True,
-                             full=True, result=result, model=FastCard(disk, name, expected))
+                             full=True, result=result, model=FastCard(disk, name, expected, delays))
 
     root = tmp / "root"
     plan = encode(root, key, 1, "APP", working.path)
@@ -497,10 +505,18 @@ def run(tmp, control, rails_only):
     # cannot replace the built-in board's delays or calibration offsets.
     for prop in ("tap-delay", "trim-delay", "ddr-trim-delay", "calibration-offsets",
                  "sdr-max-hz", "ddr-max-hz", "max-power-class"):
-        subprocess.run(["fdtput", "-t", "x", dtb, EMMC, "k0," + prop, "ffffffff"], check=True)
-    select_tree()
-    boot("cal-incoming-profile", (WIDTH8, 2, HS))
-    boot("ddr", (WIDTH8, 1, DDR))
+        subprocess.run(["fdtput", "-t", "i", dtb, EMMC, "k0," + prop, "1"], check=True)
+    board = board_tree(binary)
+    _, _, props = node(board, EMMC[1:].encode())
+    alternate = bytearray(board)
+    for prop, value in zip((b"k0,tap-delay", b"k0,trim-delay", b"k0,ddr-trim-delay"),
+                           ALTERNATE_DELAYS, strict=True):
+        struct.pack_into(">I", alternate, props[prop] + 8, value)
+    for profile, delays in ((board, MOCHA_DELAYS), (alternate, ALTERNATE_DELAYS)):
+        select_tree(binary.replace(board, profile))
+        boot("cal-incoming-profile", (WIDTH8, 2, HS), delays=delays)
+        boot("ddr", (WIDTH8, 1, DDR), delays=delays)
+        boot("ddr-switch-error", (WIDTH8, 1, REDUCED), delays=delays)
     configure("mmc-ddr-1_8v")
     boot("ddr", (WIDTH8, 1, DDR))
     subprocess.run(["fdtput", "-d", dtb, EMMC, "mmc-hs200-1_8v"], check=True)
