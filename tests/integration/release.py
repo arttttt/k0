@@ -187,12 +187,8 @@ class Card:
             assert off in (4, 8, 0x28, 0x34, 0x38, 0x3e)
         self.reg[off:off + size] = value.to_bytes(size, "little")
 
-    def command(self, value):
-        cmd = value >> 24
-        self.commands.append(cmd)
-        assert not self.irq and not self.fifo
+    def check_bus(self, cmd):
         assert self.word(0x3c) >> 16 == 0 and self.word(0x28) & 4 == 0
-        arg = self.word(8)
         clock = self.word(0x2c) & 0xffff
         if cmd == 0:
             self.width = self.high_speed = 0
@@ -203,6 +199,13 @@ class Card:
         if cmd in (17, 18):
             self.bus.add((self.width, self.high_speed, clock))
             assert clock == self.transfer_clock
+
+    def command(self, value):
+        cmd = value >> 24
+        self.commands.append(cmd)
+        assert not self.irq and not self.fifo
+        arg = self.word(8)
+        self.check_bus(cmd)
         if self.count:
             assert cmd == 18
         struct.pack_into("<I", self.reg, 0x10, 0xc0ff8080 if cmd == 1 else 0x900)

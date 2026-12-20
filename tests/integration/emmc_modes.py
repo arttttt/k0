@@ -1,0 +1,222 @@
+"""Run signed ARM boots with an SDW16G-like card and observable Tegra clocks."""
+
+import argparse
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+from unicorn import UC_HOOK_MEM_WRITE
+
+import normal_boot
+from plan_boot import REQUEST, boot_result, encode, v2_result
+from probe_image import unpack
+from ram_pair import overlay, repack
+import release
+from split_kit import prepare_kits
+
+VENDOR_CLOCK, VENDOR_MISC, CAL_CONFIG = 0x100, 0x120, 0x1e4
+PLLP_BASE, PLLP_MISC, SOURCE = 0xa0, 0xac, 0x164
+INHERITED = 0x0004d00d
+IDENT, LEGACY, DDR, HS, REDUCED = 0x4007, 0x407, 0x107, 7, 0x207
+WIDTH4, WIDTH8 = 2, 32
+POWER, TIMING, BUS_WIDTH = 187, 185, 183
+SDW16G, DDR_ONLY = 0x57, 0x07
+CLASS = 13
+CMD21 = 0x152a0010
+SAMPLE, EXECUTE, HS200, DDR52 = 0x80, 0x40, 0x0b, 0x0c
+CRC_ERROR, BUFFER_READY = 0x208000, 32
+EMMC = "/mmc@700b0600"
+
+
+class FastCard(release.Card):
+    def __init__(self, disk, name, expected):
+        super().__init__(disk, False)
+        self.name, self.expected = name, expected
+        self.taps, self.sources, self.changes = [], [], []
+        self.power = CLASS if name == "retained" else 0
+        self.put(VENDOR_CLOCK, INHERITED)
+        self.put(CAL_CONFIG, 0 if name == "uncalibrated" else (1 << 29) | 0x0202)
+        if name == "four":
+            self.put(0x40, 1 << 21)
+
+    def put(self, offset, value):
+        struct.pack_into("<I", self.reg, offset, value)
+
+    def setup_car(self, cpu, base):
+        cpu.mem_write(base + PLLP_BASE, struct.pack("<I", 0x48000000))
+        cpu.mem_write(base + PLLP_MISC, struct.pack("<I", 1 << 18))
+        self.source = lambda: int.from_bytes(cpu.mem_read(base + SOURCE, 4), "little")
+
+        def change(cpu, kind, address, size, value, data):
+            assert address == base + SOURCE and size == 4 and value in (4, 6, 14)
+            assert not self.word(0x2c) & 4
+            self.sources.append(value)
+
+        cpu.hook_add(UC_HOOK_MEM_WRITE, change, begin=base, end=base + 4095)
+
+    def write(self, cpu, off, size, value, data):
+        reg = off - 0x600
+        if reg in (VENDOR_CLOCK, VENDOR_MISC):
+            assert not self.word(0x2c) & 4 and size == 4
+            self.put(reg, value)
+            return
+        super().write(cpu, off, size, value, data)
+
+    def check_bus(self, cmd):
+        if cmd == 0:
+            self.width = self.high_speed = 0
+            if self.name not in ("retained", "no-window"):
+                self.power = 0
+        mode = self.word(0x3c) >> 16
+        clock = self.word(0x2c) & 0xffff
+        if cmd in (0, 1, 2, 3, 7, 9):
+            assert not mode and clock == IDENT and self.source() == 14
+        if cmd in (8, 17, 18):
+            assert self.word(0x28) & 0x22 == self.width
+            if self.high_speed == 2:
+                assert self.power == CLASS and mode == HS200 | SAMPLE and clock == HS
+                assert self.source() == 4 and self.taps[-1] == 66
+            elif self.high_speed:
+                assert mode == DDR52 and clock == DDR and self.source() == 6
+                assert self.word(VENDOR_CLOCK) >> 8 == (4 << 8) | 102
+                assert self.word(VENDOR_MISC) & (1 << 9)
+            else:
+                assert not mode and self.source() == 14
+        if cmd in (17, 18):
+            self.bus.add((self.width, self.high_speed, clock))
+
+    def command(self, value):
+        cmd = value >> 24
+        if cmd not in (6, 21):
+            return super().command(value)
+        assert not self.irq and not self.fifo
+        self.commands.append(cmd)
+        arg = self.word(8)
+        clock = self.word(0x2c) & 0xffff
+        self.put(0x10, 0x900)
+        if cmd == 21:
+            assert value == CMD21 and not arg and clock == HS and self.source() == 4
+            assert self.word(4) == {WIDTH8: 128, WIDTH4: 64}[self.width]
+            assert self.word(0x3c) >> 16 == HS200 | EXECUTE
+            assert self.word(VENDOR_CLOCK) >> 24 == 4
+            assert (self.word(VENDOR_CLOCK) >> 8) & 255 == 136
+            assert self.word(VENDOR_MISC) & (1 << 3)
+            tap = (self.word(VENDOR_CLOCK) >> 16) & 255
+            self.taps.append(tap)
+            if self.name != "no-window" and (24 <= tap <= 80 or 112 <= tap <= 128):
+                self.put(0x3c, (HS200 | SAMPLE) << 16)
+                self.irq = BUFFER_READY
+            else:
+                self.irq = CRC_ERROR
+            return
+        index, byte = (arg >> 16) & 255, (arg >> 8) & 255
+        assert arg & 0xff0000ff == 3 << 24
+        self.changes.append((index, byte))
+        self.irq = 3
+        if index == TIMING and self.high_speed == 2:
+            assert clock == REDUCED and byte == 1
+        else:
+            assert clock == IDENT
+        if index == POWER:
+            assert byte in (0, CLASS)
+            self.power = byte
+        elif index == BUS_WIDTH:
+            if byte in (5, 6):
+                assert self.high_speed == 1
+                assert self.width == {5: WIDTH4, 6: WIDTH8}[byte]
+            else:
+                self.width = {1: WIDTH4, 2: WIDTH8}[byte]
+        else:
+            assert index == TIMING and byte in (1, 2)
+            if byte == 2:
+                assert self.power == CLASS
+                if self.name == "switch-error":
+                    self.put(0x10, 0x980)
+            self.high_speed = byte
+
+    def next_block(self):
+        super().next_block()
+        if self.commands[-1] != 8:
+            return
+        data = bytearray(struct.pack("<128I", *self.fifo))
+        data[196] = DDR_ONLY if self.name == "ddr" else SDW16G
+        data[POWER] = self.power
+        data[200:204] = bytes.fromhex("dd dd 00 00")
+        data[236:240] = bytes.fromhex("00 dd dd 00")
+        if self.name == "over-budget":
+            data[237] = 0xee
+        data[248] = 0x19
+        self.fifo = struct.unpack("<128I", data)
+
+    def check(self, trace=None):
+        assert self.bus == {self.expected}, (self.name, self.bus, self.changes, self.sources)
+        assert not self.power and not self.high_speed and not self.width
+        assert self.source() == 14 and self.word(VENDOR_CLOCK) == INHERITED
+        assert self.word(VENDOR_MISC) == 0 and self.word(0x3c) == 4 << 16
+        assert self.word(0x28) == 0xf20 and self.word(0x2c) == 0xe0103
+        if self.expected[-1] == HS:
+            assert self.taps == list(range(11, 256)) + [66]
+            assert self.changes[-1] == (TIMING, 1) or self.name == "retained"
+        elif self.expected[-1] == DDR:
+            assert (BUS_WIDTH, 6) in self.changes
+        else:
+            assert not self.sources
+        if self.name == "retained":
+            assert self.changes[0] == self.changes[-1] == (POWER, 0)
+        if self.name == "no-window":
+            assert len(self.taps) == 490 and self.changes.count((POWER, 0)) == 2
+        if self.name in ("ddr", "uncalibrated", "over-budget", "no-18"):
+            assert not self.taps and (POWER, CLASS) not in self.changes
+        return self.reads
+
+def run(tmp, control):
+    base = control.read_bytes()
+    kernel, _, tree = unpack(base)
+    (tmp / "zImage").write_bytes(kernel)
+    key, working, _ = prepare_kits(tmp, tmp, modules="handoff split logo")
+    binary = (tmp / "out/mocha/k0.bin").read_bytes()
+    pair = tmp / "1234abcd"
+    pair.mkdir()
+
+    def configure(*properties):
+        dtb = tmp / "incoming.dtb"
+        dtb.write_bytes(tree)
+        for prop in properties:
+            subprocess.run(["fdtput", dtb, EMMC, prop], check=True)
+        chosen = overlay(dtb.read_bytes(), REQUEST.replace("00 " * 128, "00 " * 176))
+        for filename, image in (("control.img", kernel), ("k0.img", binary)):
+            (pair / filename).write_bytes(repack(base, image, chosen))
+
+    def boot(name, expected, signed=None):
+        print(f"Testing {name}", flush=True)
+        role, reason, case = (1, 0, "valid") if signed else (0, 2, "bad-plan")
+        result = v2_result(boot_result(signed, role, reason, kernel))
+        normal_boot.exercise(tmp, pair, working.image, disk, case, None, split=True,
+                             full=True, result=result, model=FastCard(disk, name, expected))
+
+    root = tmp / "root"
+    plan = encode(root, key, 1, "APP", working.path)
+    path = root / "kernels/boot-plan.bin"
+    path.write_bytes(plan)
+    disk = release.make_volume(tmp, sectors=131072)
+    configure()
+    boot("hs200", (WIDTH8, 2, HS), plan)
+    configure("mmc-ddr-1_8v")
+    boot("ddr", (WIDTH8, 1, DDR), plan)
+    path.unlink()
+    disk = release.make_volume(tmp, sectors=131072)
+    boot("four", (WIDTH4, 2, HS))
+    boot("retained", (WIDTH8, 2, HS))
+    for name in ("over-budget", "no-window", "switch-error"):
+        boot(name, (WIDTH8, 1, DDR))
+    boot("uncalibrated", (0, 0, LEGACY))
+    configure("no-1-8-v")
+    boot("no-18", (0, 0, LEGACY))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("control", type=Path)
+    with tempfile.TemporaryDirectory() as work:
+        run(Path(work), parser.parse_args().control)

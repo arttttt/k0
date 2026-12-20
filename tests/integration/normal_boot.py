@@ -48,7 +48,7 @@ class BootDisplay(logo.Head):
 
 
 def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
-             result=None, fault_block=None, label="APP", display_case="live"):
+             result=None, fault_block=None, label="APP", display_case="live", model=None):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
@@ -61,7 +61,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     tree = release.chosen_overlay(tmp, tree, initrd, BOOTARGS)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
-    card = release.Card(disk, case == "io", fault_block, label=label)
+    card = model if model is not None else release.Card(disk, case == "io", fault_block, label=label)
     halted = case == "stuck-restore"
 
     def write(cpu, off, size, value, data):
@@ -88,6 +88,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         cpu.mem_map(logo.CAR, 4096)
         cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
         cpu.mem_write(logo.CAR + 0x164, struct.pack("<I", 14))
+        if model is not None:
+            model.setup_car(cpu, logo.CAR)
     for base, data in ((BASE, payload), (IN_TREE, tree), (USB_INITRD, initrd)):
         size = (len(data) + 4095) & ~4095
         cpu.mem_map(base, size)
@@ -162,7 +164,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     mode = "marked" if marked else "read-only DTB"
     if result is not None and not direct:
         mode = "embedded with K0BR"
-    print(f"{case}: PC {pc:#x}, {reads} sectors, {card.commands.count(17)} CMD17, {card.commands.count(18)} CMD18, {card.wire_ticks/51e6:.4f}s data, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
+    timing = f"{card.wire_ticks/51e6:.4f}s data" if model is None else model.name
+    print(f"{case}: PC {pc:#x}, {reads} sectors, {card.commands.count(17)} CMD17, {card.commands.count(18)} CMD18, {timing}, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
     return card.app_blocks
 
 
