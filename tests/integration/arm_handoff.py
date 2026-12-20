@@ -48,6 +48,19 @@ def exercise(payload, prefix, tree, expected, base, dtb, *, accepted=True, perip
         assert cpu.reg_read(UC_ARM_REG_R2) == dtb
 
 
+def check_embedded(payload, prefix, tree):
+    """Run with the tree above and below the payload and no peripheral mappings."""
+    for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
+        exercise(payload, prefix, tree, tree, base, dtb, peripherals=False)
+        magic = prefix + 36  # ARM zImage magic.
+        bad = payload[:magic] + bytes(4) + payload[magic + 4:]
+        exercise(bad, prefix, tree, tree, base, dtb, accepted=False, peripherals=False)
+        invalid_tree = bytes(4) + tree[4:]
+        exercise(payload, prefix, invalid_tree, invalid_tree, base, dtb,
+                 accepted=False, peripherals=False)
+    print("Embedded boot, invalid kernel and invalid tree checked without MMIO at two addresses")
+
+
 def main(directory):
     kernel, tree = sections(directory / "control.img")
     payload, candidate_tree = sections(directory / "k0.img")
@@ -56,11 +69,7 @@ def main(directory):
     marker = b"0-" + directory.name.encode() + b"\0"
     if b"k0,probe\0" not in tree:
         assert all(key not in tree for key in (b"k0,trace\0", b"k0,verify\0", b"k0,handoff\0"))
-        for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
-            exercise(payload, prefix, tree, tree, base, dtb, peripherals=False)
-            bad = payload[:prefix + 36] + bytes(4) + payload[prefix + 40:]
-            exercise(bad, prefix, tree, tree, base, dtb, accepted=False, peripherals=False)
-        print("Embedded boot and invalid kernel checked without MMIO or DTB writes")
+        check_embedded(payload, prefix, tree)
         return
     assert tree.count(marker) == 1
     updated = tree.replace(marker, b"1" + marker[1:])
