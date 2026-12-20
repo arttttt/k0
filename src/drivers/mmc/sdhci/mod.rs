@@ -15,6 +15,9 @@ pub trait Port: Registers {
     fn passive_sample(&self) -> Option<[u32; 5]> {
         None
     }
+    fn calibration_sample(&self) -> Option<[u32; 5]> {
+        None
+    }
     /// Optional platform sample for diagnostic traces only.
     fn diagnostic(&self) -> u32 {
         0
@@ -394,14 +397,20 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             ..original
         };
         let platform = self.restore_phy();
-        self.io.write16(CLOCK, 0);
+        let busy = self.io.phy().busy();
+        if !busy {
+            self.io.write16(CLOCK, 0);
+        }
         self.io.write(IRQ, u32::MAX);
         self.io.write(ENABLE, 0);
         self.io.write(CONTROL, self.control);
         self.io.write16(TIMING, self.timing);
         let idle = bus::idle_clock(self.clock);
-        self.io.write16(CLOCK, idle);
-        let restored = platform.is_ok()
+        if !busy {
+            self.io.write16(CLOCK, idle);
+        }
+        let restored = !busy
+            && platform.is_ok()
             && self.io.read(CONTROL) == self.control
             && (self.io.read(HOST_CONTROL_2_WORD) >> 16) as u16 == self.timing
             && self.io.read(IRQ) == 0
@@ -433,6 +442,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
 pub struct Observation {
     pub initial: Option<[u32; 5]>,
     pub passive: Option<[u32; 5]>,
+    pub calibration: Option<[u32; 5]>,
     pub transfer: Option<Transfer>,
 }
 
@@ -484,6 +494,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         if let Some(out) = observer.as_deref_mut() {
             out.initial = Some(self.snapshot());
             out.transfer = None;
+            out.calibration = None;
             out.passive = if active {
                 None
             } else {
@@ -503,6 +514,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         let mut status = Status::default();
         let result = self.transfer(&mut status, finish, run);
         if let (Some(out), Some(timing)) = (observer, timing) {
+            out.calibration = self.io.calibration_sample();
             out.transfer = Some(Transfer {
                 timing,
                 status,

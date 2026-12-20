@@ -135,6 +135,9 @@ impl<R: Port, C: Registers, T: Timer> Port for Sdmmc4<'_, R, C, T> {
             .map(|reg| self.io.read(reg)),
         )
     }
+    fn calibration_sample(&self) -> Option<[u32; 5]> {
+        self.pads.sample()
+    }
     fn diagnostic(&self) -> u32 {
         self.io.diagnostic()
     }
@@ -207,6 +210,9 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
     }
     fn tune(&self, sample: impl FnMut(u8) -> Result<bool, Error>) -> Result<(), Error> {
         sweep(sample)
+    }
+    fn busy(&self) -> bool {
+        self.pads.busy(self.io)
     }
     fn restore(&self) -> Result<(), Error> {
         let pads = self.pads.restore(self.io);

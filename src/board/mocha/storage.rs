@@ -145,8 +145,14 @@ pub(super) fn run<R: Port, T: Timer>(
         ready: active,
         observer: Some(&mut observation),
     };
+    let single_sector = fields.sector.is_some()
+        && fields.partition.is_none()
+        && inputs.display == k0::config::request::DisplayRequest::Off;
     let _sizes = card
         .read(|disk| k0::probe::storage::read(disk, fields.sector, fields.partition, &mut trace));
+    if single_sector && let Some(sample) = observation.host.calibration {
+        trace.calibration(sample);
+    }
     trace.storage(observation.host, observation.sectors);
     #[cfg(all(feature = "ext4", feature = "android"))]
     if let (Some(out), Some(initrd), Ok(Some(sizes))) = (fields.plan, inputs.initrd, _sizes)

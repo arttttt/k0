@@ -217,6 +217,10 @@ pub fn read<D: ReadBlocks>(
 }
 
 impl Trace<'_> {
+    pub fn calibration(&mut self, sample: [u32; 5]) {
+        self.record_many(35, sample);
+    }
+
     pub fn emmc_signals(&mut self, pins: crate::drivers::mmc::tegra::Signals) {
         self.record_many(29, [pins.drive, pins.clock, pins.command]);
         self.record_many(32, pins.data);

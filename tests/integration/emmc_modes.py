@@ -80,7 +80,10 @@ class FastCard(release.Card):
         cpu.mem_map(misc, 4096)
         cpu.mem_map(mux, 4096)
         cpu.mem_write(misc + drive_gma, struct.pack("<I", 0x00204044))
-        cpu.mem_write(mux + clock, struct.pack("<10I", input_enable, *([input_enable | pull_up] * 9)))
+        inputs = [input_enable | pull_up] * 9
+        if self.name == "wrong-pull":
+            inputs[-1] = input_enable
+        cpu.mem_write(mux + clock, struct.pack("<10I", input_enable, *inputs))
         cpu.mem_write(base + PLLP_BASE, struct.pack("<I", 0x48000000))
         cpu.mem_write(base + PLLP_MISC, struct.pack("<I", 1 << 18))
         self.source = lambda: int.from_bytes(cpu.mem_read(base + SOURCE, 4), "little")
@@ -119,7 +122,7 @@ class FastCard(release.Card):
             assert (self.now - self.pending_sample) & 0xffffffff >= 1000
             self.pending_sample = None
         if reg in (PAD_CONTROL, CAL_CONFIG):
-            assert self.name.startswith("cal-") and size == 4 and not self.word(0x2c) & 4
+            assert size == 4 and not self.word(0x2c) & 4
             if reg == CAL_CONFIG and value & CAL_START:
                 assert self.word(0x2c) & 7 == 3
                 assert value == CAL_ENABLE | CAL_STEP | OFFSETS | CAL_START
@@ -129,6 +132,8 @@ class FastCard(release.Card):
                     return
                 value &= ~CAL_START
                 self.busy = self.name != "cal-empty"
+                if self.name == "cal-empty":
+                    self.put(CAL_STATUS, CODES)  # codes arrived without an ACTIVE pulse
             self.put(reg, value)
             return
         if reg in (VENDOR_CLOCK, VENDOR_MISC):
@@ -448,6 +453,7 @@ def run(tmp, control, rails_only):
                          model=FastCard(disk, "no-window", (WIDTH8, 1, DDR)))
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
+    boot("wrong-pull", (0, 0, LEGACY))
     boot("cal-other", (WIDTH8, 2, HS))
     for fault in ("cal-lost", "cal-empty", "cal-periodic"):
         boot(fault, (0, 0, LEGACY))

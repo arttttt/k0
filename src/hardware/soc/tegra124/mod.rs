@@ -112,6 +112,7 @@ impl Clocks {
         &mut self,
         host: Sdmmc,
         timer: &Counter,
+        routed: impl FnOnce(k0::drivers::mmc::tegra::Signals) -> bool,
         run: impl FnOnce(
             &mut k0::drivers::mmc::tegra::Sdmmc4<'_, Sdmmc4, Car, Counter>,
             bool,
@@ -136,12 +137,17 @@ impl Clocks {
                 };
                 k0::drivers::mmc::tegra::Signals::read(&misc, &mux)
             });
+            let mut wiring = host.wiring;
+            if !signals.is_some_and(routed) {
+                wiring.hs200_hz = 0;
+                wiring.ddr_hz = 0;
+            }
             let mut port = k0::drivers::mmc::tegra::Sdmmc4::new(
                 &mut io,
                 &mut self.car,
                 timer,
                 host.width,
-                host.wiring,
+                wiring,
             );
             Some(run(&mut port, ready, signals))
         } else {

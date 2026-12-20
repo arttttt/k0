@@ -26,3 +26,51 @@ impl Signals {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+pub enum Drive {
+    Ohm50,
+    Ohm33,
+}
+
+#[derive(Clone, Copy)]
+pub enum Bias {
+    None,
+    PullDown,
+    PullUp,
+}
+
+impl Bias {
+    fn matches(self, pin: u32) -> bool {
+        const FUNCTION: u32 = 3;
+        const PULL: u32 = 3 << 2;
+        const TRISTATE: u32 = 1 << 4;
+        const INPUT: u32 = 1 << 5;
+        let selection = match self {
+            Self::None => 0,
+            Self::PullDown => 1 << 2,
+            Self::PullUp => 2 << 2,
+        };
+        // Function zero routes each of these pins to SDMMC4.
+        pin & (FUNCTION | PULL | TRISTATE | INPUT) == INPUT | selection
+    }
+}
+
+impl Signals {
+    pub fn matches(self, drive: Drive, clock: Bias, command: Bias) -> bool {
+        const SLEW: u32 = 0xf << 28;
+        const UP: u32 = 20;
+        const DOWN: u32 = 14;
+        const DRIVER: u32 = 3 << 6;
+        const LOW_IMPEDANCE: u32 = 1 << 6;
+        const MASK: u32 = SLEW | (0x1f << UP) | (0x1f << DOWN) | DRIVER;
+        let (up, down) = match drive {
+            Drive::Ohm50 => (2, 1),
+            Drive::Ohm33 => (7, 7),
+        };
+        self.drive & MASK == (up << UP) | (down << DOWN) | LOW_IMPEDANCE
+            && clock.matches(self.clock)
+            && command.matches(self.command)
+            && self.data.into_iter().all(|pin| Bias::PullUp.matches(pin))
+    }
+}

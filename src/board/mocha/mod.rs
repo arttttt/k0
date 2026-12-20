@@ -138,7 +138,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         && (inputs.verification.is_some() || !inputs.display.standalone())
                     {
                         return clocks
-                            .with_sdmmc(emmc, &timer, |io, ready, signals| {
+                            .with_sdmmc(emmc, &timer, card::routed, |io, ready, signals| {
                                 if inputs.source.is_none()
                                     && inputs.probe.sector.is_none()
                                     && inputs.probe.partition.is_none()

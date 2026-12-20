@@ -25,6 +25,10 @@ pub trait Phy {
     fn tap(&self, _tap: u8) -> Result<(), Error> {
         Err(Error::NotReady)
     }
+    /// A running calibration must retain its internal clock.
+    fn busy(&self) -> bool {
+        false
+    }
     fn restore(&self) -> Result<(), Error> {
         Ok(())
     }
@@ -104,6 +108,9 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
 
     pub(super) fn restore_phy(&mut self) -> Result<(), Error> {
         if self.advanced {
+            if self.io.phy().busy() {
+                return Err(Error::Controller);
+            }
             self.gate()?;
             self.io.phy().restore()?;
             self.set_mode(self.timing & !super::UHS_TUNING_PRESET)?;

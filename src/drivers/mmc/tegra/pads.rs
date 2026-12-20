@@ -35,8 +35,20 @@ struct Snapshot {
     config: u32,
 }
 
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum Stage {
+    Power = 1,
+    Start,
+    Busy,
+    Codes,
+    Readback,
+    Ready,
+}
+
 #[derive(Default)]
 pub(super) struct Pads {
+    sample: Cell<Option<[u32; 5]>>,
     saved: Cell<Option<Snapshot>>,
     failed: Cell<bool>,
 }
@@ -51,6 +63,14 @@ fn valid_codes(status: u32) -> bool {
 }
 
 impl Pads {
+    pub(super) fn sample(&self) -> Option<[u32; 5]> {
+        self.sample.get()
+    }
+
+    pub(super) fn busy(&self, io: &impl Registers) -> bool {
+        self.saved.get().is_some() && io.read(AUTO_CAL_STATUS) & ACTIVE != 0
+    }
+
     pub(super) fn available(&self, io: &impl Registers, profile: Calibration) -> bool {
         let control = io.read(PAD_CONTROL);
         let config = io.read(AUTO_CAL_CONFIG);
@@ -63,8 +83,8 @@ impl Pads {
         {
             return false;
         }
-        // Never overwrite another owner's live calibration. Its generated
-        // codes are read-only and cannot be restored from a snapshot.
+        // An enabled engine may be rerun under the same electrical
+        // profile. Do not replace a different owner's settings.
         config & CAL_ENABLE == 0
             || (config & OFFSETS == profile.0
                 && control & VREF == VREF_DEFAULT
@@ -84,9 +104,27 @@ impl Pads {
             control: io.read(PAD_CONTROL),
             config: io.read(AUTO_CAL_CONFIG),
         };
-        if old.config & CAL_ENABLE != 0 {
-            return Ok(());
-        }
+        let start = timer.now();
+        let mut stage = Stage::Power;
+        let result = self.run(io, timer, profile, old, &mut stage);
+        self.sample.set(Some([
+            stage as u32,
+            io.read(PAD_CONTROL),
+            io.read(AUTO_CAL_CONFIG),
+            io.read(AUTO_CAL_STATUS),
+            timer.now().wrapping_sub(start),
+        ]));
+        result
+    }
+
+    fn run(
+        &self,
+        io: &impl Registers,
+        timer: &impl Timer,
+        profile: Calibration,
+        old: Snapshot,
+        stage: &mut Stage,
+    ) -> Result<(), Error> {
         self.saved.set(Some(old));
         self.failed.set(true);
         // R24.1 tegra_sdhci_do_calibration: SDCLK off, internal clock on.
@@ -95,7 +133,7 @@ impl Pads {
         if io.read(PAD_CONTROL) != powered || !timer.delay(1) {
             return Err(Error::Controller);
         }
-        let before = io.read(AUTO_CAL_STATUS);
+        *stage = Stage::Start;
         let config = (old.config & !(STEP | OFFSETS)) | STEP_1_US | CAL_ENABLE | profile.0;
         let start = timer.now();
         io.write(AUTO_CAL_CONFIG, config | START);
@@ -108,16 +146,26 @@ impl Pads {
             if status == u32::MAX {
                 return Err(Error::Controller);
             }
-            busy |= status & ACTIVE != 0;
-            if (busy || before != status)
-                && valid_codes(status)
-                && io.read(AUTO_CAL_CONFIG) == config
-            {
+            if status & ACTIVE != 0 {
+                busy = true;
+                *stage = Stage::Busy;
+            } else if busy {
+                // A code change alone can be an offset taking effect.
+                // Require a complete ACTIVE pulse for this invocation.
+                *stage = Stage::Codes;
+                if !valid_codes(status) {
+                    return Err(Error::Controller);
+                }
+                *stage = Stage::Readback;
+                if io.read(AUTO_CAL_CONFIG) & !START != config {
+                    return Err(Error::Controller);
+                }
                 let ready = powered & !POWER;
                 io.write(PAD_CONTROL, ready);
                 if io.read(PAD_CONTROL) != ready {
                     return Err(Error::Controller);
                 }
+                *stage = Stage::Ready;
                 self.failed.set(false);
                 return Ok(());
             }
@@ -160,6 +208,7 @@ mod tests {
         config: Cell<u32>,
         status: Cell<u32>,
         completion: Cell<u32>,
+        pulse: Cell<bool>,
         lost: Cell<Option<usize>>,
         writes: Cell<u32>,
     }
@@ -168,6 +217,7 @@ mod tests {
             match reg {
                 PAD_CONTROL => self.control.get(),
                 AUTO_CAL_CONFIG => self.config.get(),
+                AUTO_CAL_STATUS if self.pulse.replace(false) => ACTIVE,
                 AUTO_CAL_STATUS => self.status.get(),
                 AUTO_CAL_INTERVAL => 0,
                 _ => unreachable!(),
@@ -184,6 +234,7 @@ mod tests {
                 AUTO_CAL_CONFIG => {
                     self.config.set(value & !START);
                     if value & START != 0 {
+                        self.pulse.set(self.completion.get() == CODES);
                         self.status.set(self.completion.get());
                     }
                 }
@@ -214,10 +265,15 @@ mod tests {
             io.config.set(config);
             assert!(pads.prepare(&io, &Clock::default(), profile).is_err());
         }
-        io.config.set(CAL_ENABLE | OFFSETS_18V);
-        assert!(pads.prepare(&io, &Clock::default(), profile).is_ok());
-        pads.restore(&io).unwrap();
         assert_eq!(io.writes.get(), 0);
+        io.config.set(CAL_ENABLE | OFFSETS_18V);
+        io.completion.set(CODES);
+        for _ in 0..2 {
+            pads.prepare(&io, &Clock::default(), profile).unwrap();
+            pads.restore(&io).unwrap();
+            assert_eq!(io.config.get(), CAL_ENABLE | OFFSETS_18V);
+        }
+        assert!(io.writes.get() > 0);
     }
 
     #[test]
@@ -246,7 +302,7 @@ mod tests {
     #[test]
     fn timeout_blocks_retry_and_never_races_a_busy_engine() {
         let profile = Calibration::new(OFFSETS_18V).unwrap();
-        for status in [ACTIVE, CODES, 0x7f7f_7f7f] {
+        for status in [ACTIVE, CODES + 1, 0x7f7f_7f7f] {
             let io = Bank::default();
             let pads = Pads::default();
             let timer = Clock(Cell::new(u32::MAX - TIMEOUT_US / 2));
