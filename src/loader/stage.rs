@@ -1,51 +1,13 @@
 //! Copy one selected image into caller-owned memory. No execution decision.
 use crate::{
+    boot::buffers::Buffers,
     config::source::BootSource,
     formats::{android, zip},
     fs, linux,
     storage::{ReadAt, ReadBlocks, gpt},
 };
-use sha2::{Digest, Sha256};
 
 pub(super) const LIMIT: u32 = 20 * 1024 * 1024;
-
-pub struct Buffers<'a> {
-    pub starts: [u32; 3],
-    pub parts: [&'a mut [u8]; 3],
-}
-
-impl Buffers<'_> {
-    pub fn clear(&mut self) {
-        for part in &mut self.parts {
-            part.fill(0);
-        }
-    }
-
-    /// The report describes the bytes in RAM, excluding padding and edit space.
-    /// Publish it only after the controller session has closed.
-    pub fn report(mut self, out: &mut [u8; 120], expired: impl Fn() -> bool) {
-        let mut result = [0; 120];
-        for (i, part) in self.parts.iter().enumerate() {
-            let start = self.starts[i];
-            let Some(end) = start.checked_add(part.len() as u32) else {
-                self.clear();
-                return;
-            };
-            result[i * 8..i * 8 + 4].copy_from_slice(&start.to_be_bytes());
-            result[i * 8 + 4..i * 8 + 8].copy_from_slice(&end.to_be_bytes());
-            let mut hash = Sha256::new();
-            for chunk in part.chunks(4096) {
-                hash.update(chunk);
-                if expired() {
-                    self.clear();
-                    return;
-                }
-            }
-            result[24 + i * 32..56 + i * 32].copy_from_slice(&hash.finalize());
-        }
-        *out = result;
-    }
-}
 
 pub(super) fn copy<'a, R: ReadAt>(
     image: &mut R,

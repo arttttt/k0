@@ -155,7 +155,9 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         });
                     if let Some(Some(parts)) = staged {
                         let start = timer.now();
-                        parts.report(out, || timer.now().wrapping_sub(start) >= 120_000_000);
+                        k0::probe::stage::report(parts, out, || {
+                            timer.now().wrapping_sub(start) >= 120_000_000
+                        });
                         trace.after_hash(timer.now());
                     }
                     trace.stack_used(crate::hardware::stack_used());

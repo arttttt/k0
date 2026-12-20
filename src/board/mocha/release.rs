@@ -3,16 +3,14 @@ use super::{args, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
 use k0::{
+    boot::buffers::Buffers,
     config::source::BootSource,
     drivers::{
         Timer,
         mmc::tegra::{Controller, Port},
     },
     linux::{Verification, chosen},
-    loader::{
-        release::{Policy, fetch},
-        stage::Buffers,
-    },
+    loader::release::{Policy, fetch},
     probe::{Trace, storage::with_disk},
 };
 

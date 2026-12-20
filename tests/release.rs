@@ -2,11 +2,9 @@
 #![forbid(unsafe_code)]
 
 use k0::{
+    boot::buffers::Buffers,
     config::source::BootSource,
-    loader::{
-        release::{self, Download, Policy},
-        stage::Buffers,
-    },
+    loader::release::{self, Download, Policy},
     storage::{Block, ReadBlocks},
 };
 use sha2::{Digest, Sha256};

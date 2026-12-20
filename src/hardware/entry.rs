@@ -72,7 +72,7 @@ impl<'a> EntryMemory<'a> {
         self,
         plan: k0::boot::placement::Placement,
         sizes: [u32; 3],
-    ) -> Option<k0::loader::stage::Buffers<'a>> {
+    ) -> Option<k0::boot::buffers::Buffers<'a>> {
         let window = self.free?;
         let ranges = [plan.kernel, plan.ramdisk, plan.tree];
         let mut next = window.start;
@@ -92,7 +92,7 @@ impl<'a> EntryMemory<'a> {
             // ranges are ordered, disjoint and inside its remaining window.
             unsafe { initialized(starts[i], sizes[i]) }
         });
-        Some(k0::loader::stage::Buffers { starts, parts })
+        Some(k0::boot::buffers::Buffers { starts, parts })
     }
 }
 

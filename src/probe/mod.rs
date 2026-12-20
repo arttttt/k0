@@ -1,5 +1,7 @@
 #[cfg(feature = "display")]
 pub mod display;
+#[cfg(feature = "stage")]
+pub mod stage;
 #[cfg(feature = "storage")]
 pub mod storage;
 

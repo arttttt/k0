@@ -1,5 +1,7 @@
 //! Physical ranges use an exclusive upper bound.
 
+#[cfg(feature = "stage")]
+pub mod buffers;
 pub mod placement;
 
 #[derive(Debug, PartialEq, Eq)]

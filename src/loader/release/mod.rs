@@ -1,6 +1,7 @@
 //! Verify a signed release and extract the selected image from that same copy.
-use super::stage::{self, Buffers};
+use super::stage;
 use crate::{
+    boot::buffers::Buffers,
     config::source::BootSource,
     formats::{android, zip},
     fs,

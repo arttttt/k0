@@ -1,9 +1,10 @@
 //! Signed, fixed-layout kit. Read each section directly into its final grant.
 use super::{Policy, Prepared, digest, manifest};
 use crate::{
+    boot::buffers::Buffers,
     config::source::BootSource,
     fs,
-    loader::stage::{self, Buffers},
+    loader::stage,
     storage::{ReadAt, ReadBlocks, gpt},
 };
 use ed25519_dalek::{Signature, VerifyingKey};
