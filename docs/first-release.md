@@ -2,8 +2,10 @@
 
 The first integration target is Xiaomi Mi Pad (`mocha`, ARMv7-A) with
 early firmware that has initialized RAM. The deliverable is a Python ZIP
-application containing k0. It carries no Linux image, keys, DTB, ramdisk
-or installer. Use it at image build time. The resulting raw payload is
+application containing k0. Start with the minimal profile to verify that
+your image builder can insert k0 and preserve the original Linux boot
+inputs. The same template can serve successive kernels. This profile
+carries no Linux image, keys, DTB, ramdisk or installer. Use it at image build time. The resulting raw payload is
 one input to your firmware image builder. **Do not flash the ZIP, the
 template or the raw payload.**
 
@@ -23,8 +25,9 @@ python3 "$K0" /path/to/zImage k0-linux.bin
 ```
 
 This step needs only the Python standard library. The command creates a
-new file and prints its SHA-256. Stop on any nonzero exit. Existing files
-are never replaced. Reuse the same ZIP with a new output path for the
+new file and prints its SHA-256. Use a local filesystem with hard links.
+The tool finishes writing a temporary file before linking it into place.
+Stop on any nonzero exit. Existing files are never replaced. Reuse the same ZIP with a new output path for the
 next kernel. No recompilation of k0 or Linux is required.
 
 1. Supply a standalone 32-bit ARM zImage. Its little-endian magic at byte
@@ -53,6 +56,11 @@ python3 "$MKBOOTIMG" --header_version 0 --base 0x10000000 --pagesize 2048 \
 - Enter the first byte in privileged ARM state with MMU and D-cache off.
   Load the complete payload into writable, executable, 8-byte aligned RAM
   in `[0x80000000, 0x88000000)`. The stack is part of the payload.
+- The Mocha integration profile budgets 22 MiB from payload base
+  `0x80a00000` to initramfs base `0x82000000`. It reserves 128 KiB after
+  the zImage for the decompressor. The ZIP enforces the remaining
+  22,937,600 bytes for k0 and zImage together. Check your actual firmware
+  layout and the expanded kernel footprint independently.
 - Pass the machine ID in r1 and an 8-byte aligned physical DTB address
   in r2. The writable tree must fit in `[0x80000000, 0xfd000000)` and
   be at most 2 MiB. Keep payload, tree, initramfs and decompressor
@@ -67,6 +75,31 @@ python3 "$MKBOOTIMG" --header_version 0 --base 0x10000000 --pagesize 2048 \
   kit experiments, operating system updates and persistent installation
   are outside this interface. The consumer owns recovery and deployment.
 
+An updater that writes LNX, including the existing Manager flow, can
+replace k0. Keep persistent installation separate. Starting a real initramfs
+can write to UDA even during a temporary RAM boot. No retry or rollback
+logic protects that filesystem.
+
+## Diagnose a failed handoff
+
+The minimal build has no console. A blank screen alone cannot identify
+the failing stage. First compare the kernel field extracted from the outer
+image with the exact packer output. Then run the ARM check below with the
+firmware tree. A debugger can break on the entry wait loop and inspect
+r0 for a validation failure.
+
+| r0 | Check |
+| --- | --- |
+| 1 | Loaded image bounds and RAM window |
+| 2 | DTB address and 8-byte alignment |
+| 3 | DTB overlap with the loaded image |
+| 4 | Kernel offset, ARM zImage magic and exact length |
+| 5 | DTB header, structure and chosen properties |
+
+An address overflow can stop in assembly before Rust returns a code.
+Reaching the first zImage instruction with the register values above
+confirms the handoff. Check the kernel's own output from that point.
+
 ## Build the package from k0 source
 
 On a Linux build host use GNU Make, Python 3.9+, stable Rust with Cargo,
@@ -80,13 +113,17 @@ make integration BOARD=mocha MODULES=
 
 Make prints the ZIP hash and path under `out/mocha/integration/`. Use
 the exact path printed for this build. The filename includes the board
-and CalVer. Set `K0_VERSION` to pin the date or release number. The
-minimal configuration above is the reference profile. Use a separate
-build directory for concurrent jobs.
+and CalVer. Additional Cargo features appear in the filename. Set
+`K0_VERSION` to pin the date or release number. The minimal configuration
+above is the reference profile. Use a separate build directory for
+concurrent jobs. For traceability, record `git rev-parse HEAD` alongside
+the ZIP digest in your build log from a clean checkout. For a release
+associate that revision with the matching CalVer tag. Only development
+builds add a revision to the version string.
 
 The ZIP contains `INTEGRATION.md`, the Python entry `__main__.py`,
 `k0.template` and `k0.json`. The record identifies the board, Rust target,
-CalVer, enabled Cargo features, template size and SHA-256. The packer
+CalVer, enabled Cargo features, template size, maximum combined payload (`max_payload`) and SHA-256. The packer
 uses the linker-exported byte offset `size_word` to set the ARM entry's
 little-endian total size. The kernel starts immediately after the template.
 Concatenating the files by hand leaves the entry's size at the template

@@ -20,12 +20,15 @@ def layout(elf, nm, size):
     return offsets["__image_size_word"]
 
 
-def export(directory, board, target, nm):
+def export(directory, board, target, nm, base, initrd, workspace):
     info = json.loads((directory / "k0.json").read_bytes())
     template = (directory / "k0.bin").read_bytes()
     if board not in info["features"] or hashlib.sha256(template).hexdigest() != info["sha256"]:
         raise ValueError("stale k0 build record")
-    info.update(board=board, target=target, size=len(template),
+    capacity = int(initrd, 0) - int(base, 0) - int(workspace, 0)
+    if not len(template) < capacity <= 0xFFFFFFFF:
+        raise ValueError("no room for zImage in the board's payload window")
+    info.update(board=board, target=target, size=len(template), max_payload=capacity,
                 size_word=layout(directory / "k0.elf", nm, len(template)))
     files = {
         "__main__.py": Path("tools/attach_zimage.py").read_bytes(),
@@ -33,7 +36,9 @@ def export(directory, board, target, nm):
         "k0.json": (json.dumps(info, indent=2, sort_keys=True) + "\n").encode(),
         "k0.template": template,
     }
-    output = directory / f"k0-{board}-{info['version']}.zip"
+    modules = sorted(set(info["features"]) - {board, "firmware"})
+    profile = "".join("-" + module for module in modules)
+    output = directory / f"k0-{board}{profile}-{info['version']}.zip"
     with zipfile.ZipFile(output.with_suffix(".tmp"), "w") as archive:
         for name, data in files.items():
             entry = zipfile.ZipInfo(name)  # Fixed timestamps, no host paths.

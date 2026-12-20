@@ -35,7 +35,7 @@ def check(directory, package, kernel, tree, linked):
     data = kernel.read_bytes()
     assert payload == linked.read_bytes(), "direct and packaged builds differ"
     assert payload[info["size"]:] == data
-    run(package, kernel, output, "File exists")
+    run(package, kernel, output, "output already exists")
     assert output.read_bytes() == payload
     print("Direct link matches packaged payload byte for byte")
     check_embedded(payload, info["size"], tree)
@@ -47,6 +47,13 @@ def check(directory, package, kernel, tree, linked):
         source.write_bytes(bad)
         run(package, source, other, reason)
         assert not other.exists()
+
+    limit = info["max_payload"] - info["size"]
+    assert limit > len(data)
+    with source.open("wb") as stream:
+        stream.truncate(limit + 1)
+    run(package, source, other, "exceeds")
+    assert not other.exists()
 
     stale = directory / "stale.zip"
     for field, value, reason in (("sha256", "0" * 64, "build record"),

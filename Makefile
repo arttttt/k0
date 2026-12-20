@@ -38,7 +38,8 @@ ifeq ($(MAKECMDGOALS),integration)
 OUT := $(OUT)/integration
 .PHONY: integration
 integration: all
-	python3 -B tools/integration.py $(OUT) $(BOARD) $(TARGET) "$(LLVM_NM)"
+	python3 -B tools/integration.py $(OUT) $(BOARD) $(TARGET) "$(LLVM_NM)" \
+		$(PAYLOAD_BASE) $(INITRD_BASE) $(ZIMAGE_WORKSPACE)
 endif
 CARGO_TARGET_DIR := $(CURDIR)/out/cargo
 export CARGO_TARGET_DIR
