@@ -126,6 +126,22 @@ starting the embedded kernel. The experimental [release path](tools/mocha/README
 can verify a signed archive. A separate `handoff` feature and explicit
 DTB request are both required to enter its kernel.
 
+## Read a boot report
+
+The standalone [K0BR reader](tools/k0br.py) needs Python 3.9+ and the
+standard library. Run it on Linux to read the device tree property, or
+give it a saved 128-byte binary report on any host.
+
+```sh
+python3 tools/k0br.py
+python3 tools/k0br.py boot-result
+python3 tools/k0br.py --lang ru - < boot-result
+```
+
+The report describes the handoff decision. It cannot establish whether
+Linux later started successfully. Invalid or missing reports exit with
+status 1. The reader never writes to the boot device.
+
 ## Development status
 
 The current port expects trusted firmware inputs.
