@@ -6,7 +6,7 @@ firmware timings. The [entry probe](../tools/mocha/README.md#panel-state)
 records the inherited state. [Independent startup](#independent-panel-startup)
 currently runs only against register models.
 
-## What ran on Mocha
+## Logo layout on Mocha
 
 [The board](../src/board/mocha/logo.rs) accepts one known firmware
 layout. A changed firmware base address alone is enough to skip the logo.
@@ -15,10 +15,15 @@ k0 never dereferences the old address or writes into the old image.
 | Window A | Firmware | k0 | After restore |
 | --- | --- | --- | --- |
 | Buffer | `0xad012000` | `0x84000000` | `0xad012000` |
-| Position | 0, 0 | 512, 896 | 0, 0 |
-| Size | 1536 × 2048 | 512 × 256 | 1536 × 2048 |
-| Source width in bytes × height | 6144 × 2048 | 2048 × 256 | 6144 × 2048 |
+| Position | 0, 0 | 512, 0 | 0, 0 |
+| Size | 1536 × 2048 | 512 × 2048 | 1536 × 2048 |
+| Source width in bytes × height | 6144 × 2048 | 2048 × 2048 | 6144 × 2048 |
 | Line stride register | `0x0c001800` | `0x00000800` | `0x0c001800` |
+
+Window A spans the middle third of the screen. The 512 × 256 logo starts
+at row 896, as before. A separate 512 × 64 band starts at row 1920 and
+centers the version 96 pixels above the bottom edge. Black rows separate
+the two assets. Windows B and C stay disabled.
 
 1. [SoC access](../src/hardware/soc/tegra124/mod.rs) checks the display
    domain, isolation clamps, gates and resets. The supported firmware
@@ -34,11 +39,12 @@ k0 never dereferences the old address or writes into the old image.
    update. The board requires the CPU MMU and data cache off and a zero
    DC address-space register. The other two MC reads returned all ones.
    They cannot establish the global SMMU state.
-3. [Entry](../src/hardware/entry.rs) lends the first 512 KiB of staging
+3. [Entry](../src/hardware/entry.rs) lends the first 4 MiB of staging
    RAM only with known initrd bounds, an empty FDT reservation map and
    the whole staging region clear of the image, tree and initrd.
-   [Frame](../src/drivers/display/frame.rs) expands the build-time asset
-   into that borrow. No full-screen allocation is required.
+   [Frame](../src/drivers/display/frame.rs) decodes both assets directly
+   into that borrow. The build host rasterizes the caption, so k0 needs
+   no font renderer.
 4. Only five window fields change. k0 writes the assembly bank, requests
    UPDATE and ACT_REQ for general state and A, verifies the active bank,
    then holds the frame for three seconds. It restores the five fields
@@ -50,7 +56,16 @@ allows embedded Linux to boot. If two attempts cannot confirm restoration,
 the board returns `Error::Scanout` and stops before Linux. Dropping a Rust
 borrow alone cannot stop a controller from fetching pixels.
 
-### Hardware evidence
+### ARM execution with a modeled display
+
+[The Unicorn test](../tests/integration/logo.py) executes the ARM image
+against a register model, captures window A from guest RAM and checks
+the bytes against the [reference frame](../tools/logo.py). For a successful
+presentation with the version, trace slots 30–34 should read
+`84000000 00000200 08000200 00000001 00000003`. The new layout still
+needs a visual check on the tablet.
+
+### Hardware evidence for the earlier 512 × 256 window
 
 RAM boot of [c86934b](https://github.com/arttttt/k0/commit/c86934b729673c6f767a98a2db6f7432556ea528)
 used kernel `7.3.9-smoke-28aeac512d33`. Inspection pair `28fce15b`

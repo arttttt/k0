@@ -839,14 +839,15 @@ slots otherwise used by storage. A matching module is required.
   Check restoration independently. The [measured trace](../../docs/display.md)
   includes both values.
 
-Use ImageMagick 7 with SVG support and a trusted local image on the
-build host. Run the ARM tests with a Python environment containing
-Unicorn. The capture is the 512 × 256 RGBA window in the model.
+Use ImageMagick 7 with SVG support, DejaVu Sans Mono and a trusted local
+image on the build host. The preview reads the package version from
+`Cargo.toml` with Python 3.11 or later. Run the ARM tests with Unicorn.
+The capture covers the 512 × 2048 RGBA window, including the version.
 
 ```sh
 export K0_LOGO="$PWD/assets/k0.svg"  # or an absolute path to a PNG
 make MODULES=logo ZIMAGE="$BUILD/zImage"
-python3 -B tools/logo.py "$K0_LOGO" out/expected.rgba --preview out/logo.png
+python3 -B tools/logo.py "$K0_LOGO" out/expected.rgba --screen-height 2048 --preview out/logo.png
 python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --logo
 # Set NONCE to the directory printed above.
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
@@ -855,8 +856,15 @@ cmp out/expected.rgba out/display.rgba
 unset K0_LOGO
 ```
 
-The conversion fits the image on black and encodes runs at build time.
-Rebuild and repackage after changing the image. Boot the control and
+Make passes the current Git commit to Cargo. The caption shows the
+package version and the first eight hex digits of HEAD. Local edits do
+not change that identifier. A source archive without Git metadata or
+a direct Cargo build without `K0_LOGO_REVISION` shows only the version.
+Use `--revision ""` to preview that case inside a checkout. Generate the
+reference from the same commit, image and font as the build.
+
+Rebuild and repackage after changing the image or revision.
+Boot the control and
 candidate from RAM, check the logo visually and check the new Linux
 boot ID and trace over USB. The previous firmware frame should return
 before Linux. A missing or unfamiliar display is skipped. An attempted

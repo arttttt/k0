@@ -44,7 +44,9 @@ make MODULES= ZIMAGE=/path/to/zImage
 ```
 
 The optional [boot logo](tools/mocha/README.md#boot-logo) pulls in
-`display`. It needs ImageMagick 7 on the build host. Set `K0_LOGO` to
+`display`. It shows the k0 version at the bottom center and adds the short
+commit ID when built with Make in a Git checkout. The build host needs
+ImageMagick 7 and DejaVu Sans Mono. Set `K0_LOGO` to
 a local SVG or PNG to replace [the default](assets/k0.svg). Request
 `--logo` when packaging a test image. This requires an active panel.
 
