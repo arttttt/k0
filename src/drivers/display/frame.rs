@@ -14,12 +14,14 @@ pub struct Band<'a> {
 }
 
 impl<'a> Frame<'a> {
-    /// Decode top-to-bottom, preserving the caller's background between bands.
+    /// Overlay disjoint bands on a surface prefilled with `background`.
+    /// Validate every run, including those that need no additional stores.
     #[cfg(feature = "logo")]
     pub fn compose(
         width: u16,
         height: u16,
         bands: &[Band<'_>],
+        background: u32,
         output: &'a mut [u32],
     ) -> Option<Self> {
         let stride = usize::from(width);
@@ -29,14 +31,13 @@ impl<'a> Frame<'a> {
         let mut next = 0;
         for band in bands {
             let end = band.top.checked_add(band.height)?;
-            if band.top < next || end > height {
+            if band.height == 0 || band.top < next || end > height {
                 return None;
             }
             let offset = usize::from(band.top) * stride;
-            Frame::decode(
-                width,
-                band.height,
+            Self::paint(
                 band.runs,
+                Some(background),
                 &mut output[offset..usize::from(end) * stride],
             )?;
             next = end;
@@ -76,28 +77,35 @@ impl<'a> Frame<'a> {
     /// Each run is a nonzero little-endian u16 count followed by RGBA.
     pub fn decode(width: u16, height: u16, encoded: &[u8], output: &'a mut [u32]) -> Option<Self> {
         let words = usize::from(width).checked_mul(usize::from(height))?;
-        let (runs, tail) = encoded.as_chunks::<6>();
-        if words == 0 || output.len() != words || !tail.is_empty() {
+        if words == 0 || output.len() != words {
             return None;
         }
-        let mut pixels = &mut *output;
+        Self::paint(encoded, None, output)?;
+        Some(Self {
+            pixels: output,
+            width,
+            height,
+        })
+    }
+
+    fn paint(encoded: &[u8], background: Option<u32>, mut pixels: &mut [u32]) -> Option<()> {
+        let (runs, tail) = encoded.as_chunks::<6>();
+        if !tail.is_empty() {
+            return None;
+        }
         for &[lo, hi, r, g, b, a] in runs {
             let count = usize::from(u16::from_le_bytes([lo, hi]));
             if count == 0 || a != 255 {
                 return None;
             }
             let (run, rest) = pixels.split_at_mut_checked(count)?;
-            run.fill(u32::from_ne_bytes([r, g, b, a]));
+            let color = u32::from_ne_bytes([r, g, b, a]);
+            if Some(color) != background {
+                run.fill(color);
+            }
             pixels = rest;
         }
-        if !pixels.is_empty() {
-            return None;
-        }
-        Some(Self {
-            pixels: output,
-            width,
-            height,
-        })
+        pixels.is_empty().then_some(())
     }
 
     pub(super) fn address(&self) -> Option<u32> {
@@ -121,14 +129,25 @@ mod tests {
             height: 1,
             runs: &[1, 0, 32, 64, 96, 255],
         };
-        assert!(Frame::compose(1, 5, &[row(1), row(3)], &mut out).is_some());
+        assert!(Frame::compose(1, 5, &[row(1), row(3)], background, &mut out).is_some());
         let lit = u32::from_ne_bytes([32, 64, 96, 255]);
         assert_eq!(out, [background, lit, background, lit, background]);
         for top in [0, 1, 5, u16::MAX] {
-            assert!(Frame::compose(1, 5, &[row(1), row(top)], &mut out).is_none());
+            assert!(Frame::compose(1, 5, &[row(1), row(top)], background, &mut out).is_none());
         }
-        assert!(Frame::compose(1, 4, &[row(1)], &mut out).is_none());
-        assert!(Frame::compose(5, 1, &[row(0)], &mut out).is_none());
+        assert!(Frame::compose(1, 4, &[row(1)], background, &mut out).is_none());
+        assert!(Frame::compose(5, 1, &[row(0)], background, &mut out).is_none());
+    }
+
+    #[test]
+    fn background_runs_advance_and_validate_without_writing() {
+        let black = u32::from_ne_bytes([0, 0, 0, 255]);
+        let mut out = [17; 2];
+        let encoded = [1, 0, 0, 0, 0, 255, 1, 0, 1, 2, 3, 255];
+        Frame::paint(&encoded, Some(black), &mut out).unwrap();
+        assert_eq!(out, [17, u32::from_ne_bytes([1, 2, 3, 255])]);
+        assert!(Frame::paint(&[3, 0, 0, 0, 0, 255], Some(black), &mut out).is_none());
+        assert!(Frame::paint(&[2, 0, 0, 0, 0, 0], Some(black), &mut out).is_none());
     }
 
     #[test]

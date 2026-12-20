@@ -45,7 +45,7 @@ pub(super) fn show<R: Registers, T: Timer>(
             },
         ];
         let surface = ram.scratch_words(u32::from(WIDTH) * u32::from(HEIGHT), BLACK)?;
-        Frame::compose(WIDTH, HEIGHT, &bands, surface)
+        Frame::compose(WIDTH, HEIGHT, &bands, BLACK, surface)
     });
     trace.presentation(&report);
     report.stage == 0 || report.restored
