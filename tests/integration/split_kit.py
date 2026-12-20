@@ -12,6 +12,7 @@ from kit_choice import Kit, build, extents, sign, trial_archive, write_kits
 from pack_split import NAMES, pack, public_key, verify
 from probe_image import unpack
 import release
+import normal_boot
 
 
 FILES = ("kit.bin", *NAMES)
@@ -58,6 +59,8 @@ def main(args, tmp):
     write_kits(tmp, kits, split=True)
     write_kits(tmp, kits)
     direct = {kit: kit.probe(tmp, args, split=True) for kit in kits}
+    ordinary = working.probe(tmp, args, split=True, no_probe=True)
+    assert ordinary[2] == direct[working][2]
     inspect = working.probe(tmp, args, split=True, handoff=False)
     legacy = working.probe(tmp, args)
     assert direct[working][2] == direct[trial][2] == inspect[2] == legacy[2]
@@ -134,6 +137,9 @@ def main(args, tmp):
     record.write_bytes(original_record)
 
     disk, blocks = volume()
+    # No archive workspace is mapped for the ordinary split handoff.
+    normal_boot.exercise(tmp, ordinary[0].directory, working.image, disk, "valid", None, split=True)
+    normal_boot.exercise(tmp, ordinary[0].directory, working.image, disk, "io", None, split=True)
     for kit in kits:
         exercise("valid", kit)
         # Re-sign only the sequence. Both records identify the exact same ZIP.

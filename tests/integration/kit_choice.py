@@ -116,12 +116,15 @@ class Kit:
         (folder / "latest.json").write_bytes(manifest)
         (folder / "kernel.zip").write_bytes(archive)
 
-    def probe(self, tmp, args, pinned=True, *, split=False, handoff=True):
+    def probe(self, tmp, args, pinned=True, *, split=False, handoff=True, no_probe=False):
         out = tmp / (self.role if pinned else "unpinned")
         config = tmp / ("split.toml" if split else "kits.toml")
         choice = (["--kits", config, "--select", self.role] if pinned else
                   ["--verify", self.path + "/latest.json", "--boot-source", "APP",
                    self.path + "/kernel.zip", "boot.img"])
+        if no_probe:
+            out /= "ordinary"
+            choice.append("--no-probe")
         if split:
             out /= "direct" if handoff else "inspect"
             choice.append("--split")

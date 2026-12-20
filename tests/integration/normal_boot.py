@@ -1,4 +1,4 @@
-"""Boot the original release with a read-only firmware tree, optionally after a logo."""
+"""Exercise ordinary handoff and compare a combined display and release probe."""
 
 import argparse
 import io
@@ -30,14 +30,14 @@ class BootDisplay(logo.Head):
         return super().read(cpu, off, size, base)
 
 
-def exercise(tmp, pair, image, disk, case, frame):
+def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
     assert b"k0,handoff\0" in tree and b"k0,manifest\0" in tree
     assert (b"k0,display\0" in tree) == (frame is not None)
     for name in (b"k0,probe", b"k0,trace", b"k0,verify"):
-        assert name + b"\0" not in tree
+        assert (name + b"\0" in tree) == marked
     tree = release.chosen_overlay(tmp, tree, initrd, BOOTARGS)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
@@ -62,10 +62,10 @@ def exercise(tmp, pair, image, disk, case, frame):
         size = (len(data) + 4095) & ~4095
         cpu.mem_map(base, size)
         cpu.mem_write(base, data)
-        if base != BASE:
+        if base == USB_INITRD or (base == IN_TREE and not marked):
             cpu.mem_protect(base, size, UC_PROT_READ)
     cpu.mem_map(KERNEL, 0x84961000 - KERNEL)
-    if not halted:
+    if not halted and not split:
         cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)
     cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
@@ -74,7 +74,18 @@ def exercise(tmp, pair, image, disk, case, frame):
     cpu.ctl_exits_enabled(True)
     cpu.ctl_set_exits([embedded, KERNEL, stop])
     cpu.emu_start(BASE, 0, timeout=180_000_000)
-    assert cpu.mem_read(IN_TREE, len(tree)) == tree
+    incoming = cpu.mem_read(IN_TREE, len(tree))
+    stack = cpu.mem_read(embedded - release.STACK, release.STACK)
+    depth = len(stack.lstrip(b"\xa5"))
+    assert 0 < depth <= release.STACK - 64
+    trace = report = nonce = None
+    if marked:
+        nonce = pair.name
+        trace, report = release.check_firmware(tree, incoming, nonce, embedded, len(payload))
+        assert int(trace[38], 16) == 3 and int(trace[39], 16) == 4
+        assert 0 < int(trace[33], 16) <= depth
+    else:
+        assert incoming == tree
     assert cpu.mem_read(embedded, len(kernel)) == kernel
     pc = cpu.reg_read(UC_ARM_REG_PC)
     if frame is not None:
@@ -90,10 +101,11 @@ def exercise(tmp, pair, image, disk, case, frame):
     assert pc == (KERNEL if direct else embedded), (case, hex(pc))
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
     assert cpu.reg_read(UC_ARM_REG_R2) == (TREE if direct else IN_TREE)
-    reads = card.check()
+    reads = card.check(trace)
     if direct:
-        release.check_release(cpu, tmp, image, None, None, True, initrd, release.SHA256, release.PLATFORM)
-    print(f"{case}: PC {pc:#x}, {reads} CMD17, input DTB read-only")
+        release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256, release.PLATFORM)
+    mode = "marked" if marked else "read-only DTB"
+    print(f"{case}: PC {pc:#x}, {reads} CMD17, {mode}, stack watermark {depth}/{release.STACK}")
 
 
 def main(args):
@@ -110,6 +122,8 @@ def main(args):
             frame = raw[896 * 2048:1984 * 2048]
             for case in ("valid", "stuck-restore"):
                 exercise(tmp, args.pair, image, disk, case, frame)
+            if args.marked_pair:
+                exercise(tmp, args.marked_pair, image, disk, "valid", frame, marked=True)
         else:
             for case in ("valid", "io"):
                 exercise(tmp, args.pair, image, disk, case, None)
@@ -123,4 +137,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pair", type=Path)
     parser.add_argument("--logo", type=Path, help="full reference RGBA from tools/logo.py")
+    parser.add_argument("--marked-pair", type=Path, help="also check --logo --handoff with tracing")
     main(parser.parse_args())
