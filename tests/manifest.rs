@@ -17,7 +17,7 @@ fn malformed_envelopes_fail_closed() {
         b"{\"payload\": \"{}\", \"signature\": \"\"}\n",
         &[0xff; 1025],
     ] {
-        assert!(verify(data, &placeholder, DEVICE, SYSTEM).is_none());
+        assert!(verify(data, &placeholder, DEVICE, SYSTEM, None).is_none());
     }
 }
 
@@ -32,8 +32,20 @@ fn original_kernel_1_release() {
     let key: &[u8; 32] = raw.as_slice().try_into().expect("raw public key");
     let envelope = fs::read_to_string(path).unwrap();
     let signed = envelope.as_bytes();
-    let manifest = verify(signed, key, DEVICE, SYSTEM).unwrap();
+    let manifest = verify(signed, key, DEVICE, SYSTEM, None).unwrap();
     assert_eq!(manifest.size, 10_743_146);
+    assert_eq!(
+        verify(
+            signed,
+            key,
+            DEVICE,
+            SYSTEM,
+            Some("7.3.9-smoke-f4277af8b3ed")
+        )
+        .as_ref(),
+        Some(&manifest)
+    );
+    assert!(verify(signed, key, DEVICE, SYSTEM, Some("7.3.9")).is_none());
     assert_eq!(
         manifest.sha256,
         [
@@ -42,15 +54,15 @@ fn original_kernel_1_release() {
             0x78, 0xc2, 0x40, 0x23,
         ]
     );
-    assert!(verify(signed, key, "other", SYSTEM).is_none());
-    assert!(verify(signed, key, DEVICE, "other").is_none());
+    assert!(verify(signed, key, "other", SYSTEM, None).is_none());
+    assert!(verify(signed, key, DEVICE, "other", None).is_none());
 
     // Keep valid Base64 syntax while changing the signature itself.
     let marker = "\"signature\": \"";
     let i = envelope.find(marker).unwrap() + marker.len();
     let mut changed = signed.to_vec();
     changed[i] = if changed[i] == b'A' { b'B' } else { b'A' };
-    assert!(verify(&changed, key, DEVICE, SYSTEM).is_none());
+    assert!(verify(&changed, key, DEVICE, SYSTEM, None).is_none());
 
     for (from, to) in [
         ("10743146", "10743147"),
@@ -66,6 +78,6 @@ fn original_kernel_1_release() {
     ] {
         let changed = envelope.replacen(from, to, 1);
         assert_ne!(changed, envelope);
-        assert!(verify(changed.as_bytes(), key, DEVICE, SYSTEM).is_none());
+        assert!(verify(changed.as_bytes(), key, DEVICE, SYSTEM, None).is_none());
     }
 }

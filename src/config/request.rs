@@ -22,8 +22,17 @@ pub struct PartitionProbe<'a> {
     pub file: Option<FileProbe<'a>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReleaseMode {
+    #[default]
+    Inspect,
+    UsbControl,
+    Kit,
+}
+
 pub struct Verification<'a> {
-    pub handoff: bool,
+    pub mode: ReleaseMode,
+    pub kernel_version: Option<&'a str>,
     pub manifest: &'a str,
     pub archive_sha256: Option<[u8; 32]>,
     pub kit_sha256: Option<[u8; 32]>,
@@ -69,7 +78,8 @@ pub struct Probe<'a> {
 #[derive(Default)]
 struct Fields {
     marker: Option<usize>,
-    handoff: bool,
+    mode: ReleaseMode,
+    kernel_version: Option<Range<usize>>,
     verify: Option<Range<usize>>,
     manifest: Option<Range<usize>>,
     archive_sha256: Option<[u8; 32]>,
@@ -121,10 +131,28 @@ impl Fields {
                 self.plan = Some(offset..offset + data.len());
             }
             b"k0,handoff" => {
-                if !cfg!(feature = "handoff") || self.handoff || data != [0, 0, 0, 1] {
+                if !cfg!(feature = "handoff") || self.mode != ReleaseMode::Inspect {
                     return None;
                 }
-                self.handoff = true;
+                self.mode = match data {
+                    [0, 0, 0, 1] => ReleaseMode::UsbControl,
+                    [0, 0, 0, 2] => ReleaseMode::Kit,
+                    _ => return None,
+                };
+            }
+            b"k0,kernel-version" => {
+                let version = data.strip_suffix(&[0])?;
+                // Match the common version field of both release formats.
+                if self.kernel_version.is_some()
+                    || version.len() > 63
+                    || !version.first()?.is_ascii_alphanumeric()
+                    || !version
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+                {
+                    return None;
+                }
+                self.kernel_version = Some(offset..offset + version.len());
             }
             b"k0,verify" => {
                 if !cfg!(feature = "verify") || self.verify.is_some() || data != [0; 40] {
@@ -273,13 +301,20 @@ impl Fields {
         if self.diagnostic && self.marker.is_none() {
             return Err(Error::Tree);
         }
+        let kit = self.mode == ReleaseMode::Kit;
+        if kit != self.kernel_version.is_some() || (kit && self.archive_sha256.is_none()) {
+            return Err(Error::Tree);
+        }
         if self.manifest.is_some() {
             self.validate_release()?;
-        } else if self.handoff || self.archive_sha256.is_some() || self.verify.is_some() {
+        } else if self.mode != ReleaseMode::Inspect
+            || self.archive_sha256.is_some()
+            || self.verify.is_some()
+        {
             return Err(Error::Tree);
         }
 
-        let boot_logo = self.handoff && self.display == DisplayRequest::Logo;
+        let boot_logo = self.mode != ReleaseMode::Inspect && self.display == DisplayRequest::Logo;
         if self.display != DisplayRequest::Off && !boot_logo {
             if self.trace.is_none() || self.manifest.is_some() || self.stage.is_some() {
                 return Err(Error::Tree);
@@ -298,7 +333,7 @@ impl Fields {
         // An ordinary request must explicitly select handoff. A diagnostic
         // request always has both outputs, even if it also selects handoff.
         match self.marker {
-            None if self.handoff => Ok(()),
+            None if self.mode != ReleaseMode::Inspect => Ok(()),
             Some(_) if self.verify.is_some() && self.trace.is_some() => Ok(()),
             _ => Err(Error::Tree),
         }
@@ -346,6 +381,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         flag,
         verify,
         manifest,
+        version,
         args,
         stage,
         plan,
@@ -363,6 +399,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             fields.marker.map_or(0..0, |pos| pos..pos + 10),
             fields.verify.unwrap_or(0..0),
             fields.manifest.unwrap_or(0..0),
+            fields.kernel_version.unwrap_or(0..0),
             chosen.args.unwrap_or(0..0),
             fields.stage.unwrap_or(0..0),
             fields.plan.unwrap_or(0..0),
@@ -421,7 +458,8 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         None
     } else {
         Some(Verification {
-            handoff: fields.handoff,
+            mode: fields.mode,
+            kernel_version: core::str::from_utf8(version).ok().filter(|s| !s.is_empty()),
             archive_sha256: fields.archive_sha256,
             kit_sha256: fields.kit_sha256,
             manifest,

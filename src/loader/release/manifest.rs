@@ -37,7 +37,12 @@ fn asset(url: &str, sequence: &str) -> Option<()> {
     (valid_host && identifier(owner) && identifier(name)).then_some(())
 }
 
-fn payload(text: &str, device: &str, system: &str) -> Option<Manifest> {
+fn payload(
+    text: &str,
+    device: &str,
+    system: &str,
+    expected_version: Option<&str>,
+) -> Option<Manifest> {
     if !identifier(device) || !identifier(system) {
         return None;
     }
@@ -61,7 +66,10 @@ fn payload(text: &str, device: &str, system: &str) -> Option<Manifest> {
         .split_once(r#"","version":""#)?;
     asset(url, number)?;
     let version = version.strip_suffix(r#""}"#)?;
-    if !identifier(version) || !matches!(size.as_bytes(), [b'1'..=b'9', ..]) {
+    if !identifier(version)
+        || expected_version.is_some_and(|expected| expected != version)
+        || !matches!(size.as_bytes(), [b'1'..=b'9', ..])
+    {
         return None;
     }
     let size = size.parse::<u32>().ok()?;
@@ -86,7 +94,13 @@ fn payload(text: &str, device: &str, system: &str) -> Option<Manifest> {
 
 /// Check the exact signed bytes against the caller's trusted public key.
 /// The legacy envelope is bounded to 1024 bytes including its final newline.
-pub fn verify(envelope: &[u8], key: &[u8; 32], device: &str, system: &str) -> Option<Manifest> {
+pub fn verify(
+    envelope: &[u8],
+    key: &[u8; 32],
+    device: &str,
+    system: &str,
+    expected_version: Option<&str>,
+) -> Option<Manifest> {
     if envelope.len() > 1024 {
         return None;
     }
@@ -119,7 +133,12 @@ pub fn verify(envelope: &[u8], key: &[u8; 32], device: &str, system: &str) -> Op
         len += 1;
     }
     let message = &bytes[..len];
-    let manifest = payload(core::str::from_utf8(message).ok()?, device, system)?;
+    let manifest = payload(
+        core::str::from_utf8(message).ok()?,
+        device,
+        system,
+        expected_version,
+    )?;
     VerifyingKey::from_bytes(key)
         .ok()?
         .verify_strict(message, &Signature::from_bytes(&signature))
@@ -147,7 +166,7 @@ mod tests {
     fn canonical_fields_and_size_limits() {
         for size in [1, 123, 20 * 1024 * 1024] {
             let text = SAMPLE.replace("123", &std::format!("{size}"));
-            let manifest = payload(&text, "board", "os-v1").unwrap();
+            let manifest = payload(&text, "board", "os-v1", None).unwrap();
             assert_eq!(manifest.size, size);
             assert_eq!(manifest.sha256, [0xab; 32]);
         }
@@ -161,7 +180,7 @@ mod tests {
             "20971521",
             "4294967296",
         ] {
-            assert!(payload(&SAMPLE.replace("123", size), "board", "os-v1").is_none());
+            assert!(payload(&SAMPLE.replace("123", size), "board", "os-v1", None).is_none());
         }
     }
 
@@ -180,7 +199,7 @@ mod tests {
             let text = SAMPLE
                 .replace(r#""sequence":1"#, &std::format!(r#""sequence":{number}"#))
                 .replace("kernel-1/", &std::format!("kernel-{number}/"));
-            let parsed = payload(&text, "board", "os-v1");
+            let parsed = payload(&text, "board", "os-v1", None);
             if matches!(number, "2" | "137" | "2147483647") {
                 assert_eq!(parsed.unwrap().sequence, number.parse::<u32>().unwrap());
             } else {
@@ -191,8 +210,8 @@ mod tests {
 
     #[test]
     fn reject_other_releases_and_noncanonical_payloads() {
-        assert!(payload(SAMPLE, "other", "os-v1").is_none());
-        assert!(payload(SAMPLE, "board", "os-v2").is_none());
+        assert!(payload(SAMPLE, "other", "os-v1", None).is_none());
+        assert!(payload(SAMPLE, "board", "os-v2", None).is_none());
         for (from, to) in [
             ("\"kernel\"", "\"system\""),
             ("\"*\"", "\"other\""),
@@ -210,7 +229,7 @@ mod tests {
             ("123", " 123"),
         ] {
             let text = SAMPLE.replace(from, to);
-            assert!(payload(&text, "board", "os-v1").is_none(), "{text}");
+            assert!(payload(&text, "board", "os-v1", None).is_none(), "{text}");
         }
     }
 }

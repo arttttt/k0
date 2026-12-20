@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use k0::config::request::parse;
+use k0::config::request::{ReleaseMode, parse};
 
 fn tree(properties: &[(&str, &[u8])]) -> Vec<u8> {
     let mut blob = vec![0; 56];
@@ -212,7 +212,7 @@ fn archive_pin_requires_a_single_digest_and_verification() {
     if cfg!(feature = "verify") {
         let v = parse(&mut blob).unwrap().verification.unwrap();
         assert_eq!(v.archive_sha256, Some([0x73; 32]));
-        assert!(!v.handoff);
+        assert_eq!(v.mode, ReleaseMode::Inspect);
     } else {
         assert!(parse(&mut blob).is_err());
     }
@@ -390,7 +390,7 @@ fn unmarked_release_still_requires_explicit_handoff_and_compiled_features() {
         if cfg!(feature = "handoff") && (display == 0 || (display == 3 && cfg!(feature = "logo"))) {
             let inputs = result.unwrap();
             let request = inputs.verification.unwrap();
-            assert!(request.handoff);
+            assert_eq!(request.mode, ReleaseMode::UsbControl);
             assert_eq!(request.bootargs, Some("quiet"));
             assert!(inputs.probe.marker.is_none());
             assert!(inputs.probe.trace.is_none());
@@ -420,6 +420,54 @@ fn unmarked_split_still_needs_both_pins() {
             parse(&mut blob).is_ok(),
             cfg!(all(feature = "split", feature = "handoff")) && pins.len() == 2
         );
+        assert_eq!(blob, before);
+    }
+}
+
+#[test]
+fn kit_handoff_requires_a_pinned_archive_and_one_kernel_version() {
+    let source = (SOURCE, b"APP\0/kernel.zip\0boot.img\0".as_slice());
+    let manifest = ("k0,manifest", b"/latest.json\0".as_slice());
+    let pin = ("k0,archive-sha256", [1; 32].as_slice());
+    let version = ("k0,kernel-version", b"7.3.9-smoke\0".as_slice());
+    let kit = ("k0,handoff", [0, 0, 0, 2].as_slice());
+    let mut too_long = [b'a'; 65];
+    too_long[64] = 0;
+    let usb = ("k0,handoff", [0, 0, 0, 1].as_slice());
+    let mut blob = tree(&[source, manifest, version, kit, pin]);
+    let before = blob.clone();
+    if cfg!(feature = "handoff") {
+        let v = parse(&mut blob).unwrap().verification.unwrap();
+        assert_eq!(v.mode, ReleaseMode::Kit);
+        assert_eq!(v.kernel_version, Some("7.3.9-smoke"));
+    } else {
+        assert!(parse(&mut blob).is_err());
+    }
+    assert_eq!(blob, before);
+    for mut blob in [
+        tree(&[source, manifest, kit, pin]),
+        tree(&[source, manifest, kit, version]),
+        tree(&[source, manifest, usb, pin, version]),
+        tree(&[source, manifest, kit, usb, pin, version]),
+        tree(&[source, manifest, kit, pin, version, version]),
+        tree(&[source, manifest, kit, pin, (version.0, b"\0")]),
+        tree(&[source, manifest, kit, pin, (version.0, b"a\0b\0")]),
+        tree(&[source, manifest, kit, pin, (version.0, b"bad version\0")]),
+        tree(&[source, manifest, kit, pin, (version.0, b"7.3.9")]),
+        tree(&[source, manifest, kit, pin, (version.0, &too_long)]),
+        tree(&[source, manifest, (kit.0, &[0, 0, 0, 3]), pin, version]),
+        tree(&[
+            MARKER,
+            ("k0,trace", &[0; 361]),
+            ("k0,verify", &[0; 40]),
+            source,
+            manifest,
+            pin,
+            version,
+        ]),
+    ] {
+        let before = blob.clone();
+        assert!(parse(&mut blob).is_err());
         assert_eq!(blob, before);
     }
 }

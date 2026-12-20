@@ -310,7 +310,10 @@ def main():
     parser.add_argument("--kits", type=Path, help="trusted TOML file describing a pair of signed kits")
     parser.add_argument("--select", choices=("working", "trial"), help="select one kit from --kits")
     parser.add_argument("--split", action="store_true", help="use a signed kit.bin and three sibling files")
-    parser.add_argument("--handoff", action="store_true", help="enter the verified kernel with the USB test initramfs")
+    entry = parser.add_mutually_exclusive_group()
+    entry.add_argument("--handoff", action="store_true", help="enter the verified kernel with the USB test initramfs")
+    entry.add_argument("--kit-handoff", metavar="VERSION",
+                       help="enter a pinned kit with its own initramfs and this signed kernel version")
     parser.add_argument("--release-control", type=Path, metavar="DIRECTORY",
                         help="also package the signed kernel-1 with the same temporary ACM initramfs")
     parser.add_argument("--acm", action="store_true", help="configure a temporary ACM gadget if g_serial is absent")
@@ -324,6 +327,12 @@ def main():
     parser.add_argument("--display-info", action="store_true", help="inspect active window A and address translation")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
     args = parser.parse_args()
+    if args.kit_handoff is not None:
+        if not args.kits or not args.select:
+            parser.error("--kit-handoff requires --kits and --select")
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", args.kit_handoff):
+            parser.error("invalid kernel version for --kit-handoff")
+        args.handoff = True
     combined = args.logo and args.handoff
     if args.no_probe and (args.trace or args.entry_map or args.release_control or args.read_emmc
                           or args.partition or args.stage or args.display or args.display_info
@@ -433,7 +442,10 @@ def main():
         if kit_pin is not None:
             extra += b'k0,kit-sha256 = [' + kit_pin.hex(" ").encode("ascii") + b'];'
             print(f"kit_sha256={kit_pin.hex()}")
-        if args.handoff:
+        if args.kit_handoff is not None:
+            extra += b'k0,handoff = <2>;'
+            extra += b'k0,kernel-version = "' + args.kit_handoff.encode("ascii") + b'";'
+        elif args.handoff:
             extra += b'k0,handoff = <1>;'
         if args.verify and not args.no_probe:
             extra += b'k0,verify = [' + b'00 ' * 40 + b'];'

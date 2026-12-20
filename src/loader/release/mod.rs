@@ -18,6 +18,7 @@ pub struct Policy<'a> {
     pub device: &'a str,
     pub system: &'a str,
     pub archive_sha256: Option<[u8; 32]>,
+    pub kernel_version: Option<&'a str>,
 }
 
 /// Only fetch constructs this object. Its archive is still unverified.
@@ -54,8 +55,13 @@ pub fn fetch<'a, D: ReadBlocks>(
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
         Err(_) => return Ok(None),
     };
-    let Some(signed) = manifest::verify(&envelope[..len], policy.key, policy.device, policy.system)
-    else {
+    let Some(signed) = manifest::verify(
+        &envelope[..len],
+        policy.key,
+        policy.device,
+        policy.system,
+        policy.kernel_version,
+    ) else {
         return Ok(None);
     };
     // A named kit is pinned by the trusted request, even if the other

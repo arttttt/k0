@@ -67,6 +67,12 @@ sha256 = "{'bb' * 32}"
     config.write_text(template)
     check(work, request)
     check(work, [*kits, "--select", "trial", "--handoff"])
+    full = ["--kit-handoff", "7.3.9-smoke"]
+    check(work, full, "requires --kits and --select")
+    check(work, [*request, "--handoff", *full], "not allowed with argument")
+    for bad in ("", "bad version", "a" * 64, ".1", '1";'):
+        check(work, [*request, "--kit-handoff", bad], "invalid kernel version")
+    check(work, [*request, *full, "--no-probe"])
 
 
 def main(zimage):

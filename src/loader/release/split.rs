@@ -39,12 +39,16 @@ fn string(field: &[u8]) -> Option<&str> {
 fn parse<'a>(data: &'a [u8; 448], policy: &Policy<'_>) -> Option<Header<'a>> {
     let sequence = u32::from_le_bytes(data[8..12].try_into().ok()?);
     let archive = policy.archive_sha256?;
+    let version = string(&data[84..148])?;
     if &data[..8] != b"K0KIT\0\x01\0"
         || !(1..=i32::MAX as u32).contains(&sequence)
         || data[12..20] != [0; 8]
         || string(&data[20..52])? != policy.device
         || string(&data[52..84])? != policy.system
-        || !manifest::identifier(string(&data[84..148])?)
+        || !manifest::identifier(version)
+        || policy
+            .kernel_version
+            .is_some_and(|expected| version != expected)
         || data[276..308] != archive
         || data[308..340] == [0; 32]
     {
@@ -184,6 +188,7 @@ mod tests {
             device: "board",
             system: "os",
             archive_sha256: Some([1; 32]),
+            kernel_version: None,
         }
     }
 

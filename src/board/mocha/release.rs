@@ -1,11 +1,11 @@
-//! Only a verified release may replace the embedded kernel and tree.
+//! Select Linux inputs only after authenticating the complete release.
 use super::{args, emmc::Emmc, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
 use k0::{
     boot::buffers::Buffers,
     config::{
-        request::{MARKER, Verification},
+        request::{MARKER, ReleaseMode, Verification},
         source::BootSource,
     },
     drivers::{Timer, mmc::tegra::Port},
@@ -65,6 +65,7 @@ impl Job<'_, '_> {
             device: "mocha",
             system: "smokemainline-armhf-v1",
             archive_sha256: self.request.archive_sha256,
+            kernel_version: self.request.kernel_version,
         };
         let start;
         let expired = |since| timer.now().wrapping_sub(since) >= 120_000_000;
@@ -113,14 +114,12 @@ impl Job<'_, '_> {
                 .ok_or(Failure::Verify)?
         };
         let buffers = &mut prepared.buffers;
-        let [_, rd, dt] = buffers.starts;
-        // The current handoff profile keeps the trusted firmware initramfs.
-        let initrd = if self.request.handoff {
-            (self.initrd.start == 0x8200_0000 && self.initrd.end <= 0x8340_0000)
-                .then_some(self.initrd)
-        } else {
-            rd.checked_add(buffers.parts[1].len() as u32)
-                .map(|end| rd..end)
+        let [kernel, _, dt] = buffers.starts;
+        let initrd = match self.request.mode {
+            ReleaseMode::Inspect | ReleaseMode::Kit => buffers.ramdisk(),
+            ReleaseMode::UsbControl => (self.initrd.start == 0x8200_0000
+                && self.initrd.end <= 0x8340_0000)
+                .then_some(self.initrd),
         };
         let mut command = [0; 512];
         let edited = args::compose(prepared.command, firmware, &mut command)
@@ -135,10 +134,8 @@ impl Job<'_, '_> {
             return Err(Failure::PrepareTree);
         };
         Ok(Checked {
-            target: self.request.handoff.then_some(Target {
-                kernel: buffers.starts[0],
-                tree: dt,
-            }),
+            target: (self.request.mode != ReleaseMode::Inspect)
+                .then_some(Target { kernel, tree: dt }),
             digest: prepared.digest,
             tree: dt,
             length: len as u32,
