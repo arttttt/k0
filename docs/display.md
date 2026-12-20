@@ -128,8 +128,10 @@ used the USB console kernel `7.3.9-smoke-c2de5df13fb4`. Its build manifest
 includes the DSI handoff and Sharp power patches linked below. The earlier
 kernel `7.3.9-smoke-28aeac512d33` lacked both. During the earlier test
 the firmware logo returned after k0, then the panel appeared gray despite
-Linux reporting an enabled connector. Check the visible console after
-handoff separately from the controller state.
+Linux reporting an enabled connector. With the newer kernel, the observer
+confirmed visible Linux console text both on direct boot and after the
+k0 logo. The comparison does not isolate a particular patch. The old
+direct boot and the new register snapshot run have USB traces only.
 
 [Command preparation](../src/drivers/display/tegra/clocks.rs) still
 requires both LP clocks from PLLP at 68 MHz. Its target for two four-lane
