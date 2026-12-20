@@ -18,16 +18,19 @@ order in which the boot code runs.
 ```text
 binary
   board             → hardware public API, library
-  hardware/arch     → board::start, hardware/entry, boot
-  hardware/entry    → boot, linux, loader::stage::Buffers (stage)
+  hardware/arch     → board::{start, Destination}, board::STAGING (stage or logo),
+                      hardware/entry, boot
+  hardware/entry    → boot, linux, loader::stage::Buffers (stage),
+                      hardware/arch::fill_words (logo)
   hardware/soc      → hardware/entry, driver interfaces, linux device tree reader
 
 library
   probe             → drivers, storage, fs, formats::{zip, android}, linux
-  drivers/mmc       → drivers::{Registers, Timer}, storage::ReadBlocks
+  drivers/mmc       → drivers::{Registers, Timer}, storage::{Block, ReadBlocks}
   drivers/display   → drivers::{Registers, Timer}, drivers/power
   drivers/gpio      → drivers::Registers
   drivers/i2c       → drivers::{Registers, Timer}
+  drivers/power     → drivers::Timer
   drivers/pmic      → drivers::Timer, drivers/i2c
   drivers/backlight → drivers::Timer, drivers/i2c
   linux             → boot, config::source, fs::valid_path (when enabled)
