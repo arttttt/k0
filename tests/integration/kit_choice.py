@@ -103,7 +103,7 @@ class Kit:
         return tmp / "root" / self.path.lstrip("/")
 
     def record_digest(self, tmp):
-        record = (self.folder(tmp) / "kit.bin").read_bytes()
+        record = (self.folder(tmp) / "kernel-manifest.bin").read_bytes()
         assert len(record) == 512
         return hashlib.sha256(record).digest()
 

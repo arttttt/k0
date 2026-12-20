@@ -50,7 +50,7 @@ def dev_image(tmp, key, kit):
     image = bytearray(repack(kit.image, kernel, tree))
     image[64:576] = field(command, 512)
     folder = kit.folder(tmp)
-    descriptor = folder / "kit.bin"
+    descriptor = folder / "kernel-manifest.bin"
     header = bytearray(descriptor.read_bytes()[:448])
     header[148:276] = field(command, 128)
     # Bind this synthetic release to the changed image, not the public ZIP.
@@ -85,7 +85,7 @@ def run(tmp, control):
     key = public_key(signer)
     payload = (tmp / "out/mocha/k0.bin").read_bytes()
     root = tmp / "root"
-    path = root / "kernels/plan.bin"
+    path = root / "kernels/boot-plan.bin"
     plan = encode(root, signer, 1, "APP", working.path)
     path.write_bytes(plan)
     check_profiles(tmp, control, payload, working.image, plan,
@@ -212,7 +212,7 @@ def run(tmp, control):
     boot(torn, 1, 6)
     boot((confirmed, fresh), 1, 6)
     boot(initial, 1, 6, patch=(1024+4, struct.pack("<I", SIZE//4096)))
-    desc = (trial.folder(tmp) / "kit.bin").read_bytes()
+    desc = (trial.folder(tmp) / "kernel-manifest.bin").read_bytes()
     assert disk.count(desc) == 1
     boot(initial, 1, 4, patch=(disk.index(desc), b"X"))
     print("APP tail, watchdog, fallback and confirmation passed", flush=True)

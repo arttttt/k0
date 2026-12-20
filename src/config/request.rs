@@ -532,7 +532,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         Some(boot_source(source).ok_or(Error::Tree)?)
     };
     // A verified standalone source requires both pins. Archive requests
-    // and ordinary file probes cannot consume a kit.bin digest.
+    // and ordinary file probes cannot consume a kernel-manifest.bin digest.
     if fields.signed_plan
         && source
             .as_ref()

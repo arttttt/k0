@@ -31,7 +31,7 @@ def boot_result(plan, role, reason, embedded, dev=False):
     return bytes(out)
 
 
-REQUEST = ('k0,signed-plan; k0,boot-source = "APP", "/kernels/plan.bin"; k0,handoff = <2>;'
+REQUEST = ('k0,signed-plan; k0,boot-source = "APP", "/kernels/boot-plan.bin"; k0,handoff = <2>;'
            + 'k0,boot-result = [' + '00 ' * 128 + '];')
 
 
@@ -45,7 +45,7 @@ def check_plans(tmp, control, key, working, trial):
     payload = (tmp / "out/mocha/k0.bin").read_bytes()
     (pair / "k0.img").write_bytes(repack(base, payload, tree))
     root = tmp / "root"
-    plan = root / "kernels/plan.bin"
+    plan = root / "kernels/boot-plan.bin"
     marker = plan.with_suffix(".bin.working")
     first = encode(root, key, 1, "APP", working.path)
     both = encode(root, key, 2, "APP", working.path, trial.path)
@@ -77,7 +77,7 @@ def check_plans(tmp, control, key, working, trial):
             return
         other = working if chosen is trial else trial
         if other.folder(tmp).exists():
-            for item in ("", "/zImage", "/kit.bin", "/initramfs.cpio.gz", "/board.dtb"):
+            for item in ("", "/zImage", "/kernel-manifest.bin", "/initramfs.cpio.gz", "/board.dtb"):
                 assert reads.isdisjoint(extents(tmp, other.path + item))
 
     publish(plan, both)
@@ -99,16 +99,16 @@ def check_plans(tmp, control, key, working, trial):
     for bad in (both[:-1], both + b"\0", both[:-1] + bytes([both[-1] ^ 1])):
         publish(plan, bad)
         boot(working, "bad-plan")
-    for start, data in ((6, b"\x02"), (8, bytes(8)), (88, b"UDA"), (128, b"/../"),
+    for start, data in ((6, b"\x03"), (8, bytes(8)), (88, b"UDA"), (128, b"/../"),
                         (320, both[128:320]), (448, bytes(32))):
         body = bytearray(both[:512])
         body[start:start + len(data)] = data
         publish(plan, body + sign(key, body))
         boot(working, "bad-fields")
     publish(plan, both)
-    desc = original / "kit.bin"
+    desc = original / "kernel-manifest.bin"
     saved = desc.read_bytes()
-    saved_working = (working.folder(tmp) / "kit.bin").read_bytes()
+    saved_working = (working.folder(tmp) / "kernel-manifest.bin").read_bytes()
     desc.write_bytes(saved_working)
     boot(working, reason=4)
     marker.write_bytes(b"working\n")
@@ -120,7 +120,7 @@ def check_plans(tmp, control, key, working, trial):
     valid = tree_file.read_bytes()
     tree_file.write_bytes(valid[:-1] + bytes([valid[-1] ^ 1]))
     boot(working, reason=4)
-    other = working.folder(tmp) / "kit.bin"
+    other = working.folder(tmp) / "kernel-manifest.bin"
     other.unlink()
     boot(working, "both-invalid", reason=5)
     other.write_bytes(saved_working)
@@ -150,6 +150,35 @@ def check_plans(tmp, control, key, working, trial):
     (pair / "k0.img").write_bytes(repack(base, payload, changed))
     normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
                          "valid", None, split=True, full=True, label="OS-B")
+    # New requests carry the plan's medium and exact label even on fallback.
+    request += ' k0,boot-result = [' + '00 ' * 176 + '];'
+    changed = overlay(unpack(base)[2], request)
+    (pair / "control.img").write_bytes(repack(base, kernel, changed))
+    (pair / "k0.img").write_bytes(repack(base, payload, changed))
+
+    def check_v2(signed, role, reason):
+        expected = bytearray(boot_result(signed, role, reason, kernel))
+        expected[4] = 2
+        expected.extend(bytes([1, 4]) + b"OS-B" + bytes(42))
+        normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
+                             "valid" if role else "bad-manifest", None, split=True, full=True,
+                             label="OS-B", result=bytes(expected))
+        from k0br import decode, explain
+        assert "eMMC OS-B" in explain(decode(expected))
+
+    signed = other.read_bytes()
+    check_v2(signed, 1, 0)
+    # A missing v2 manifest may not fall through to an authentic v1 filename.
+    current = working.folder(tmp) / "kernel-manifest.bin"
+    previous = current.with_name("kit.bin")
+    current.rename(previous)
+    check_v2(signed, 0, 5)
+    old_plan = encode(root, key, 6, "OS-B", working.path, legacy=True)
+    publish(other, old_plan)
+    check_v2(old_plan, 1, 0)
+    previous.rename(current)
+    check_v2(old_plan, 0, 5)
     other.unlink()
+    print("K0BR v2, embedded fallback and both signed manifest layouts verified", flush=True)
     print("OS-B /boot/next handoff verified without K0BR", flush=True)
     print("Signed plan, manual override and rejected substitutions verified", flush=True)

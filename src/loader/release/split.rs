@@ -10,6 +10,8 @@ use crate::{
 use ed25519_dalek::{Signature, VerifyingKey};
 
 const KERNEL: &str = "/zImage";
+pub(super) const MANIFEST: &str = "/kernel-manifest.bin";
+pub(super) const LEGACY_MANIFEST: &str = "/kit.bin";
 
 struct Header<'a> {
     command: &'a str,
@@ -125,7 +127,12 @@ pub fn fetch<'a, D: ReadBlocks>(
     let Some(dir) = source.path().strip_suffix(KERNEL) else {
         return Ok(None);
     };
-    if source.member().is_some() || path.strip_suffix("/kit.bin") != Some(dir) {
+    if source.member().is_some()
+        || path
+            .strip_suffix(MANIFEST)
+            .or_else(|| path.strip_suffix(LEGACY_MANIFEST))
+            != Some(dir)
+    {
         return Ok(None);
     }
     let mut part = match gpt::open(disk, source.partition()) {

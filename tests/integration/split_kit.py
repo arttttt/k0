@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/mocha"))
 from release_control import check_kernel
 
 
-FILES = ("kit.bin", *NAMES)
+FILES = ("kernel-manifest.bin", *NAMES)
 
 
 def signed_record(tmp, key, header):
@@ -35,13 +35,13 @@ def install_trial(tmp, key, working, trial):
     # package stay identical. Rebuild all section descriptors from its boot.img.
     folder = trial.folder(tmp)
     folder.mkdir()
-    header = bytearray((working.folder(tmp) / "kit.bin").read_bytes()[:448])
+    header = bytearray((working.folder(tmp) / "kernel-manifest.bin").read_bytes()[:448])
     struct.pack_into("<I", header, 8, 2)
     header[276:308] = bytes.fromhex(trial.digest)
     for i, (name, data) in enumerate(zip(NAMES, unpack(trial.image), strict=True)):
         (folder / name).write_bytes(data)
         struct.pack_into("<I32s", header, 340 + 36 * i, len(data), hashlib.sha256(data).digest())
-    (folder / "kit.bin").write_bytes(signed_record(tmp, key, header))
+    (folder / "kernel-manifest.bin").write_bytes(signed_record(tmp, key, header))
 
 
 def prepare_kits(tmp, build_dir):
@@ -116,7 +116,7 @@ def main(args, tmp):
             tree = tree.replace(digest, bytes.fromhex(other.digest))
         if rebind:
             # Only change the requested record digest, leaving the ZIP pin alone.
-            pos = position(chosen, "kit.bin")
+            pos = position(chosen, "kernel-manifest.bin")
             current = hashlib.sha256(disk[pos:pos + 512]).digest()
             previous = chosen.record_digest(tmp)
             assert current != previous and tree.count(previous) == 1
@@ -132,7 +132,7 @@ def main(args, tmp):
         assert accessed.isdisjoint(set().union(*blocks[other].values())), (case, other.role)
         files = blocks[chosen]
         if not split:
-            assert reads.isdisjoint(files["kit.bin"])
+            assert reads.isdisjoint(files["kernel-manifest.bin"])
             if case == "wrong-version":
                 assert reads.isdisjoint(files["kernel.zip"])
             else:
@@ -143,7 +143,7 @@ def main(args, tmp):
             for sibling in FILES:
                 if sibling != name:
                     assert opened.isdisjoint(files.get(sibling, set())), (case, name, sibling)
-            if name == "kit.bin" and case in ("missing-kit", "empty-kit", "long-kit"):
+            if name == "kernel-manifest.bin" and case in ("missing-kit", "empty-kit", "long-kit"):
                 assert opened.isdisjoint(files.get(name, set()))
             elif name == "board.dtb" and case in ("missing-tree", "short-tree"):
                 assert opened.isdisjoint(files.get(name, set()))
@@ -154,7 +154,7 @@ def main(args, tmp):
 
     # A valid 512-byte prefix cannot authorize a larger file. Only the
     # truncated case reaches the record's data block before rejection.
-    record = folder / "kit.bin"
+    record = folder / "kernel-manifest.bin"
     original_record = record.read_bytes()
     record.unlink()
     disk, blocks = volume()
@@ -196,9 +196,9 @@ def main(args, tmp):
     for kit in kits:
         exercise("valid", kit)
         # Re-sign only the sequence. Both records identify the exact same ZIP.
-        pos = position(kit, "kit.bin")
+        pos = position(kit, "kernel-manifest.bin")
         saved = disk[pos:pos + 512]
-        assert saved == (kit.folder(tmp) / "kit.bin").read_bytes()
+        assert saved == (kit.folder(tmp) / "kernel-manifest.bin").read_bytes()
         header = saved[:448]
         struct.pack_into("<I", header, 8, 3)
         disk[pos:pos + 512] = signed_record(tmp, key, header)
@@ -216,7 +216,7 @@ def main(args, tmp):
     exercise("rejected-args", raw=release.BOOTARGS.replace(b"serialno=TEST", b"serialno=---"))
 
     # Rebind corrupted headers so the signature and device checks still run.
-    pos = position(working, "kit.bin")
+    pos = position(working, "kernel-manifest.bin")
     saved = disk[pos:pos + 512]
     for offset in (511, 308):  # Signature, signed module hash.
         disk[pos + offset] ^= 1

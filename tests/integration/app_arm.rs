@@ -154,7 +154,7 @@ pub extern "C" fn simulate_trial(
     let (label, path) = if other {
         (OTHER_LABEL, "/boot/next")
     } else {
-        (MOCHA_LABEL, "/kernels/plan.bin")
+        (MOCHA_LABEL, "/kernels/boot-plan.bin")
     };
     let ms = match op {
         OTHER_PORT | OTHER_CONFIRM | NO_REPORT => OTHER_PERIOD_MS,
@@ -186,7 +186,7 @@ pub extern "C" fn simulate_trial(
     let mut report = if op == NO_REPORT {
         Report::disabled(Profile::Dev)
     } else {
-        let legacy = BootSource::new(MOCHA_LABEL, "/kernels/plan.bin", None).unwrap();
+        let legacy = BootSource::new(MOCHA_LABEL, "/kernels/boot-plan.bin", None).unwrap();
         Report::for_source(Profile::Dev, V1_SIZE, Medium::Emmc, &legacy).unwrap()
     };
     let mut control = AppTail {

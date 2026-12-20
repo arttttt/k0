@@ -15,7 +15,7 @@ def fixed(text, width):
     return text.encode("ascii").ljust(width, b"\0")
 
 
-def slot(root, name, key, work):
+def slot(root, name, key, work, manifest):
     parts = name.split("/")
     if not name.startswith("/") or len(name) >= 64 or len(parts) > 8:
         raise ValueError("invalid kit path")
@@ -24,7 +24,7 @@ def slot(root, name, key, work):
     folder = (root / name[1:]).resolve()
     if not folder.is_relative_to(root.resolve()):
         raise ValueError("kit outside the input root")
-    raw = (folder / "kit.bin").read_bytes()
+    raw = (folder / manifest).read_bytes()
     if len(raw) != 512 or raw[:8] != b"K0KIT\0\x01\0":
         raise ValueError("invalid kit")
     (work / "record").write_bytes(raw[:448])
@@ -45,22 +45,23 @@ def slot(root, name, key, work):
     return raw[20:84], entry
 
 
-def encode(root, key, generation, partition, working, trial=None, limit=0):
+def encode(root, key, generation, partition, working, trial=None, limit=0, *, legacy=False):
+    version, manifest = (1, "kit.bin") if legacy else (2, "kernel-manifest.bin")
     if not 0 < generation < 1 << 64 or not 0 <= limit < 256 or (limit and not trial):
         raise ValueError("invalid generation or trial limit")
     if len(partition) > 36:
         raise ValueError("partition name too long")
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
-        profile, stable = slot(root, working, key, work)
+        profile, stable = slot(root, working, key, work, manifest)
         candidate = bytes(192)
         if trial:
-            target, candidate = slot(root, trial, key, work)
+            target, candidate = slot(root, trial, key, work, manifest)
             if (profile != target or trial == working or stable[128:160] == candidate[128:160]
                     or stable[160:] == candidate[160:]):
                 raise ValueError("incompatible or duplicate kits")
         mode = 2 if limit else int(trial is not None)
-        body = (struct.pack("<8sQBB6x", b"K0PLAN\x01\0", generation, mode, limit)
+        body = (struct.pack("<8sQBB6x", b"K0PLAN" + bytes((version, 0)), generation, mode, limit)
                 + profile + fixed(partition, 40) + stable + candidate)
         (work / "body").write_bytes(body)
         sig = subprocess.check_output(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key,
@@ -98,6 +99,7 @@ if __name__ == "__main__":
     parser.add_argument("--generation", required=True, type=int)
     parser.add_argument("--partition", required=True)
     parser.add_argument("--working", required=True)
+    parser.add_argument("--legacy", action="store_true", help="sign a v1 plan for kit.bin directories")
     parser.add_argument("--trial")
     parser.add_argument("--limit", type=int, default=0)
     args = vars(parser.parse_args())

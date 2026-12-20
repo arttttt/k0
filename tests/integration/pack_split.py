@@ -99,7 +99,7 @@ def pack(directory: Path, archive: bytes, manifest: bytes, key: Path) -> None:
     directory.mkdir(parents=True)
     for name, data in zip(NAMES, parts):
         (directory / name).write_bytes(data)
-    (directory / "kit.bin").write_bytes(header + signature)
+    (directory / "kernel-manifest.bin").write_bytes(header + signature)
 
 
 def main():
@@ -118,7 +118,7 @@ def main():
         out.mkdir(parents=True)
         (out / "test-public.raw").write_bytes(public_key(key))
         shutil.copytree(tmp / "kit", out / "kit")
-    record = (out / "kit" / "kit.bin").read_bytes()
+    record = (out / "kit" / "kernel-manifest.bin").read_bytes()
     print(f"Verified test kit in {out / 'kit'} with public key {out / 'test-public.raw'}")
     print(f'sha256 = "{ZIP_SHA256}"')
     print(f'kit_sha256 = "{hashlib.sha256(record).hexdigest()}"')

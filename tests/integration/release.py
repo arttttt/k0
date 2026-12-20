@@ -63,7 +63,7 @@ def firmware(tmp, tree, initrd, raw, duplicate, kit=KIT, *, split=False):
     tree = chosen_overlay(tmp, tree, initrd, raw, duplicate)
     assert b"k0,boot-source\0" in tree and b"k0,manifest\0" in tree
     source = b"/zImage\0" if split else b"/kernel.zip\0boot.img\0"
-    manifest = b"/kit.bin\0" if split else b"/latest.json\0"
+    manifest = b"/kernel-manifest.bin\0" if split else b"/latest.json\0"
     assert b"APP\0" + kit.encode() + source in tree
     assert kit.encode() + manifest in tree
     assert b"k0,trace\0" in tree and b"-------- " * 40 in tree

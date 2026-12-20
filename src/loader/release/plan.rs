@@ -20,11 +20,12 @@ type Digest = [u8; 32];
 #[derive(Clone, Copy)]
 pub struct Slot<'a> {
     dir: &'a str,
+    manifest: &'static str,
     version: &'a str,
     archive: Digest,
     record: Digest,
 }
-fn slot(raw: &[u8]) -> Option<Slot<'_>> {
+fn slot<'a>(raw: &'a [u8], manifest: &'static str) -> Option<Slot<'a>> {
     let dir = split::string(&raw[..64])?;
     let version = split::string(&raw[64..128])?;
     let archive = raw[128..160].try_into().ok()?;
@@ -39,6 +40,7 @@ fn slot(raw: &[u8]) -> Option<Slot<'_>> {
     }
     Some(Slot {
         dir,
+        manifest,
         version,
         archive,
         record,
@@ -52,8 +54,14 @@ struct Plan<'a> {
 
 fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
     let raw = bytes.first_chunk::<SIGNED>()?;
-    if &raw[..8] != b"K0PLAN\x01\0"
-        || raw[8..16] == [0; 8]
+    // The signed layout selects exactly one name. Never probe an alternate
+    // file after a missing, invalid or unreadable manifest.
+    let manifest = match &raw[..8] {
+        b"K0PLAN\x01\0" => split::LEGACY_MANIFEST,
+        b"K0PLAN\x02\0" => split::MANIFEST,
+        _ => return None,
+    };
+    if raw[8..16] == [0; 8]
         || raw[18..24] != [0; 6]
         || split::string(&raw[24..56])? != policy.device
         || split::string(&raw[56..88])? != policy.system
@@ -61,12 +69,12 @@ fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Opt
     {
         return None;
     }
-    let working = slot(&raw[128..320])?;
+    let working = slot(&raw[128..320], manifest)?;
     let trial = &raw[320..];
     let trial = match (raw[16], raw[17]) {
         (0, 0) if trial == [0; 192] => None,
         (mode @ (1 | 2), limit) if (mode == 1) == (limit == 0) => {
-            let candidate = slot(trial)?;
+            let candidate = slot(trial, manifest)?;
             if candidate.dir == working.dir
                 || candidate.archive == working.archive
                 || candidate.record == working.record
@@ -263,7 +271,7 @@ pub fn fetch<'a, D: ReadBlocks>(
     else {
         return Ok(None);
     };
-    let Some(descriptor) = path(&mut manifest, choice.dir, "/kit.bin") else {
+    let Some(descriptor) = path(&mut manifest, choice.dir, choice.manifest) else {
         return Ok(None);
     };
     let pinned = Policy {
@@ -295,11 +303,11 @@ pub(super) fn automatic(
     policy: &Policy<'_>,
     partition: &str,
 ) -> Option<(u64, u8, Digest, Digest)> {
-    verify(raw, policy, partition)?;
+    let verified = verify(raw, policy, partition)?;
     if raw[16] != 2 {
         return None;
     }
-    let trial = slot(&raw[320..SIGNED])?;
+    let trial = verified.trial?;
     Some((
         u64::from_le_bytes(raw[8..16].try_into().ok()?),
         raw[17],

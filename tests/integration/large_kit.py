@@ -27,7 +27,7 @@ def expand(tmp, key, kit):
     assert unpack(image) == (kernel, large, tree)
     folder = kit.folder(tmp)
     (folder / "initramfs.cpio.gz").write_bytes(large)
-    record = folder / "kit.bin"
+    record = folder / "kernel-manifest.bin"
     descriptor = bytearray(record.read_bytes()[:448])
     descriptor[276:308] = sha256(image).digest()
     struct.pack_into("<I32s", descriptor, 376, len(large), sha256(large).digest())
@@ -67,7 +67,7 @@ def run(tmp, control, expire):
     expand(tmp, signer, trial)
     root = tmp / "root"
     plan = encode(root, signer, 1, "APP", working.path, trial.path)
-    (root / "kernels/plan.bin").write_bytes(plan)
+    (root / "kernels/boot-plan.bin").write_bytes(plan)
     damaged = trial.folder(tmp) / "board.dtb"
     data = damaged.read_bytes()
     damaged.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
