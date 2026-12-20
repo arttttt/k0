@@ -53,8 +53,7 @@ class Report(NamedTuple):
 
 def decode(data):
     if len(data) != V1.size:
-        size = str(len(data)) if len(data) < V1.size else "more"
-        raise ValueError(f"expected {V1.size} bytes, got {size}")
+        raise ValueError(f"expected exactly {V1.size} bytes")
     if not any(data):
         raise ValueError("no report (empty k0,boot-result)")
     magic, version, *fields, reserved = V1.unpack(data)
@@ -73,8 +72,14 @@ def decode(data):
         raise ValueError("source and role disagree")
     if r.limit and r.requested != TRIAL:
         raise ValueError("attempt limit without a requested trial")
-    if r.role == TRIAL and r.reason:
-        raise ValueError("trial selected with a fallback reason")
+    # A transport failure ends the session. A state commit failure can
+    # select either working or embedded, depending on media availability.
+    if r.reason in (1, 4, 6, 7, 8, 9):
+        allowed_roles = (WORKING, EMBEDDED) if r.reason == 9 else (WORKING,)
+        if r.requested != TRIAL or r.role not in allowed_roles:
+            raise ValueError("inconsistent trial fallback")
+    elif r.reason and r.role != EMBEDDED:
+        raise ValueError("failure requires embedded Linux")
     if r.requested == 0:
         if r.source != LNX or r.generation or r.limit or any(r.plan_hash + r.requested_hash):
             raise ValueError("inconsistent empty plan")
