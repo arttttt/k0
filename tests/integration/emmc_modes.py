@@ -81,6 +81,8 @@ class FastCard(release.Card):
         cpu.mem_map(mux, 4096)
         cpu.mem_write(misc + drive_gma, struct.pack("<I", 0x00204044))
         inputs = [input_enable | pull_up] * 9
+        if self.name == "io-reset":
+            inputs[0] |= 1 << 8
         if self.name == "wrong-pull":
             inputs[-1] = input_enable
         cpu.mem_write(mux + clock, struct.pack("<10I", input_enable, *inputs))
@@ -112,7 +114,7 @@ class FastCard(release.Card):
             if self.name == "cal-stuck":
                 return CAL_ACTIVE
             self.busy = False
-            self.put(CAL_STATUS, CODES)
+            self.put(CAL_STATUS, 0 if self.name == "invalid-codes" else CODES)
             return CAL_ACTIVE
         return super().read(cpu, off, size, data)
 
@@ -269,10 +271,11 @@ class FastCard(release.Card):
         self.fifo = struct.unpack("<128I", data)
 
     def check(self, trace=None):
-        if self.name == "cal-stuck":
-            assert self.calibrations == 1 and self.busy
+        if self.name in ("cal-stuck", "invalid-codes"):
+            assert self.calibrations == 1 and self.busy == (self.name == "cal-stuck")
             assert not self.bus and not self.sources and self.commands.count(0) == 1
-            assert self.word(0x2c) & 7 == 3
+            if self.busy:
+                assert self.word(0x2c) & 7 == 3
             assert int(trace[16], 16) == CONTROLLER_FAILURE
             assert int(trace[21], 16) == 2 and self.reads == 0
             return self.reads
@@ -454,10 +457,11 @@ def run(tmp, control, rails_only):
     kit_pair(marked, control, tmp / "out/mocha/k0.bin", working,
              working.record_digest(tmp), True, False, True)
     boot("cal-hs200", (WIDTH8, 2, HS), plan)
-    print("Testing stuck calibration")
-    normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
-                         split=True, full=True, marked=True,
-                         model=FastCard(disk, "cal-stuck", None))
+    for fault in ("cal-stuck", "invalid-codes"):
+        print(f"Testing {fault}")
+        normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
+                             split=True, full=True, marked=True,
+                             model=FastCard(disk, fault, None))
     for fault in RESTORE_FAULTS:
         print(f"Testing {fault}")
         normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
@@ -471,6 +475,7 @@ def run(tmp, control, rails_only):
                          model=FastCard(disk, "no-window", (WIDTH8, 1, DDR)))
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
+    boot("io-reset", (0, 0, LEGACY))
     boot("wrong-pull", (0, 0, LEGACY))
     boot("cal-sticky-start", (WIDTH8, 2, HS))
     boot("cal-other", (WIDTH8, 2, HS))
@@ -486,7 +491,7 @@ def run(tmp, control, rails_only):
     for name in ("over-budget", "no-window", "switch-error"):
         boot(name, (WIDTH8, 1, DDR))
     boot("override", (0, 0, LEGACY))
-    boot("no-codes", (0, 0, LEGACY))
+    boot("no-codes", (WIDTH8, 2, HS))
     configure("mmc-ddr-1_8v")
     boot("ddr", (WIDTH8, 1, DDR))
     subprocess.run(["fdtput", "-d", dtb, EMMC, "mmc-hs200-1_8v"], check=True)

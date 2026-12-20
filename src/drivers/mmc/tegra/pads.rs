@@ -87,9 +87,7 @@ impl Pads {
         // An enabled engine may be rerun under the same electrical
         // profile. Do not replace a different owner's settings.
         config & CAL_ENABLE == 0
-            || (config & OFFSETS == profile.0
-                && control & VREF == VREF_DEFAULT
-                && valid_codes(status))
+            || (config & OFFSETS == profile.0 && control & VREF == VREF_DEFAULT)
     }
 
     pub(super) fn prepare(
@@ -191,6 +189,13 @@ impl Pads {
         if io.read(PAD_CONTROL) != old.control {
             return Err(Error::Controller);
         }
+        // Generated codes cannot be written back. An enabled engine must
+        // still be driving a verified result under the original profile.
+        if old.config & CAL_ENABLE != 0
+            && (self.failed.get() || !valid_codes(io.read(AUTO_CAL_STATUS)))
+        {
+            return Err(Error::Controller);
+        }
         self.saved.set(None);
         Ok(())
     }
@@ -210,6 +215,7 @@ mod tests {
         status: Cell<u32>,
         completion: Cell<u32>,
         pulse: Cell<bool>,
+        pulse_on_invalid: Cell<bool>,
         lost: Cell<Option<usize>>,
         writes: Cell<u32>,
     }
@@ -235,7 +241,8 @@ mod tests {
                 AUTO_CAL_CONFIG => {
                     self.config.set(value & !START);
                     if value & START != 0 {
-                        self.pulse.set(self.completion.get() == CODES);
+                        self.pulse
+                            .set(self.completion.get() == CODES || self.pulse_on_invalid.get());
                         self.status.set(self.completion.get());
                     }
                 }
@@ -275,6 +282,23 @@ mod tests {
             assert_eq!(io.config.get(), CAL_ENABLE | OFFSETS_18V);
         }
         assert!(io.writes.get() > 0);
+    }
+
+    #[test]
+    fn invalid_result_cannot_restore_an_enabled_profile() {
+        let io = Bank::default();
+        io.control.set(ORIGINAL);
+        io.config.set(CAL_ENABLE | OFFSETS_18V);
+        io.pulse_on_invalid.set(true);
+        let pads = Pads::default();
+        let profile = Calibration::new(OFFSETS_18V).unwrap();
+        assert_eq!(
+            pads.prepare(&io, &Clock::default(), profile),
+            Err(Error::Controller)
+        );
+        assert_eq!(pads.sample().unwrap()[0], Stage::Codes as u32);
+        assert_eq!(pads.restore(&io), Err(Error::Controller));
+        assert_eq!(pads.restore(&io), Err(Error::Controller));
     }
 
     #[test]

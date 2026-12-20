@@ -46,13 +46,14 @@ impl Bias {
         const PULL: u32 = 3 << 2;
         const TRISTATE: u32 = 1 << 4;
         const INPUT: u32 = 1 << 5;
+        const IO_RESET: u32 = 1 << 8;
         let selection = match self {
             Self::None => 0,
             Self::PullDown => 1 << 2,
             Self::PullUp => 2 << 2,
         };
         // Function zero routes each of these pins to SDMMC4.
-        pin & (FUNCTION | PULL | TRISTATE | INPUT) == INPUT | selection
+        pin & (FUNCTION | PULL | TRISTATE | INPUT | IO_RESET) == INPUT | selection
     }
 }
 
