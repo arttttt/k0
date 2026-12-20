@@ -720,6 +720,17 @@ userspace. The test substitutes the working ramdisk into the trial
 directory, checks fallback and then boots the working selection from
 the same disk.
 
+### Storage recovery
+
+With a plain control image in `K0_CONTROL`, build `handoff split` using
+its exact zImage. This exercises the one-line path through a failed first
+EXT_CSD or GPT read, including a lost reset response and both fallback
+policies. It checks the complete embedded K0BR record or the PMC request.
+
+```sh
+python3 -B tests/integration/storage_recovery.py "$K0_CONTROL" out/mocha/k0.bin
+```
+
 ### Maximum-size signed handoff
 
 With the signed kernel-1 inputs exported, pass an ordinary control
