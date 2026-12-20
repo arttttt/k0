@@ -4,7 +4,6 @@ use crate::drivers::mmc::emmc::{EmmcHost, Limits, Setting, Timing, Width};
 
 #[derive(Clone, Copy)]
 pub struct Slot {
-    pub vendor_clock: u32,
     pub high_speed: bool,
     pub source_hz: u32,
     pub wired: Width,
@@ -154,7 +153,6 @@ mod tests {
     #[test]
     fn dividers_respect_both_card_and_slot_limits() {
         let slot = Slot {
-            vendor_clock: 0,
             high_speed: true,
             source_hz: 51_000_000,
             wired: Width::Eight,

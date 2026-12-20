@@ -40,6 +40,9 @@ impl<const BASE: usize, const SIZE: usize> Registers for Mmio<BASE, SIZE> {
 
 #[cfg(feature = "storage")]
 impl k0::drivers::mmc::sdhci::Port for super::tegra124::Sdmmc4 {
+    fn diagnostic(&self) -> u32 {
+        k0::drivers::mmc::tegra::vendor_clock(self)
+    }
     fn write16(&self, offset: usize, value: u16) {
         self.store(offset, value);
     }
@@ -51,6 +54,9 @@ impl k0::drivers::mmc::sdhci::Port for super::tegra124::Sdmmc4 {
 
 #[cfg(feature = "sd")]
 impl k0::drivers::mmc::sdhci::Port for super::tegra124::Sdmmc3 {
+    fn diagnostic(&self) -> u32 {
+        k0::drivers::mmc::tegra::vendor_clock(self)
+    }
     fn write16(&self, offset: usize, value: u16) {
         self.store(offset, value);
     }

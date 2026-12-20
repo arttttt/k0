@@ -94,7 +94,7 @@ With the [signed fixture variables](#signed-release) set, use the same
 procedure to exercise a boot from eMMC. Replace `PAIR` after packaging.
 
 ```sh
-make MODULES="handoff fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="handoff" ZIMAGE="$BUILD/zImage"
 python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --no-probe \
     --handoff --verify /kernels/kernel-1/latest.json \
     --boot-source APP /kernels/kernel-1/kernel.zip boot.img
@@ -390,11 +390,11 @@ image ID, target compatibility or release signature.
 ### Full member read
 
 Use the paired procedure with the following options. Include the same
-module list in host tests and lint. The default card speed is suitable
-for small probes. Full reads on Mocha need the optional faster clock.
+module list in host tests and lint. The eMMC driver selects the bus
+mode automatically after identification.
 
 ```sh
-make MODULES="ext4 zip android fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="ext4 zip android" ZIMAGE="$BUILD/zImage"
 python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
     --read-app --file /kernels/kernel-1/kernel.zip --member boot.img --stream
 python3 -B tests/integration/emmc.py "out/probe/$NONCE" --fast
@@ -422,8 +422,7 @@ The gap after the kernel includes 128 KiB for decompression. The last
 range includes 16 KiB for later DTB edits. All zeros mean that
 no plan was issued. This probe does not copy bytes to those destinations.
 The ARM test uses `dtc` and `fdtoverlay` on PATH to model the firmware's
-initramfs properties. Use `--fast` with the eMMC model whenever the
-`fast-emmc` module is enabled.
+initramfs properties. Use `--fast` to include additional rate and clock failure cases.
 
 ### Stage sections in RAM
 
@@ -433,7 +432,7 @@ the proposed destinations. Check the [port layout](../../docs/mocha.md)
 against firmware measurements before using it on a different device.
 
 ```sh
-make MODULES="stage display fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="stage display" ZIMAGE="$BUILD/zImage"
 python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
     --stage --boot-source APP /kernels/kernel-1/kernel.zip boot.img
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
@@ -478,7 +477,7 @@ export K0_PUBLIC_KEY="$PWD/out/release/public.raw"
 export K0_TEST_KEY="$K0_PUBLIC_KEY"
 export K0_TEST_MANIFEST="$RELEASE/components/kernel-1/latest.json"
 export K0_TEST_ARCHIVE="$RELEASE/components/kernel-1/kernel.zip"
-export MODULES="verify display fast-emmc"
+export MODULES="verify display"
 make host-test
 make lint ZIMAGE="$BUILD/zImage"
 make ZIMAGE="$BUILD/zImage"
@@ -488,6 +487,7 @@ python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --acm \
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
 python3 -B tests/integration/acm.py "out/probe/$NONCE"
 python3 -B tests/integration/emmc_tree.py "out/probe/$NONCE"
+python3 -B tests/integration/emmc_faults.py "out/probe/$NONCE"
 python3 -B tests/integration/release.py "out/probe/$NONCE"
 ```
 
@@ -556,7 +556,7 @@ does not establish that the watchdog is armed. The sleep files report
 available modes only.
 
 For the direct-entry **ARM model**, repeat the build with
-`MODULES="handoff display fast-emmc"`, add `--handoff` to the packaging
+`MODULES="handoff display"`, add `--handoff` to the packaging
 command, and run `release.py` with the new pair and `--handoff`. The
 model stops at the first Linux instruction. It checks registers, kernel
 bytes, USB initramfs bounds, tree contents, failure paths and controller
@@ -689,7 +689,7 @@ To package a model input with the [manual selection](#manual-kit-selection)
 file and the expected version of kernel-1, run
 
 ```sh
-make MODULES="handoff split display fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="handoff split display" ZIMAGE="$BUILD/zImage"
 python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --no-probe \
     --kits kits.toml --select working --kit-handoff 7.3.9-smoke-f4277af8b3ed
 # Set PAIR to the printed output directory. Use the original signed ZIP fixture.
@@ -720,6 +720,16 @@ userspace. The test substitutes the working ramdisk into the trial
 directory, checks fallback and then boots the working selection from
 the same disk.
 
+### Maximum-size signed handoff
+
+With the signed kernel-1 inputs exported, pass an ordinary control
+image without any k0 request. The test generates a temporary signing
+key, fills two 20 MiB split kits and damages the last trial DTB byte.
+
+```sh
+python3 -B tests/integration/large_kit.py "$K0_CONTROL"
+```
+
 ### Split kit model
 
 Use the original `K0_TEST_MANIFEST`, `K0_TEST_ARCHIVE` and `K0_TEST_KEY`
@@ -731,7 +741,7 @@ The test builds in a temporary directory with a fresh test public key.
 python3 -B tests/integration/split_kit.py "$BUILD" "$MKBOOTIMG"
 ```
 
-The test builds `MODULES="handoff split display fast-emmc"`. It packages
+The test builds `MODULES="handoff split"`. It packages
 both `working` and `trial` using one binary and two trusted request trees.
 The synthetic trial changes the gzip timestamps of both the kernel
 and ramdisk while preserving their decompressed bytes. The same binary also handles the original ZIP.
@@ -808,7 +818,7 @@ both roles and select one explicitly. Use the same trusted key and
 build inputs as in [Signed release](#signed-release).
 
 ```sh
-make MODULES="handoff display fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="handoff display" ZIMAGE="$BUILD/zImage"
 for role in working trial; do
     python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
         --kits kits.toml --select "$role" --handoff --out "out/$role"
@@ -852,12 +862,13 @@ that the corresponding measurement was skipped.
 | --- | --- |
 | 0–6 | Clock gates L, reset L, gates H and U, power domains, SDMMC4 source, start time in microseconds |
 | 7–11 | SDHCI present state, host/power, clock, interrupt status, vendor clock |
-| 12–19 | Display command, power, state access, state control, window selector, outputs, active size, background |
+| 12–17 with storage or release and no active color test | Data lines, HS timing flag, clock in Hz, CMD18 count, cleanup failure (1 reset, 2 card, 3 controller) and cleanup command |
+| 12–19 with display | Display command, power, state access, state control, window selector, outputs, active size, background |
 | 20 | Time after display checks |
-| 21–25 | Transport success (1), failure (0) or unconfirmed CMD/DAT reset (2), last command (11 hex for CMD17), interrupt status, card response, sector count |
+| 21–25 | Transport success (1), failure (0) or unconfirmed cleanup (2), last command (11 hex for CMD17), interrupt status, card response, sector count |
 | 26–29 | Final present state, clock, end time, initial auto-command status and host control 2 |
 | 30–34 with `--display` | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
-| 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, CMD17 count, stack watermark in bytes for full member reads |
+| 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, requested sector count, stack watermark in bytes for full member reads |
 | 35–39 | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
 
 GPT results are 0 for success, 1 for header format, 2 for header CRC,
@@ -934,7 +945,7 @@ MMIO writes and checks the disabled-domain paths.
 
 ## Boot logo
 
-For a combined boot, build `MODULES="handoff logo fast-emmc"` and
+For a combined boot, build `MODULES="handoff logo"` and
 add `--logo` to the [verified boot command](#boot-without-diagnostics).
 This sets `k0,display = <3>`. The logo must release the staging window
 before k0 opens the card. An unavailable head skips the logo. Failure

@@ -59,11 +59,27 @@ pub trait Host {
     }
 }
 
+enum Protocol {
+    Emmc,
+    #[cfg(feature = "sd")]
+    Sd,
+}
+
+impl Protocol {
+    fn read(&self, host: &mut impl Host, lba: u32, blocks: &mut [Block]) -> Result<(), Error> {
+        match self {
+            Self::Emmc => emmc::read(host, lba, blocks),
+            #[cfg(feature = "sd")]
+            Self::Sd => sd::read(host, lba, blocks),
+        }
+    }
+}
+
 /// Only a successful identification grants access to the block reader.
 pub struct UserArea<'a, H> {
     host: &'a mut H,
     sectors: u32,
-    counted: bool,
+    protocol: Protocol,
     failed: Option<Error>,
 }
 
@@ -93,16 +109,7 @@ impl<H: Host> ReadBlocks for UserArea<'_, H> {
         if let Some(error) = self.failed {
             return Err(error);
         }
-        let result = if self.counted {
-            emmc::read(self.host, lba, blocks)
-        } else {
-            blocks.iter_mut().enumerate().try_for_each(|(i, b)| {
-                let sector = lba.checked_add(i as u32).ok_or(Error::OutOfRange)?;
-                self.host
-                    .command(Command::Read, sector, Some(b))
-                    .map(|_| ())
-            })
-        };
+        let result = self.protocol.read(self.host, lba, blocks);
         // A failed transfer invalidates the entire range and this lease.
         self.failed = result.err();
         result

@@ -1,5 +1,5 @@
 //! Identify an eMMC, then negotiate its volatile bus settings.
-use super::{Command, Error, Host, UserArea};
+use super::{Command, Error, Host, Protocol, UserArea};
 use crate::storage::Block;
 #[cfg(test)]
 use crate::storage::ReadBlocks;
@@ -238,7 +238,7 @@ impl<'a, H: EmmcHost> UserArea<'a, H> {
         Ok(Self {
             host,
             sectors: card.sectors,
-            counted: true,
+            protocol: Protocol::Emmc,
             failed: None,
         })
     }
@@ -397,7 +397,7 @@ mod tests {
             let mut disk = UserArea {
                 host: &mut h,
                 sectors: 3,
-                counted: true,
+                protocol: Protocol::Emmc,
                 failed: None,
             };
             let mut blocks = [[0; 512]; 3];

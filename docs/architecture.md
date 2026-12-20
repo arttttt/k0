@@ -74,6 +74,19 @@ Its constructor needs `ext4`, and archive members also require `zip`.
   recognizes its format from the medium. The result is bytes. Deciding
   whether those bytes may be executed is a separate boot decision.
 
+## Configuration and device trees
+
+A board defconfig selects the port and compiled modules. The board DTS
+describes resources available to k0 before opening a disk. An inherited
+entry may further restrict those resources based on firmware state.
+The SoC adapter validates register windows and grants access only to
+supported controllers. The board composes those resources with drivers.
+
+Keep the runtime boot request separate. The current ARM entry obtains it
+from the incoming tree. A future autonomous entry must provide its own
+source for the request and initialize any required resources. The kernel
+receives its matching Linux tree. The private board description stays in k0.
+
 ## Selecting a device mode
 
 Use this pattern when a device can operate in multiple configurations.
@@ -213,7 +226,7 @@ even if it compiles.
 | Peripheral access | A single `PeripheralAccess` value grants the right to acquire devices. It implements neither `Copy` nor `Clone`. | Acquisition consumes the value. |
 | Registers and time | Borrow registers exclusively for the interval in which the device can be accessed. Share the timer by immutable reference. | The enclosing callback ends before the clock owner withdraws access. |
 | [Display frame](display.md) | The driver borrows a frame from scratch RAM. The display controller can still read it after CPU writes stop. | Confirm restoration by reading the active window before allowing Linux to reuse RAM. An unconfirmed restore stops handoff. |
-| Storage controller state | The session owns cleanup of the state it changed. | The PIO session explicitly restores timing, control and clock, clears IRQ status and disables interrupts on success and failure. It reports the original error and whether CMD/DAT reset was unconfirmed. |
+| Storage controller state | The session owns cleanup of the state it changed. | The PIO session explicitly restores timing, control and clock, clears IRQ status and disables interrupts on success and failure. It reports the original error separately from reset, card and controller recovery. |
 | Storage | A partition borrows its parent and exposes offsets relative to its own start. The caller owns the output buffer. | The partition borrow ends before its parent is reused. Only a successful read defines a valid byte count. |
 
 ### Device discovery
@@ -245,8 +258,13 @@ Both a whole device and a checked partition implement
 Offset 20 fails before any device I/O. A filesystem uses the same
 interface on either side of that translation.
 
-A new eMMC transport implements [`Host`](../src/drivers/mmc/mod.rs)
-to reuse card identification. A new sector device can implement
+A new eMMC transport implements [`Host`](../src/drivers/mmc/mod.rs) and
+[`EmmcHost`](../src/drivers/mmc/emmc/mode.rs) for command I/O, clock
+selection, bus width and recovery. The [card protocol](../src/drivers/mmc/emmc/mod.rs)
+owns the order of CMD6, CMD23, CMD18, status checks and conditional CMD12.
+The default transfer limit is one sector. A transport advertising a higher
+limit must accept counted reads. A failed transfer invalidates the entire
+range and the lease, including bytes copied before the failure. A new sector device can implement
 `ReadBlocks` directly. In both cases GPT and filesystem code stay
 unchanged. A test can substitute an in-memory disk and verify that an
 invalid offset never reaches the parent.

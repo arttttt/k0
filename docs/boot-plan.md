@@ -3,7 +3,7 @@
 Build with a raw 32-byte Ed25519 public key and an embedded fallback kernel.
 
 ```sh
-make MODULES="handoff split fast-emmc" K0_PUBLIC_KEY=/path/to/public.raw \
+make MODULES="handoff split" K0_PUBLIC_KEY=/path/to/public.raw \
   ZIMAGE=/path/to/zImage
 ```
 

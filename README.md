@@ -98,8 +98,9 @@ inspect a stored member without buffering the archive. The optional
 checks section boundaries on either byte source. The Mocha probes can
 [read a complete member](tools/mocha/README.md#full-member-read) or
 [plan RAM destinations](tools/mocha/README.md#placement-check).
-The optional `fast-emmc` module changes the host divider after card
-identification when the inherited source and card permit it.
+The [eMMC reader](docs/mocha.md#card-read-clock) negotiates its mode
+automatically. Older build commands can keep `fast-emmc` as a compatibility
+alias for `storage`.
 The optional `sd` reader supports an already powered SDHC slot on Mocha.
 It has been exercised on a model only.
 

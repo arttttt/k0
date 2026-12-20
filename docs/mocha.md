@@ -155,6 +155,10 @@ The [Mocha port](../src/board/mocha/mod.rs) has three distinct trees.
 | Firmware DTB | ARM entry register r2 from EBT | Live host constraints, boot request, initramfs bounds and embedded Linux inputs |
 | Signed kit DTB | After reading APP and verifying the kit | Linux hardware description and edited handoff properties |
 
+For the stock Mocha layout the outer Android boot image contains its
+DTB in the legacy `--dt` section. EBT reads that section, adds firmware
+arguments and initramfs bounds to the copy and passes its address in r2.
+
 The inherited entry requires both hardware descriptions to agree on the
 controller and provider. Use the narrower bus and lower ceiling. Firmware
 can restrict the board resources. It cannot grant an extra eMMC host.
@@ -185,11 +189,44 @@ storage checks and preserve the embedded path.
 
 ## Card read clock
 
-The inherited SDMMC4 source must match 51 MHz. Identification uses
-the /128 divider in one-bit SDR. With `fast-emmc` the host switches to
-/8 (6.375 MHz) after EXT_CSD if CSD TRAN_SPEED permits it. Unknown or
-slower encodings keep /128. A failed clock readback aborts the session.
-The host restores the original clock and timing before Linux entry.
+The SDMMC4 source must already be 51 MHz. Identification uses one
+line at /128 (398.44 kHz). The board DTS caps SDR at 25.5 MHz. The
+[Tegra adapter](../src/drivers/mmc/tegra.rs) checks inherited delays
+against Tegra K1 TRM §29.7.2. It leaves the pads, tap, trim, voltage
+and clock source untouched. TRM §29.7.2.1 allows tap 0 through SDR25,
+while §29.8.2.1 recommends 5. The latter is also the reset value. Only
+the first profile paired with SDR trim 4 is a candidate here. No claim
+of hardware validation follows from either table. A recorded firmware
+state with tap 4 and trim 0 takes the conservative path.
+
+| Evidence | Eligible data settings |
+| --- | --- |
+| Tap 0, trim 4 and timeout field 0xe | Try HS SDR, then legacy, in 8/4/1-line order within each timing |
+| Other inherited delays or timeout | One line, legacy, ceiling /8 (6.375 MHz) |
+| HS unsupported by either endpoint | Legacy, /4 (12.75 MHz) or slower for CSD 0x32 |
+| Missing valid rate | Skip the candidate |
+
+The two endpoints, board and firmware must all permit the chosen rate.
+Eight lines also require the SDHCI capability bit. Use a wide setting
+only when the advertised power class is zero for both possible supply
+ranges. Keep the conservative 25 MHz decode of legacy 0x32. Only a
+confirmed high-speed card can reach /2. DDR and HS200 would require
+different timing or tuning support.
+
+The protocol uses CMD6 only for volatile BUS_WIDTH and HS_TIMING.
+Wait for R1b completion, check CMD13 and read back stable EXT_CSD
+fields after changing lanes. BUS_WIDTH is write-only. Repeat the
+comparison at the transfer rate and check the timing byte. An
+unsuccessful transition requires a reset, one-line reidentification and
+matching card fields before the next candidate. There are at most six.
+
+Single sectors use CMD17. A contiguous extent can use up to 128 sectors
+per request. CMD23 gives the card the same nonzero count as SDHCI
+(JESD84-B51 §6.6.7.1). CMD18 uses PIO, a buffer-ready event per block,
+transfer completion and a TRAN check. A successful counted read ends
+itself. On interruption, query the state and issue CMD12 only in DATA.
+Even a failed stop gets a bounded reidentification attempt. A failed
+read never resumes midway or starts another candidate on that lease.
 
 ## Temporary release entry
 
@@ -233,12 +270,31 @@ the firmware command line.
 ### Storage session failure
 
 A failed transfer returns its cause and a separate reset result. Trace
-word 21 is 1 on success, 0 on ordinary failure and 2 when the host never
-acknowledged CMD/DAT reset. Initialization after the first configuration
+word 21 is 1 on success, 0 on ordinary failure and 2 for an unconfirmed
+reset, card recovery or host restore. After a mode change or counted
+read, reidentify at one line with CMD0 before gating the card clock.
+Restore the saved host width, timing and divider, then verify readback. Initialization after the first configuration
 write uses the same cleanup. The single-use PIO session cannot retry or
 publish a downloaded image on either failure. No DMA addresses are armed.
 The embedded fallback can still start and Linux must initialize its own
-host. This policy does not cover future bus-master transfers.
+host. A configured stock bootloader fallback still takes precedence.
+This policy applies to read-only PIO. A future bus master or an armed
+watchdog needs a separate transfer-of-ownership contract.
+
+The session reserves the last 2 s of a 60 s budget for cleanup. Its
+58 s work deadline includes identification, reads and verification of
+both candidates in a signed plan. Checks run between blocks and hash
+chunks. These bounds cannot preempt a synchronous operation. The
+physical port uses `ReadOnly` and cannot commit or arm a trial.
+
+For two 20 MiB payloads the minimum data time alone is 52.63 s at
+6.375 MHz on one line and 1.64 s at 25.5 MHz on eight. At identification
+speed the same payload would need 842 s. The lower bounds exclude
+metadata, command overhead, CPU work, hashing and recovery. A late trial
+failure can exhaust the budget before working finishes. The embedded
+path remains available. The [ARM stress test](../tests/integration/large_kit.py)
+uses signed synthetic kits and models data clocks. It cannot establish
+a wall-clock bound on a physical board.
 
 The firmware reports 2006 MiB starting at 0x80000000, ending at
 0xfd600000. k0 stops its usable range 6 MiB earlier at 0xfd000000,

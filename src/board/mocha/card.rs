@@ -18,12 +18,8 @@ pub(super) fn emmc_slot(io: &impl Port, port: &Sdmmc) -> Slot {
 }
 
 #[cfg(feature = "sd")]
-pub(super) fn sd_slot(io: &impl Port, port: &Sdmmc) -> Slot {
-    tegra::slot(
-        io,
-        port.width,
-        port.max_hz.unwrap_or(SD_MAX_HZ).min(SD_MAX_HZ),
-    )
+pub(super) fn sd_slot(port: &Sdmmc) -> Slot {
+    tegra::slot(port.width, port.max_hz.unwrap_or(SD_MAX_HZ).min(SD_MAX_HZ))
 }
 
 use k0::{

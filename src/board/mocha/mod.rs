@@ -112,7 +112,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         }
                         return clocks
                             .with_sd(host, |io| {
-                                let slot = card::sd_slot(io, &host);
+                                let slot = card::sd_slot(&host);
                                 let controller =
                                     k0::drivers::mmc::sdhci::Controller::new(io, &timer, slot);
                                 storage::run(

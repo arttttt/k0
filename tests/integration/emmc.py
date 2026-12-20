@@ -422,7 +422,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
                     assert lba in blocks
                 else:
                     assert lba == 0
-                if (fault == "ext" and cmd == 8) or (fault == "read" and cmd == 17):
+                if (fault == "ext" and cmd == 8 and commands.count(0) == 1) or (fault == "read" and cmd == 17):
                     irq = 0x00608021
                 else:
                     fifo = ext if cmd == 8 else blocks[lba]
@@ -464,6 +464,8 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     else:
         assert reads == ([] if fault or not switch else expected), reads
     identify = [0, 8, 55, 41, 2, 3, 9, 7, 13] if sd else [0, 1, 2, 3, 9, 7, 13, 8]
+    if not sd and fault in ("ext", "read") and not stuck_reset:
+        assert commands[-len(identify):] == identify and commands.count(0) == 2
     assert commands[:len(identify)] == identify
     assert commands.count(23) == commands.count(18)
     for i, cmd in enumerate(commands):
@@ -504,7 +506,9 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
             for (start, end), part in zip(STAGE_RANGES, STAGE_PARTS):
                 guard[start - low:end - low] = part if valid else bytes(len(part))
         assert cpu.mem_read(low, len(guard)) == guard, (fault, broken, initrd)
-    if fault in ("clock", "area") or speed == 0xff:
+    if fault == "area":
+        assert sector not in result and b"00000002 00000008 00000002" in result
+    elif fault == "clock" or speed == 0xff:
         assert sector not in result and b"00000000 00000008 00000002" in result
     elif fault == "read":
         status = b"00000002" if stuck_reset else b"00000000"

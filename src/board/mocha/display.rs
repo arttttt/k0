@@ -36,7 +36,7 @@ pub(super) fn run(
         trace.panel_state(inputs, head, pins, stream);
         return Ok(());
     }
-    if request == DisplayRequest::Off && trace.is_none() {
+    if request == DisplayRequest::Off && (release || trace.is_none()) {
         return Ok(());
     }
     // A combined boot reserves the shared trace slots for release verification.
@@ -47,7 +47,7 @@ pub(super) fn run(
             let observer = if release { None } else { trace.as_deref_mut() };
             return super::logo::show(display, soc.display_translation(), _ram, observer);
         }
-        if let Some(t) = trace.as_deref_mut() {
+        if !release && let Some(t) = trace.as_deref_mut() {
             if request == DisplayRequest::Inspect {
                 k0::probe::display::window(display, soc.display_translation(), t);
             } else {

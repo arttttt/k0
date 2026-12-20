@@ -6,6 +6,10 @@ use crate::storage::Block;
 pub use bus::Slot;
 
 pub trait Port: Registers {
+    /// Optional platform sample for diagnostic traces only.
+    fn diagnostic(&self) -> u32 {
+        0
+    }
     fn write8(&self, offset: usize, value: u8);
     fn write16(&self, offset: usize, value: u16);
 }
@@ -334,7 +338,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             self.reset_lines().map_err(|_| Cleanup::Reset)?;
             self.io.write(IRQ, u32::MAX);
         }
-        if self.changed || self.outstanding {
+        if failed || self.changed || self.outstanding {
             finish(self, self.outstanding).map_err(|_| Cleanup::Card)?;
         }
         self.wait(PRESENT, INHIBIT, 0)
@@ -347,8 +351,6 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         result: Result<O, Error>,
         finish: impl FnOnce(&mut Self, bool) -> Result<(), Error>,
     ) -> Result<O, SessionError> {
-        // The firmware port holds a read-only lease. It cannot arm
-        // a watchdog or commit a trial before host restoration.
         let result = result.and_then(|out| self.check_deadline().map(|_| out));
         let original = *self.status;
         self.cleanup = true;
@@ -449,7 +451,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
             self.io.read(CONTROL),
             self.io.read(CLOCK),
             self.io.read(IRQ),
-            self.slot.vendor_clock,
+            self.io.diagnostic(),
         ]
     }
 
@@ -621,7 +623,6 @@ mod tests {
                         source_hz: 50_000_000,
                         use_high_speed_bit: true,
                         high_speed: false,
-                        vendor_clock: 0,
                     },
                 )
                 .with_host(
