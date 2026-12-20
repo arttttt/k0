@@ -2,6 +2,7 @@
 
 import argparse
 from itertools import groupby
+import os
 import re
 import struct
 from pathlib import Path
@@ -16,19 +17,15 @@ BOTTOM_MARGIN = 64
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def version_text(version, revision):
+def version_text(version):
     if version is None:
         import tomllib
         version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    if revision is None:
-        revision = ""
-        if (ROOT / ".git").exists():
-            revision = subprocess.check_output(
-                ["git", "-C", ROOT, "rev-parse", "--verify", "HEAD"], text=True).strip()
+    revision = os.environ.get("K0_DEV_REVISION", "")
     if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
         raise ValueError("Invalid package version")
     if revision and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
-        raise ValueError("Invalid revision")
+        raise ValueError("Expected a full Git commit in K0_DEV_REVISION")
     suffix = f"  /  {revision[:8]}" if revision else ""
     return f"k0 v{version}{suffix}"
 
@@ -104,7 +101,6 @@ def main():
     parser.add_argument("--footer-out", type=Path, help="write the separate RLE version label")
     parser.add_argument("--screen-height", type=int, help="compose the expected scanout window")
     parser.add_argument("--package-version")
-    parser.add_argument("--revision", help="full git commit or empty for a source archive")
     args = parser.parse_args()
     paths = [args.input, args.output]
     if args.footer_out:
@@ -119,7 +115,7 @@ def main():
         pixels = render(args.input)
         height = HEIGHT
         if args.footer_out or args.screen_height is not None:
-            caption = version_text(args.package_version, args.revision)
+            caption = version_text(args.package_version)
             label = footer(caption)
             if args.screen_height is not None:
                 height = args.screen_height

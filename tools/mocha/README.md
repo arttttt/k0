@@ -856,14 +856,13 @@ cmp out/expected.rgba out/display.rgba
 unset K0_LOGO
 ```
 
-Make passes the current Git commit to Cargo. The caption shows the
-package version and the first eight hex digits of HEAD. Local edits do
-not change that identifier. A source archive without Git metadata or
-a direct Cargo build without `K0_LOGO_REVISION` shows only the version.
-Use `--revision ""` to preview that case inside a checkout. Generate the
-reference from the same commit, image and font as the build.
+The default caption is `k0 v<package version>`. For a development image,
+run `export K0_DEV_REVISION="$(git rev-parse --verify HEAD)"` before both
+Make and the preview command. This adds the first eight hex digits of
+the supplied commit. Local edits do not change that identifier.
+Run `unset K0_DEV_REVISION` before returning to regular builds.
 
-Rebuild and repackage after changing the image or revision.
+Rebuild and repackage after changing the image, version or development ID.
 Boot the control and
 candidate from RAM, check the logo visually and check the new Linux
 boot ID and trace over USB. The previous firmware frame should return

@@ -7,10 +7,6 @@ FEATURES := $(sort $(MODULES))
 OBJCOPY ?= llvm-objcopy
 CARGO ?= cargo
 export ZIMAGE
-ifneq ($(filter logo,$(FEATURES)),)
-# Changing HEAD must also invalidate Cargo's cached build script output.
-export K0_LOGO_REVISION := $(shell test -e .git && git rev-parse --verify HEAD 2>/dev/null)
-endif
 
 # Prefer an isolated toolchain when installed in this checkout.
 ifneq ($(wildcard out/cargo-home/bin/rustup),)
