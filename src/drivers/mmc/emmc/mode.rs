@@ -87,8 +87,8 @@ impl Switch {
         WRITE_BYTE | (index << 16) | (value << 8)
     }
 
-    fn apply(self, host: &mut impl EmmcHost) -> Result<(), Error> {
-        host.command(Command::Switch(self), 0, None)?;
+    fn apply(self, host: &mut impl EmmcHost, timeout_ms: u16) -> Result<(), Error> {
+        host.command(Command::Switch(self, timeout_ms), 0, None)?;
         super::ready(host)
     }
 }
@@ -100,7 +100,7 @@ impl Setting {
         card: super::Identity,
     ) -> Result<(), Error> {
         if self.width != Width::One {
-            Switch::Width(self.width).apply(host)?;
+            Switch::Width(self.width).apply(host, card.switch_ms)?;
             host.width(self.width)?;
             // BUS_WIDTH itself is write-only. Verify the data lanes before
             // changing timing, while still running at identification speed.
@@ -109,7 +109,7 @@ impl Setting {
             }
         }
         if self.timing == Timing::HighSpeed {
-            Switch::HighSpeed.apply(host)?;
+            Switch::HighSpeed.apply(host, card.switch_ms)?;
         }
         host.clock(self)
     }

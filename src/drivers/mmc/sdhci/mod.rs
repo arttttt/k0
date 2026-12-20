@@ -167,7 +167,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             OpCond => 1,
             Cid => 2,
             SetRca => 3,
-            Switch(_) => 6,
+            Switch(..) => 6,
             Select => 7,
             Stop => 12,
             ReadMultiple => 18,
@@ -200,7 +200,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             #[cfg(feature = "sd")]
             App | SdIfCond | SdRca => R1,
             Cid | Csd => R2,
-            Select | Switch(_) | Stop => R1_BUSY,
+            Select | Switch(..) | Stop => R1_BUSY,
             SetRca | Status | ExtCsd | Read | ReadMultiple | SetBlockCount => R1,
         };
         let mut flags = (index << 24) | (mode << 16);
@@ -216,7 +216,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             flags |= ABORT_COMMAND;
         }
         let argument = match cmd {
-            Switch(field) => field.argument(),
+            Switch(field, _) => field.argument(),
             _ => arg,
         };
         self.io.write(ARG, argument);
@@ -229,7 +229,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             self.status.multiple += 1;
             self.outstanding = true;
         }
-        if matches!(cmd, Switch(_) | SetBlockCount) {
+        if matches!(cmd, Switch(..) | SetBlockCount) {
             self.changed = true;
         }
         self.io.write(COMMAND, flags);
@@ -262,11 +262,27 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             self.event(TRANSFER_COMPLETE)?;
             self.wait(PRESENT, INHIBIT, 0)?;
             self.outstanding = false;
-        } else if matches!(cmd, Select | Switch(_) | Stop) {
-            self.wait(PRESENT, INHIBIT, 0)?;
-            if cmd != Select {
+        } else if matches!(cmd, Select | Switch(..) | Stop) {
+            if let Switch(_, ms) = cmd {
+                // Timer::wait is bounded to 100 ms. Poll R1b completion
+                // before issuing CMD13 during a timing change.
+                let mut windows = ms.div_ceil(100).max(1);
+                loop {
+                    match self.event(TRANSFER_COMPLETE) {
+                        Err(Error::Timeout) if windows > 1 => {
+                            windows -= 1;
+                            self.check_deadline()?;
+                        }
+                        result => {
+                            result?;
+                            break;
+                        }
+                    }
+                }
+            } else if cmd == Stop {
                 self.event(TRANSFER_COMPLETE)?;
             }
+            self.wait(PRESENT, INHIBIT, 0)?;
             if cmd == Stop {
                 self.outstanding = false;
             }

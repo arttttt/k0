@@ -14,7 +14,7 @@ pub enum Command {
     SetRca,
     Select,
     ExtCsd,
-    Switch(emmc::Switch),
+    Switch(emmc::Switch, u16),
     Csd,
     Status,
     Read,

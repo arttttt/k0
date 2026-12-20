@@ -89,11 +89,19 @@ pub(super) struct Identity {
     structure: u8,
     device_type: u8,
     erase_group: u8,
+    switch_ms: u16,
+    power: [u8; 4],
 }
 
 impl Identity {
     fn read(host: &mut impl Host, legacy_hz: u32, timing: Timing) -> Result<Self, Error> {
         const STRUCTURE: usize = 194;
+        const GENERIC_CMD6_TIME: usize = 248;
+        const POWER_52_LOW: usize = 200;
+        const POWER_26_LOW: usize = 201;
+        const POWER_52_HIGH: usize = 202;
+        const POWER_26_HIGH: usize = 203;
+        const DEFAULT_SWITCH_MS: u16 = 500;
         const HC_ERASE_GRP_SIZE: usize = 224;
         let mut ext = [0; 512];
         host.command(Command::ExtCsd, 0, Some(&mut ext))?;
@@ -111,6 +119,17 @@ impl Identity {
             structure: ext[STRUCTURE],
             device_type: ext[DEVICE_TYPE],
             erase_group: ext[HC_ERASE_GRP_SIZE],
+            switch_ms: if ext[EXT_CSD_REV] >= 6 && ext[GENERIC_CMD6_TIME] != 0 {
+                u16::from(ext[GENERIC_CMD6_TIME]) * 10
+            } else {
+                DEFAULT_SWITCH_MS
+            },
+            power: [
+                ext[POWER_26_LOW],
+                ext[POWER_26_HIGH],
+                ext[POWER_52_LOW],
+                ext[POWER_52_HIGH],
+            ],
         })
     }
 
@@ -125,6 +144,23 @@ impl Identity {
         }
     }
 
+    // The inherited port grants no extra power class and does not
+    // identify VCC. Require class zero for either possible voltage range.
+    fn power_allowed(self, width: Width, hz: u32) -> bool {
+        let mask = match width {
+            Width::One => return true,
+            Width::Four => 0x0f,
+            Width::Eight => 0xf0,
+        };
+        let [low, high, fast_low, fast_high] = self.power;
+        let required = if hz <= 26_000_000 {
+            low | high
+        } else {
+            fast_low | fast_high
+        };
+        required & mask == 0
+    }
+
     fn configure(self, host: &mut impl EmmcHost, modes: &[Mode]) -> Result<Setting, Error> {
         let limits = host.limits();
         for mode in modes {
@@ -136,7 +172,7 @@ impl Identity {
                 continue;
             };
             for width in mode.widths {
-                if width > limits.width {
+                if width > limits.width || !self.power_allowed(width, hz) {
                     continue;
                 }
                 let candidate = Setting {
@@ -267,11 +303,11 @@ mod tests {
                     ext[212] = if self.fault == 5 { 1 } else { 2 };
                     Ok(0)
                 }
-                Switch(super::Switch::HighSpeed) => {
+                Switch(super::Switch::HighSpeed, _) => {
                     self.hs = true;
                     Ok(0)
                 }
-                Switch(super::Switch::Width(width)) => {
+                Switch(super::Switch::Width(width), _) => {
                     self.width = Some(width);
                     Ok(0)
                 }
@@ -338,6 +374,17 @@ mod tests {
             assert!(self.clock_limit.replace(max_hz).is_none());
             Ok(())
         }
+    }
+
+    #[test]
+    fn require_default_power_on_both_possible_supplies() {
+        let mut h = host(Width::Eight, true, 3);
+        let mut card = initialize(&mut h).unwrap();
+        card.power = [0x10, 0, 0, 1];
+        assert!(!card.power_allowed(Width::Eight, 25_500_000));
+        assert!(card.power_allowed(Width::Four, 25_500_000));
+        assert!(!card.power_allowed(Width::Four, 52_000_000));
+        assert!(card.power_allowed(Width::One, 52_000_000));
     }
 
     #[test]
@@ -444,7 +491,7 @@ mod tests {
                 .rposition(|c| *c == Command::Idle)
                 .unwrap();
             assert_eq!(retry == 0, stuck);
-            assert!(!h.commands[..retry].contains(&Command::Switch(Switch::HighSpeed)));
+            assert!(!h.commands[..retry].contains(&Command::Switch(Switch::HighSpeed, 500)));
             if stuck {
                 assert!(!h.hs && h.clock_limit.is_none());
             } else {
