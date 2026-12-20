@@ -23,6 +23,7 @@ your image builder.
 - [Architecture and component ownership](docs/architecture.md)
 - [Mocha entry, memory layout and wiring](docs/mocha.md)
 - [Display ownership, hardware results and panel startup](docs/display.md)
+- [Fastboot protocol and USB model](docs/fastboot.md)
 - [Signed boot plans and recovery](docs/boot-plan.md)
 - [Automatic trial policy and failure model](docs/trials.md)
 - [Kernel kit format, measurements and migration](docs/kit-layouts.md)

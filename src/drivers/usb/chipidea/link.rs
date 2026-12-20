@@ -86,12 +86,12 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         Ok(())
     }
 
-    /// The caller must revoke its session before polling for new requests.
-    /// After reset, wait for the port to settle and renegotiate speed.
     pub fn reset_pending(&self) -> bool {
         self.regs.read(USB_STATUS) & RESET != 0
     }
 
+    /// The caller must revoke its session before polling for new requests.
+    /// After reset, wait for the port to settle and renegotiate speed.
     pub fn stop(&mut self) -> Result<(), Error> {
         self.regs.write(self.base + EP1, 0);
         self.flush(OWNED)?;
@@ -99,6 +99,7 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         if self.regs.read(USB_STATUS) & RESET != 0 {
             self.regs.write(self.base - SETUP_DISTANCE, 1);
             self.regs.write(USB_STATUS, RESET);
+            return Err(Error::Reset);
         }
         Ok(())
     }

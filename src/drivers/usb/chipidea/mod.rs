@@ -1,6 +1,6 @@
 //! One outstanding transfer per EP1 direction on ChipIdea device cores.
-//! Offsets are relative to the operational register bank. The port owns
-//! the PHY, control endpoint, reset events and coherent DMA queue heads.
+//! Offsets are relative to the operational register bank. Link handles
+//! control transfers and reset events. The port owns the PHY and DMA page.
 pub mod device;
 pub mod dma;
 pub mod link;

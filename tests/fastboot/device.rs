@@ -52,24 +52,35 @@ struct Bank {
     timeout: bool,
     stuck: bool,
 }
+// Independent register expectations for the classic operational bank.
+const EP1_CONTROL: usize = 0x84;
+const PRIME: usize = 0x70;
+const FLUSH: usize = 0x74;
+const ACTIVE_ENDPOINTS: usize = 0x78;
+const COMPLETE: usize = 0x7c;
+const OUT: u32 = 1 << 1;
+const IN: u32 = 1 << 17;
+const BULK_ENABLED: u32 = 0x0088_0088;
+const ACTIVE_IOC: u32 = (1 << 7) | (1 << 15);
+const HALTED: u32 = 1 << 6;
 impl Registers for Bank {
     fn read(&self, reg: usize) -> u32 {
         match reg {
-            0x84 => 0x00880088,
-            0x70 => self.busy.get(),
-            0x74 | 0x78 => 0,
-            0x7c => self.done.get(),
+            EP1_CONTROL => BULK_ENABLED,
+            PRIME => self.busy.get(),
+            FLUSH | ACTIVE_ENDPOINTS => 0,
+            COMPLETE => self.done.get(),
             _ => panic!("bad offset"),
         }
     }
     fn write(&self, reg: usize, v: u32) {
-        assert!(matches!(v, 2 | 0x20000));
+        assert!(matches!(v, OUT | IN));
         match reg {
-            0x70 if self.timeout => self.busy.set(v),
-            0x70 => self.done.set(v),
-            0x7c => self.done.set(self.done.get() & !v),
-            0x74 if self.stuck => {}
-            0x74 => self.busy.set(0),
+            PRIME if self.timeout => self.busy.set(v),
+            PRIME => self.done.set(v),
+            COMPLETE => self.done.set(self.done.get() & !v),
+            FLUSH if self.stuck => {}
+            FLUSH => self.busy.set(0),
             _ => panic!("bad offset"),
         }
     }
@@ -86,7 +97,7 @@ impl Queues for Dma {
         !self.quarantined
     }
     fn submit(&mut self, dir: Direction, token: u32, data: &[u8]) -> bool {
-        assert_eq!(token & 0xffff, 0x8080);
+        assert_eq!(token & 0xffff, ACTIVE_IOC);
         if dir == Direction::In {
             assert_eq!(token >> 16, data.len() as u32);
             self.output.extend_from_slice(data);
@@ -97,7 +108,7 @@ impl Queues for Dma {
     }
     fn completion(&mut self, dir: Direction) -> u32 {
         if self.fault {
-            return 1 << 6;
+            return HALTED;
         }
         if dir == Direction::Out {
             (512 - self.input.len() as u32) << 16
