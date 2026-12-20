@@ -18,7 +18,7 @@ from split_kit import prepare_kits
 VENDOR_CLOCK, VENDOR_MISC, CAL_CONFIG = 0x100, 0x120, 0x1e4
 PLLP_BASE, PLLP_MISC, SOURCE = 0xa0, 0xac, 0x164
 INHERITED = 0x0004d00d
-IDENT, LEGACY, DDR, HS, REDUCED = 0x4007, 0x407, 0x107, 7, 0x207
+IDENT, LEGACY, DDR, HS, REDUCED = 0x4007, 0x407, 0x107, 7, 0x107
 WIDTH4, WIDTH8 = 2, 32
 POWER, TIMING, BUS_WIDTH = 187, 185, 183
 SDW16G, DDR_ONLY = 0x57, 0x07
@@ -36,6 +36,7 @@ class FastCard(release.Card):
         self.taps, self.sources, self.changes = [], [], []
         self.power = CLASS if name == "retained" else 0
         self.put(VENDOR_CLOCK, INHERITED)
+        self.put(0x1e0, 7)
         self.put(CAL_CONFIG, 0 if name == "uncalibrated" else (1 << 29) | 0x0202)
         if name == "four":
             self.put(0x40, 1 << 21)
@@ -49,7 +50,7 @@ class FastCard(release.Card):
         self.source = lambda: int.from_bytes(cpu.mem_read(base + SOURCE, 4), "little")
 
         def change(cpu, kind, address, size, value, data):
-            assert address == base + SOURCE and size == 4 and value in (4, 6, 14)
+            assert address == base + SOURCE and size == 4 and value in (8, 14)
             assert not self.word(0x2c) & 4
             self.sources.append(value)
 
@@ -76,10 +77,10 @@ class FastCard(release.Card):
             assert self.word(0x28) & 0x22 == self.width
             if self.high_speed == 2:
                 assert self.power == CLASS and mode == HS200 | SAMPLE and clock == HS
-                assert self.source() == 4 and self.taps[-1] == 66
+                assert self.source() == 8 and self.taps[-1] == 66
             elif self.high_speed:
-                assert mode == DDR52 and clock == DDR and self.source() == 6
-                assert self.word(VENDOR_CLOCK) >> 8 == (4 << 8) | 102
+                assert mode == DDR52 and clock == DDR and self.source() == 8
+                assert self.word(VENDOR_CLOCK) >> 8 == (4 << 8) | 82
                 assert self.word(VENDOR_MISC) & (1 << 9)
             else:
                 assert not mode and self.source() == 14
@@ -89,18 +90,22 @@ class FastCard(release.Card):
     def command(self, value):
         cmd = value >> 24
         if cmd not in (6, 21):
-            return super().command(value)
+            super().command(value)
+            if cmd == 18 and self.name == "read-error" and self.commands.count(18) == 1:
+                self.irq = CRC_ERROR
+            return
         assert not self.irq and not self.fifo
         self.commands.append(cmd)
         arg = self.word(8)
         clock = self.word(0x2c) & 0xffff
         self.put(0x10, 0x900)
         if cmd == 21:
-            assert value == CMD21 and not arg and clock == HS and self.source() == 4
+            assert value == CMD21 and not arg and clock == HS and self.source() == 8
             assert self.word(4) == {WIDTH8: 128, WIDTH4: 64}[self.width]
             assert self.word(0x3c) >> 16 == HS200 | EXECUTE
+            assert self.word(VENDOR_CLOCK) & 0x0c == 8
             assert self.word(VENDOR_CLOCK) >> 24 == 4
-            assert (self.word(VENDOR_CLOCK) >> 8) & 255 == 136
+            assert (self.word(VENDOR_CLOCK) >> 8) & 255 == 82
             assert self.word(VENDOR_MISC) & (1 << 3)
             tap = (self.word(VENDOR_CLOCK) >> 16) & 255
             self.taps.append(tap)
@@ -108,7 +113,7 @@ class FastCard(release.Card):
                 self.put(0x3c, (HS200 | SAMPLE) << 16)
                 self.irq = BUFFER_READY
             else:
-                self.irq = CRC_ERROR
+                self.irq = CRC_ERROR if tap % 2 else 0x28000  # Command CRC on alternate misses.
             return
         index, byte = (arg >> 16) & 255, (arg >> 8) & 255
         assert arg & 0xff0000ff == 3 << 24
@@ -150,7 +155,11 @@ class FastCard(release.Card):
         self.fifo = struct.unpack("<128I", data)
 
     def check(self, trace=None):
-        assert self.bus == {self.expected}, (self.name, self.bus, self.changes, self.sources)
+        expected = {self.expected}
+        if self.name == "read-error":
+            expected.add((0, 0, LEGACY))
+            assert self.commands.count(18) > 1 and self.changes.count((TIMING, 2)) == 1
+        assert self.bus == expected, (self.name, self.bus, self.changes, self.sources)
         assert not self.power and not self.high_speed and not self.width
         assert self.source() == 14 and self.word(VENDOR_CLOCK) == INHERITED
         assert self.word(VENDOR_MISC) == 0 and self.word(0x3c) == 4 << 16
@@ -202,8 +211,8 @@ def run(tmp, control):
     disk = release.make_volume(tmp, sectors=131072)
     configure()
     boot("hs200", (WIDTH8, 2, HS), plan)
-    configure("mmc-ddr-1_8v")
     boot("ddr", (WIDTH8, 1, DDR), plan)
+    boot("read-error", (WIDTH8, 2, HS), plan)
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
     boot("four", (WIDTH4, 2, HS))

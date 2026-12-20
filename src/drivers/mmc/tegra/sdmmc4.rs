@@ -12,12 +12,18 @@ use crate::drivers::{
 };
 use core::cell::Cell;
 
+const SPI_OVERRIDE: u32 = 1 << 2;
+const PADPIPE_OVERRIDE: u32 = 1 << 3;
 const BASE_MHZ: u32 = 0xff << 8;
 const TAP_SHIFT: u32 = 16;
 const INITIAL_TAP: u32 = 4 << TAP_SHIFT;
 const VENDOR_MISC: usize = 0x120;
 const ENABLE_SDR104: u32 = 1 << 3;
 const ENABLE_DDR50: u32 = 1 << 9;
+const PAD_CONTROL: usize = 0x1e0;
+const VREF: u32 = 0xf;
+const VREF_DEFAULT: u32 = 7;
+const AUTO_CAL_INTERVAL: usize = 0x1e8;
 const AUTO_CAL_CONFIG: usize = 0x1e4;
 const AUTO_CAL_STATUS: usize = 0x1ec;
 const CAL_ENABLE: u32 = 1 << 29;
@@ -78,6 +84,7 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
         let expected = CAL_ENABLE | u32::from(self.wiring.calibration_offsets);
         if clock == u32::MAX
             || misc == u32::MAX
+            || self.io.read(PAD_CONTROL) & VREF != VREF_DEFAULT
             || cal & mask != expected
             || status & CAL_ACTIVE != 0
         {
@@ -102,16 +109,17 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
         self.io.read(reg) == value
     }
 
-    // Integer PLLP divisors give exact whole MHz for BASE_CLK_FREQ.
-    // 136 MHz is a documented Tegra12 tuning point, 204 exceeds HS200.
+    // PLLP /5 is a Tegra12 tuning point. It stays in the same DVFS
+    // column as 51 MHz without a PMIC transaction or a new voltage vote.
     fn plan(&self, timing: Timing, ceiling: u32) -> Option<(u32, u32)> {
-        let (limit, divider, card_divider) = match timing {
-            Timing::Hs200 => (self.wiring.hs200_hz, 3, 1),
-            Timing::Ddr52 => (self.wiring.ddr_hz, 4, 2),
+        const DIVIDER: u32 = 5;
+        let (limit, card_divider) = match timing {
+            Timing::Hs200 => (self.wiring.hs200_hz, 1),
+            Timing::Ddr52 => (self.wiring.ddr_hz, 2),
             _ => return None,
         };
-        let hz = car::PLLP_OUT0_HZ / divider / card_divider;
-        (hz <= limit.min(ceiling)).then_some((hz, divider))
+        let hz = car::PLLP_OUT0_HZ / DIVIDER / card_divider;
+        (hz <= limit.min(ceiling)).then_some((hz, DIVIDER))
     }
 }
 
@@ -126,6 +134,18 @@ impl<R: Port, C, T> Registers for Sdmmc4<'_, R, C, T> {
 impl<R: Port, C: Registers, T: Timer> Port for Sdmmc4<'_, R, C, T> {
     fn phy(&self) -> impl Phy + '_ {
         self
+    }
+    fn passive_sample(&self) -> Option<[u32; 5]> {
+        Some(
+            [
+                VENDOR_MISC,
+                PAD_CONTROL,
+                AUTO_CAL_CONFIG,
+                AUTO_CAL_INTERVAL,
+                AUTO_CAL_STATUS,
+            ]
+            .map(|reg| self.io.read(reg)),
+        )
     }
     fn diagnostic(&self) -> u32 {
         self.io.diagnostic()
@@ -163,7 +183,12 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
             _ => return Err(Error::NotReady),
         };
         self.saved.set(Some(old));
-        let clock = (old.clock & !(BASE_MHZ | TAP | TRIM)) | ((source / MHZ) << 8) | phase;
+        // Match R24.1 TEGRA_SDHCI_NVQUIRKS during active transfers.
+        // BASE_CLK_FREQ is a whole-MHz capability, never used for dividers.
+        let clock = (old.clock & !(BASE_MHZ | TAP | TRIM | SPI_OVERRIDE))
+            | PADPIPE_OVERRIDE
+            | (source.div_ceil(MHZ) << 8)
+            | phase;
         if !self.source(2 * (divider - 1))
             || !self.write_checked(VENDOR_CLOCK, clock)
             || !self.write_checked(VENDOR_MISC, old.misc | cap)

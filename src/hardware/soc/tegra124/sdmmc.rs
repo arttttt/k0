@@ -58,7 +58,10 @@ impl Sdmmc {
             } else {
                 0
             };
-            self.wiring.ddr_hz = if running.allows_ddr {
+            // The on-board tree independently grants DDR. A firmware tree
+            // can describe the same fixed 1.8 V bus through HS200 alone.
+            // Neither capability is inferred from inherited TAP or HC2.
+            self.wiring.ddr_hz = if running.allows_ddr || running.allows_hs200 {
                 self.wiring.ddr_hz.min(maximum)
             } else {
                 0
@@ -229,6 +232,8 @@ impl Sdmmc {
         let allows_hs200 = hs == Some(&[][..]) && no_18.is_none();
         let allows_ddr = ddr == Some(&[][..]) && no_18.is_none();
         let fixed_supply = !removable
+            && hs.is_none_or(|value| value.is_empty())
+            && ddr.is_none_or(|value| value.is_empty())
             && (allows_hs200 || allows_ddr)
             && fixed_rail(tree, io, 1_800_000)
             && fixed_rail(tree, device, 3_300_000);

@@ -221,17 +221,20 @@ impl Trace<'_> {
         if let Some(initial) = observation.initial {
             self.record_many(7, initial);
         }
-        let Some(transfer) = observation.transfer else {
-            return;
-        };
-        let status = transfer.status;
         // A storage-only probe can use the unused display sample slots.
-        if self.0[12 * 9..20 * 9]
+        let available = self.0[12 * 9..20 * 9]
             .as_chunks::<9>()
             .0
             .iter()
-            .all(|s| s[0] == b'-')
-        {
+            .all(|s| s[0] == b'-');
+        let Some(transfer) = observation.transfer else {
+            if available && let Some(registers) = observation.passive {
+                self.record_many(12, registers);
+            }
+            return;
+        };
+        let status = transfer.status;
+        if available {
             use crate::drivers::mmc::{
                 emmc::{Timing, Width},
                 sdhci::Cleanup,

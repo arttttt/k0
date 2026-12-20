@@ -11,6 +11,10 @@ pub trait Port: Registers {
     fn phy(&self) -> impl Phy + '_ {
         phy::Fixed
     }
+    /// Extra platform registers for a trace without a transfer.
+    fn passive_sample(&self) -> Option<[u32; 5]> {
+        None
+    }
     /// Optional platform sample for diagnostic traces only.
     fn diagnostic(&self) -> u32 {
         0
@@ -424,6 +428,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
 #[derive(Default)]
 pub struct Observation {
     pub initial: Option<[u32; 5]>,
+    pub passive: Option<[u32; 5]>,
     pub transfer: Option<Transfer>,
 }
 
@@ -462,6 +467,11 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         if let Some(out) = observer.as_deref_mut() {
             out.initial = Some(self.snapshot());
             out.transfer = None;
+            out.passive = if active {
+                None
+            } else {
+                self.io.passive_sample()
+            };
         }
         if !active {
             return Err(Error::NotReady.into());
