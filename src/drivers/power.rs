@@ -1,18 +1,26 @@
-//! Operations on a borrowed supply or reset signal. The provider owns
-//! the wiring, readback and bookkeeping for partially completed writes.
+//! Borrowed power resources. Providers own readback and partial writes.
+use super::Timer;
 
-pub trait Supply {
-    /// Check all prerequisites without changing any output.
-    fn ready(&mut self) -> bool;
-    /// Return true only after confirming the requested supply is active.
-    fn enable(&mut self) -> bool;
-    /// Restore the initial state, even after an uncertain enable.
-    /// Leave shared or permanently powered sources alone.
-    fn release(&mut self) -> bool;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Off,
+    Owned,
+    /// Another owner guarantees a stable input for the whole session.
+    Shared,
 }
 
-pub trait Reset {
-    /// None means the level or ownership is uncertain.
-    fn asserted(&mut self) -> Option<bool>;
-    fn set_asserted(&mut self, asserted: bool) -> bool;
+pub trait Supply<E> {
+    /// Read all prerequisites without changing any output.
+    fn state(&mut self) -> Result<State, E>;
+    /// Confirm the output and wait for the provider's rise time here.
+    /// The consumer starts its inter-supply delay only after success.
+    fn enable(&mut self, timer: &impl Timer) -> Result<(), E>;
+    /// Restore the initial state, even after an uncertain enable.
+    /// Keep shared sources on. Retrying after a partial release is valid.
+    fn release(&mut self) -> Result<(), E>;
+}
+
+pub trait Reset<E> {
+    fn asserted(&mut self) -> Result<bool, E>;
+    fn set_asserted(&mut self, asserted: bool) -> Result<(), E>;
 }

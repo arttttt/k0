@@ -4,9 +4,10 @@
 use core::cell::{Cell, RefCell};
 use k0::drivers::{
     Timer,
+    backlight::lp8556::Pwm,
     display::{
         panel::sharp::lq079l1sx01::{self, Fault, Line},
-        tegra::{Mode, command::Commands, prepare, video},
+        tegra::{Mode, cold::Light, command::Commands, prepare, video},
     },
     pmic::palmas::{Grant, Palmas, Rail},
 };
@@ -24,8 +25,13 @@ mod preparation;
 #[path = "mocha_panel/supplies.rs"]
 mod supplies;
 
+#[path = "mocha_panel/backlight.rs"]
+mod backlight;
+#[path = "mocha_panel/controller.rs"]
+mod controller;
 use dsi::{DsiHost, MipiCalibration};
 use gpio::{Gpio, Level::*, Mux, Pad::*};
+use panel::IoSource;
 use std::rc::Rc;
 use supplies::{Failure, FaultBus, Supplies, Write::*};
 
@@ -35,6 +41,8 @@ enum Event {
     Supply(supplies::Write),
     Packet(u32),
     DelayUs(u32),
+    FrameEnd,
+    Brightness(u8),
 }
 
 #[derive(Default, Clone)]
@@ -95,6 +103,18 @@ const CALIBRATION_US: u32 = 75;
 const HOST_SETTLE_US: u32 = 5_000;
 const HOST_RESET_US: u32 = 300;
 
+// Distinct positive bounds exercise timing ownership in the model only.
+const MODEL: panel::Profile = panel::Profile {
+    source: IoSource::R1103Only,
+    io_rise_us: 50,
+    vsp_rise_us: 100,
+    vsn_rise_us: 150,
+};
+const SWITCH: panel::Profile = panel::Profile {
+    source: IoSource::S1100Only,
+    ..MODEL
+};
+
 #[test]
 fn command_cycle_releases_only_the_panel_supplies() {
     use Event::*;
@@ -113,7 +133,8 @@ fn command_cycle_releases_only_the_panel_supplies() {
         ..Clock::default()
     };
     let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
-    let mut lines = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
+    let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, MODEL).unwrap();
+    let (mut lines, mut gate) = power.split();
     let mut calibration = MipiCalibration::default();
     let mut left = DsiHost::reset();
     let mut right = DsiHost::reset();
@@ -134,11 +155,13 @@ fn command_cycle_releases_only_the_panel_supplies() {
     events.expect(&[
         Supply(EnableLdo2),
         DelayUs(500),
-        Supply(SetGpio4),
+        DelayUs(MODEL.io_rise_us),
         DelayUs(12_000),
         Pin(Pi4, High),
+        DelayUs(MODEL.vsp_rise_us),
         DelayUs(12_000),
         Pin(Ps2, High),
+        DelayUs(MODEL.vsn_rise_us),
         DelayUs(20_000),
         Pin(Ph3, High),
         DelayUs(10_000),
@@ -169,9 +192,22 @@ fn command_cycle_releases_only_the_panel_supplies() {
     video::start(&mut left, &mut right, &clock, MODE).unwrap();
     assert_eq!(left.first_column(), 0);
     assert_eq!(right.first_column(), u32::from(MODE.width) / 2);
-    // DC stays stopped here. The DC model covers frame-end and shutdown.
+    // The DC model separately checks that only a new frame-end invokes this callback.
+    let mut device = backlight::Device::new(events.clone());
+    events.push(FrameEnd);
+    assert!(matches!(
+        gate.on_frame(&mut device, &clock, Pwm::HeldHigh, || true),
+        Light::Off
+    ));
+    assert_eq!(device.brightness, 0);
     video::stop(&mut left, &mut right, &clock, MODE).unwrap();
     events.expect(&[
+        FrameEnd,
+        Pin(Pbb4, High),
+        DelayUs(2000),
+        Brightness(31),
+        Brightness(0),
+        Pin(Pbb4, Low),
         DelayUs(HOST_RESET_US),
         DelayUs(HOST_SETTLE_US),
         DelayUs(HOST_RESET_US),
@@ -195,7 +231,6 @@ fn command_cycle_releases_only_the_panel_supplies() {
         DelayUs(10_000),
         Pin(Pi4, Low),
         DelayUs(10_000),
-        Supply(ClearGpio4),
         Supply(DisableLdo2),
     ]);
     assert_eq!(calibration.starts.get(), 2);
@@ -204,7 +239,7 @@ fn command_cycle_releases_only_the_panel_supplies() {
     }
     assert!(gpio.high.borrow().is_empty());
     assert!(!bus.ldo2_on && !bus.gpio4_high);
-    assert_eq!(bus.writes, [EnableLdo2, SetGpio4, ClearGpio4, DisableLdo2]);
+    assert_eq!(bus.writes, [EnableLdo2, DisableLdo2]);
 }
 
 #[test]
@@ -214,7 +249,8 @@ fn cabc_off_profile_reaches_both_hosts() {
     let mut gpio = Gpio::default();
     let requirements = bus.grants().requirements();
     let mut pmic = Palmas::new(&mut bus, &clock, requirements);
-    let mut lines = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
+    let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, MODEL).unwrap();
+    let (mut lines, _) = power.split();
     let mut left = DsiHost::reset();
     let mut right = DsiHost::reset();
     let mut calibration = MipiCalibration::default();
@@ -281,15 +317,26 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
             UnknownGrant(Rail::Gpio4) => access.gpio4 = Grant::Unknown,
         }
         let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
-        let power = panel::Power::from_idle(&mut gpio, &mux, &mut pmic);
-        if matches!(entry, UnknownGrant(Rail::Ldo2 | Rail::Gpio4)) {
-            let error = lq079l1sx01::power_on(&mut power.unwrap(), &clock)
-                .err()
-                .unwrap();
-            assert_eq!(error.failed, Fault::Unavailable(Line::Iovcc));
-            assert_eq!(error.rollback, None);
+        let profile = if matches!(entry, UnknownGrant(Rail::Gpio4)) {
+            SWITCH
         } else {
-            assert!(power.is_none());
+            MODEL
+        };
+        let power = panel::Power::from_idle(&mut gpio, &mux, &mut pmic, profile);
+        if let UnknownGrant(rail @ (Rail::Ldo2 | Rail::Gpio4)) = entry {
+            let mut power = power.unwrap();
+            let (mut lines, _) = power.split();
+            let error = lq079l1sx01::power_on(&mut lines, &clock).err().unwrap();
+            assert_eq!(
+                error.failed,
+                Fault::Read(
+                    Line::Iovcc,
+                    panel::Error::Pmic(rail, k0::drivers::pmic::palmas::Error::Grant)
+                )
+            );
+            assert!(error.rollback.is_none());
+        } else {
+            assert!(power.is_err());
         }
         gpio.events.expect(&[]);
         assert!(bus.writes.is_empty());
@@ -297,92 +344,133 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
 }
 
 #[test]
-fn shared_io_sources_are_preserved_individually() {
-    // Ownership cases for the two-control model. This does not establish
-    // which components are populated on a particular board revision.
-    for shared in [
-        &[Rail::Ldo2][..],
-        &[Rail::Gpio4],
-        &[Rail::Ldo2, Rail::Gpio4],
+fn require_verified_population_and_rise_bounds() {
+    for profile in [
+        panel::Profile {
+            source: IoSource::Unverified,
+            ..MODEL
+        },
+        panel::Profile {
+            io_rise_us: 0,
+            ..SWITCH
+        },
+        panel::Profile {
+            vsp_rise_us: 0,
+            ..MODEL
+        },
+        panel::Profile {
+            vsn_rise_us: 0,
+            ..MODEL
+        },
     ] {
-        let mut bus = Supplies {
-            ldo2_on: shared.contains(&Rail::Ldo2),
-            gpio4_high: shared.contains(&Rail::Gpio4),
-            ..Supplies::default()
-        };
-        let access = bus.grants();
-        let mut gpio = Gpio::default();
+        let mut bus = Supplies::default();
         let clock = Clock::default();
-        let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
-        let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
-        let panel = lq079l1sx01::power_on(&mut power, &clock).unwrap();
-        panel.power_off_after_video_stop().unwrap();
-        assert_eq!(bus.ldo2_on, shared.contains(&Rail::Ldo2));
-        assert_eq!(bus.gpio4_high, shared.contains(&Rail::Gpio4));
-        match shared {
-            [Rail::Ldo2] => assert_eq!(bus.writes, [SetGpio4, ClearGpio4]),
-            [Rail::Gpio4] => assert_eq!(bus.writes, [EnableLdo2, DisableLdo2]),
-            _ => assert!(bus.writes.is_empty()),
-        }
-    }
-}
-
-fn failed_enable(bus: &mut FaultBus) -> Option<Fault> {
-    let access = bus.chip.grants();
-    let mut gpio = Gpio::default();
-    let clock = Clock::default();
-    let mut pmic = Palmas::new(bus, &clock, access.requirements());
-    let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
-    let error = lq079l1sx01::power_on(&mut power, &clock).err().unwrap();
-    assert_eq!(error.failed, Fault::Enable(Line::Iovcc));
-    gpio.events.expect(&[]);
-    assert!(bus.pending.is_none(), "requested bus fault never fired");
-    error.rollback
-}
-
-#[test]
-fn uncertain_io_write_unwinds_only_acquired_sources_in_reverse() {
-    for operation in [EnableLdo2, SetGpio4] {
-        let mut bus = FaultBus::new(operation, Failure::LoseAck);
-        assert_eq!(failed_enable(&mut bus), None);
-        let chip = bus.chip;
-        assert!(!chip.ldo2_on && !chip.gpio4_high);
-        if operation == EnableLdo2 {
-            assert_eq!(chip.writes, [EnableLdo2, DisableLdo2]);
-        } else {
-            assert_eq!(chip.writes, [EnableLdo2, SetGpio4, ClearGpio4, DisableLdo2]);
-        }
+        let mut gpio = Gpio::default();
+        let requirements = bus.grants().requirements();
+        let mut pmic = Palmas::new(&mut bus, &clock, requirements);
+        assert!(panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, profile).is_err());
+        assert!(bus.writes.is_empty());
+        gpio.events.expect(&[]);
     }
 }
 
 #[test]
-fn rejected_write_never_triggers_a_blind_disable() {
-    let mut ldo = FaultBus::new(EnableLdo2, Failure::RejectWrite);
-    assert_eq!(failed_enable(&mut ldo), None);
-    assert_eq!(ldo.attempts, [EnableLdo2]);
-    assert!(ldo.chip.writes.is_empty());
-    assert!(!ldo.chip.ldo2_on && !ldo.chip.gpio4_high);
-
-    let mut gpio = FaultBus::new(SetGpio4, Failure::RejectWrite);
-    assert_eq!(failed_enable(&mut gpio), None);
-    assert_eq!(gpio.attempts, [EnableLdo2, SetGpio4, DisableLdo2]);
-    assert_eq!(gpio.chip.writes, [EnableLdo2, DisableLdo2]);
-    assert!(!gpio.chip.ldo2_on && !gpio.chip.gpio4_high);
+fn each_assembly_preserves_shared_sources_and_never_switches_the_other_path() {
+    for (profile, rail, on, off) in [
+        (MODEL, Rail::Ldo2, EnableLdo2, DisableLdo2),
+        (SWITCH, Rail::Gpio4, SetGpio4, ClearGpio4),
+    ] {
+        for shared in [true, false] {
+            let mut bus = Supplies {
+                ldo2_on: shared && rail == Rail::Ldo2,
+                gpio4_high: shared && rail == Rail::Gpio4,
+                ..Supplies::default()
+            };
+            let clock = Clock::default();
+            let mut gpio = Gpio::default();
+            let mut access = bus.grants();
+            if rail == Rail::Ldo2 {
+                access.gpio4 = Grant::Unknown;
+            } else {
+                access.ldo2 = Grant::Unknown;
+            }
+            let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
+            let mut power =
+                panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, profile).unwrap();
+            let (mut lines, _) = power.split();
+            let panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
+            panel.power_off_after_video_stop().unwrap();
+            if shared {
+                assert!(bus.writes.is_empty());
+            } else {
+                assert_eq!(bus.writes, [on, off]);
+            }
+            assert_eq!(bus.ldo2_on, shared && rail == Rail::Ldo2);
+            assert_eq!(bus.gpio4_high, shared && rail == Rail::Gpio4);
+        }
+    }
 }
 
 #[test]
-fn report_unresolved_power_when_the_bus_stays_unavailable() {
-    let mut bus = FaultBus::new(EnableLdo2, Failure::LoseAckAndStop);
-    assert_eq!(failed_enable(&mut bus), Some(Fault::Release(Line::Iovcc)));
-    assert!(bus.chip.ldo2_on && !bus.chip.gpio4_high);
-    assert_eq!(bus.chip.writes, [EnableLdo2]);
+fn uncertain_write_only_unwinds_the_selected_path_after_readback() {
+    use k0::drivers::pmic::palmas::Error as Cause;
+    for (profile, rail, on, off) in [
+        (MODEL, Rail::Ldo2, EnableLdo2, DisableLdo2),
+        (SWITCH, Rail::Gpio4, SetGpio4, ClearGpio4),
+    ] {
+        for failure in [
+            Failure::RejectWrite,
+            Failure::LoseAck,
+            Failure::LoseAckAndStop,
+        ] {
+            let mut bus = FaultBus::new(on, failure);
+            let mut gpio = Gpio::default();
+            let clock = Clock::default();
+            let access = bus.chip.grants();
+            let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
+            let mut power =
+                panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, profile).unwrap();
+            let (mut lines, _) = power.split();
+            let error = lq079l1sx01::power_on(&mut lines, &clock).err().unwrap();
+            let cause = panel::Error::Pmic(rail, Cause::Bus(()));
+            assert_eq!(error.failed, Fault::Enable(Line::Iovcc, cause));
+            if failure == Failure::LoseAckAndStop {
+                assert_eq!(
+                    error.rollback.unwrap().failed,
+                    Fault::Release(Line::Iovcc, panel::Error::Pmic(rail, Cause::Bus(())))
+                );
+                assert_eq!(bus.chip.writes, [on]);
+            } else {
+                assert!(error.rollback.is_none());
+                if failure == Failure::LoseAck {
+                    assert_eq!(bus.chip.writes, [on, off]);
+                } else {
+                    assert_eq!(bus.attempts, [on]);
+                    assert!(bus.chip.writes.is_empty());
+                }
+            }
+            gpio.events.expect(&[]);
+        }
+    }
 }
 
 #[test]
-fn retain_ldo2_when_gpio4_cannot_be_cleared() {
+fn stuck_switch_retains_pending_shutdown() {
     let mut bus = FaultBus::new(SetGpio4, Failure::LoseAck);
     bus.chip.gpio4_stuck_high = true;
-    assert_eq!(failed_enable(&mut bus), Some(Fault::Release(Line::Iovcc)));
-    assert!(bus.chip.ldo2_on && bus.chip.gpio4_high);
-    assert_eq!(bus.chip.writes, [EnableLdo2, SetGpio4, ClearGpio4]);
+    let mut gpio = Gpio::default();
+    let clock = Clock::default();
+    let access = bus.chip.grants();
+    let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
+    let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic, SWITCH).unwrap();
+    let (mut lines, _) = power.split();
+    let error = lq079l1sx01::power_on(&mut lines, &clock).err().unwrap();
+    assert_eq!(
+        error.rollback.unwrap().failed,
+        Fault::Release(
+            Line::Iovcc,
+            panel::Error::Pmic(Rail::Gpio4, k0::drivers::pmic::palmas::Error::Readback)
+        )
+    );
+    assert_eq!(bus.chip.writes, [SetGpio4, ClearGpio4]);
 }

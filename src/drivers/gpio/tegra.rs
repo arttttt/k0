@@ -54,7 +54,7 @@ impl Pin {
 
     /// The caller must own the output. A masked write preserves other pins.
     #[cfg(feature = "panel")]
-    pub fn set(self, io: &mut impl Registers, mux: &impl Registers, high: bool) -> bool {
+    fn set(self, io: &impl Registers, mux: &impl Registers, high: bool) -> bool {
         const MASKED_OUT: usize = 0xa0;
         const WRITE_ENABLE: u32 = 1 << 8;
         if self.sample(io, mux).output().is_none() {
@@ -63,5 +63,28 @@ impl Pin {
         let value = (WRITE_ENABLE | u32::from(high)) << self.bit;
         io.write(self.port_offset() + MASKED_OUT, value);
         self.sample(io, mux).output() == Some(high)
+    }
+}
+
+/// Exclusive bank reservation. The board may lend disjoint pins from
+/// this reservation because each output uses Tegra's masked write.
+#[cfg(feature = "panel")]
+pub struct Outputs<'a, G, M> {
+    gpio: &'a G,
+    mux: &'a M,
+}
+
+#[cfg(feature = "panel")]
+impl<'a, G: Registers, M: Registers> Outputs<'a, G, M> {
+    pub fn new(gpio: &'a mut G, mux: &'a M) -> Self {
+        Self { gpio, mux }
+    }
+
+    pub fn sample(&self, pin: Pin) -> Sample {
+        pin.sample(self.gpio, self.mux)
+    }
+
+    pub fn set(&self, pin: Pin, high: bool) -> bool {
+        pin.set(self.gpio, self.mux, high)
     }
 }

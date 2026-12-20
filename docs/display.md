@@ -231,6 +231,7 @@ revision and actual fixed supplies before testing.
 4. **Send commands to both links.** The [Sharp driver](https://github.com/arttttt/SmokeMainline/blob/d88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5/drivers/gpu/drm/panel/panel-sharp-lq079l1sx01.c#L72-L86)
    sends sleep out, waits 120 ms, sets brightness to `0xff`, power save
    to `0x01` and display control to `0x2c`, then sends display on. The
+   k0 model substitutes Sharp's `0x02` for Linux's `0x01`. The
    board patch adds a 150 ms settling delay. A failure on either host
    aborts the pair. Panel brightness and backlight current are separate.
 5. **Start video.** Use four lanes per link, RGB888, A for the left
@@ -260,8 +261,8 @@ those frames were transmitted. The model follows Linux and
 sends commands before video. Entering host mode replaces the DSI control
 word and clears video enable.
 
-For CABC command `0x55`, the Mocha model selects on (`0x02`). The panel
-accepts only off (`0x00`) and on in k0, as documented by Sharp LCY-W13Z51
+For CABC command `0x55`, the Mocha model selects on (`0x02`). The k0 driver
+exposes only off (`0x00`) and on, as documented by Sharp LCY-W13Z51
 tables 15 and 19. Linux's `0x01` is outside those tables. This choice
 still needs hardware validation. Compare the fixed rail descriptions
 (Sharp lists nominal ±5.6 V, Mocha names

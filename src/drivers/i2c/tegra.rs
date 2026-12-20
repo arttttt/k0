@@ -44,7 +44,7 @@ pub enum Error {
 pub struct Controller<'a, R, T> {
     io: &'a mut R,
     timer: &'a T,
-    header: u32,
+    id: u8,
     failed: bool,
 }
 
@@ -80,7 +80,7 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         Ok(Self {
             io,
             timer,
-            header: (1 << 16) | (u32::from(id) << 12) | (1 << 4),
+            id,
             failed: false,
         })
     }
@@ -109,6 +109,19 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
             return Err(Error::Timeout);
         }
         Self::new(io, timer, id)
+    }
+
+    /// Only an exclusive port may supply this operation. It must quiesce
+    /// the bus, reset the controller and restore timing and pinmux, without
+    /// changing the external device. On failure it must remain retryable.
+    pub fn with_recovery<F>(self, restore: F) -> Recovering<'a, R, T, F>
+    where
+        F: FnMut(&mut R, &T) -> Result<(), Error>,
+    {
+        Recovering {
+            controller: self,
+            restore,
+        }
     }
 
     fn clear_done(&self) -> Result<(), Error> {
@@ -140,7 +153,7 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         self.failed = true;
         let address = u32::from(device) << 1;
         let reg = u32::from(register);
-        let header = self.header;
+        let header = (1 << 16) | (u32::from(self.id) << 12) | (1 << 4);
         let io = &*self.io;
         let send = |words: &[u32]| {
             for &word in words {
@@ -188,6 +201,33 @@ impl<R: Registers, T: Timer> Bus for Controller<'_, R, T> {
 
     fn write(&mut self, device: u8, register: u8, value: u8) -> Result<(), Error> {
         self.transfer(device, register, Some(value)).map(|_| ())
+    }
+}
+
+/// The first post-fault operation must be a new read. No transaction is
+/// replayed. A failed reset, preparation or read keeps writes inhibited.
+pub struct Recovering<'a, R, T, F> {
+    controller: Controller<'a, R, T>,
+    restore: F,
+}
+
+impl<R: Registers, T: Timer, F: FnMut(&mut R, &T) -> Result<(), Error>> Bus
+    for Recovering<'_, R, T, F>
+{
+    type Error = Error;
+    fn read(&mut self, device: u8, register: u8) -> Result<u8, Error> {
+        let c = &mut self.controller;
+        if c.failed {
+            (self.restore)(c.io, c.timer)?;
+            let mut probe = Controller::prepare(c.io, c.timer, c.id)?;
+            let observed = probe.read(device, register)?;
+            c.failed = false;
+            return Ok(observed);
+        }
+        c.read(device, register)
+    }
+    fn write(&mut self, device: u8, register: u8, value: u8) -> Result<(), Error> {
+        self.controller.write(device, register, value)
     }
 }
 
@@ -337,6 +377,43 @@ mod tests {
             assert_eq!(bus.write(0x58, 0, 0), Err(Error::NotReady));
             assert_eq!(io.writes.borrow().len(), 7);
         }
+    }
+
+    #[test]
+    fn only_a_successful_read_can_unlock_a_failed_transfer() {
+        let clock = Clock::default();
+        let mut io = Fake::new();
+        const NACK_EVENT: u32 = 1 << 3;
+        const ADDRESS: u8 = 0x58;
+        const REGISTER: u8 = 0x52;
+        io.event = NACK_EVENT;
+        let mut resets = 0;
+        let mut bus = Controller::new(&mut io, &clock, 4)
+            .unwrap()
+            .with_recovery(|io, _| {
+                resets += 1;
+                *io = Fake::new();
+                match resets {
+                    1 => return Err(Error::Timeout),
+                    2 => io.set(STATUS, BUSY),
+                    3 => io.event = NACK_EVENT,
+                    _ => {}
+                }
+                Ok(())
+            });
+        assert_eq!(
+            bus.write(ADDRESS, REGISTER, 1),
+            Err(Error::Transfer(NACK_EVENT))
+        );
+        for error in [Error::Timeout, Error::NotReady, Error::Transfer(NACK_EVENT)] {
+            assert_eq!(bus.write(ADDRESS, REGISTER, 0), Err(Error::NotReady));
+            assert_eq!(bus.read(ADDRESS, REGISTER), Err(error));
+        }
+        assert_eq!(bus.write(ADDRESS, REGISTER, 0), Err(Error::NotReady));
+        assert_eq!(bus.read(ADDRESS, REGISTER), Ok(0x42));
+        bus.controller.io.fifo = EMPTY;
+        assert_eq!(bus.write(ADDRESS, REGISTER, 0), Ok(()));
+        assert_eq!(resets, 4);
     }
 
     #[test]

@@ -74,7 +74,6 @@ impl Registers for Gpio {
     fn write(&self, offset: usize, value: u32) {
         let port = offset.checked_sub(MASKED_OUT).expect("unmasked GPIO write");
         let pad = Pad::at(port);
-        assert_ne!(pad, Pbb4, "power sequencing must leave the backlight off");
         let select = WRITE_ENABLE * pad.mask();
         let level = if value == select {
             self.high.borrow_mut().remove(&pad);
