@@ -3,11 +3,36 @@
 use super::pins::{Line, PANEL};
 use k0::drivers::{
     Registers, Timer,
-    display::panel::sharp::lq079l1sx01::PowerResources,
+    display::panel::sharp::lq079l1sx01::{PowerResources, commands::Cabc},
     i2c::Bus,
-    pmic::palmas::{Level, Palmas, Rail},
+    pmic::palmas::{Grant, Ldo, Level, Palmas, Rail, Requirements},
     power::{Reset, Supply},
 };
+
+// Match the Mocha Linux profile. The panel data sheet also describes Still.
+pub const CABC: Cabc = Cabc::Ui;
+
+pub struct Grants {
+    pub ldo2: Grant,
+    pub ldo5: Grant,
+    pub gpio4: Grant,
+}
+
+impl Grants {
+    pub fn requirements(self) -> Requirements {
+        Requirements {
+            ldo2: Ldo {
+                grant: self.ldo2,
+                millivolts: 1800,
+            },
+            ldo5: Ldo {
+                grant: self.ldo5,
+                millivolts: 1200,
+            },
+            gpio4: self.gpio4,
+        }
+    }
+}
 
 pub struct Power<'a, 'b, G, M, B, T> {
     gpio: &'a mut G,

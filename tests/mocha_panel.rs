@@ -112,7 +112,7 @@ fn command_cycle_releases_only_the_panel_supplies() {
         events: events.clone(),
         ..Clock::default()
     };
-    let mut pmic = Palmas::new(&mut bus, &clock, access);
+    let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
     let mut lines = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
     let mut calibration = MipiCalibration::default();
     let mut left = DsiHost::reset();
@@ -147,7 +147,7 @@ fn command_cycle_releases_only_the_panel_supplies() {
         Pin(Ph3, High),
         DelayUs(32_000),
     ]);
-    panel.wake(&mut lp).unwrap();
+    panel.wake(&mut lp, panel::CABC).unwrap();
     // Each opcode goes to both links before its settling interval.
     events.expect(&[
         Packet(dsi::EXIT_SLEEP),
@@ -208,6 +208,44 @@ fn command_cycle_releases_only_the_panel_supplies() {
 }
 
 #[test]
+fn still_picture_profile_reaches_both_hosts() {
+    let clock = Clock::default();
+    let mut bus = Supplies::default();
+    let mut gpio = Gpio::default();
+    let requirements = bus.grants().requirements();
+    let mut pmic = Palmas::new(&mut bus, &clock, requirements);
+    let mut lines = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
+    let mut left = DsiHost::reset();
+    let mut right = DsiHost::reset();
+    let mut calibration = MipiCalibration::default();
+    let mut lp = prepare::commands(
+        &mut calibration,
+        &mut left,
+        &mut right,
+        &clock,
+        prepare::Timing::new(TIMING).unwrap(),
+    )
+    .unwrap();
+    let mut panel = lq079l1sx01::power_on(&mut lines, &clock).unwrap();
+    panel
+        .wake(&mut lp, lq079l1sx01::commands::Cabc::Still)
+        .unwrap();
+    panel.sleep(&mut lp).unwrap();
+    panel.power_off_after_video_stop().unwrap();
+    for host in [left, right] {
+        host.expect_packets(&[
+            dsi::EXIT_SLEEP,
+            dsi::FULL_BRIGHTNESS,
+            dsi::CABC_STILL,
+            dsi::DISPLAY_CONTROL,
+            dsi::DISPLAY_ON,
+            dsi::DISPLAY_OFF,
+            dsi::ENTER_SLEEP,
+        ]);
+    }
+}
+
+#[test]
 fn no_power_changes_on_live_or_indeterminate_entry() {
     enum Entry {
         HighPad(gpio::Pad),
@@ -242,7 +280,7 @@ fn no_power_changes_on_live_or_indeterminate_entry() {
             UnknownGrant(Rail::Ldo2) => access.ldo2 = Grant::Unknown,
             UnknownGrant(Rail::Gpio4) => access.gpio4 = Grant::Unknown,
         }
-        let mut pmic = Palmas::new(&mut bus, &clock, access);
+        let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
         let power = panel::Power::from_idle(&mut gpio, &mux, &mut pmic);
         if matches!(entry, UnknownGrant(Rail::Ldo2 | Rail::Gpio4)) {
             let error = lq079l1sx01::power_on(&mut power.unwrap(), &clock)
@@ -275,7 +313,7 @@ fn shared_io_sources_are_preserved_individually() {
         let access = bus.grants();
         let mut gpio = Gpio::default();
         let clock = Clock::default();
-        let mut pmic = Palmas::new(&mut bus, &clock, access);
+        let mut pmic = Palmas::new(&mut bus, &clock, access.requirements());
         let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
         let panel = lq079l1sx01::power_on(&mut power, &clock).unwrap();
         panel.power_off_after_video_stop().unwrap();
@@ -293,7 +331,7 @@ fn failed_enable(bus: &mut FaultBus) -> Option<Fault> {
     let access = bus.chip.grants();
     let mut gpio = Gpio::default();
     let clock = Clock::default();
-    let mut pmic = Palmas::new(bus, &clock, access);
+    let mut pmic = Palmas::new(bus, &clock, access.requirements());
     let mut power = panel::Power::from_idle(&mut gpio, &Mux::Driven, &mut pmic).unwrap();
     let error = lq079l1sx01::power_on(&mut power, &clock).err().unwrap();
     assert_eq!(error.failed, Fault::Enable(Line::Iovcc));

@@ -1,10 +1,7 @@
 //! TPS65913 model for the board test. Keep the wire values independent
 //! of the driver, including the two different I²C pages (Linux mfd/palmas.h).
-use super::{Event, Timeline};
-use k0::drivers::{
-    i2c::Bus,
-    pmic::palmas::{Grant, Grants},
-};
+use super::{Event, Timeline, panel::Grants};
+use k0::drivers::{i2c::Bus, pmic::palmas::Grant};
 
 const PMIC_PAGE: u8 = 0x58;
 const GPIO_PAGE: u8 = 0x59;

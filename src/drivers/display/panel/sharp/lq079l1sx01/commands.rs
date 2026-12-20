@@ -11,16 +11,37 @@ pub enum Error<E> {
 
 type Step = (u8, Option<u8>, u32);
 
-// Linux uses CABC 1 and sends these in LP before enabling video. Sharp's
-// table describes a different video-first sequence and CABC 2.
-const ON: [Step; 5] = [
-    (0x11, None, 120_000),
-    (0x51, Some(0xff), 0),
-    (0x55, Some(0x01), 0),
-    (0x53, Some(0x2c), 0),
-    (0x29, None, 150_000),
-];
-const OFF: [Step; 2] = [(0x28, None, 100_000), (0x10, None, 150_000)];
+// MIPI DCS short writes, Sharp LCY-W13Z51 and the Linux LP sequence.
+const ENTER_SLEEP: u8 = 0x10;
+const EXIT_SLEEP: u8 = 0x11;
+const DISPLAY_OFF: u8 = 0x28;
+const DISPLAY_ON: u8 = 0x29;
+const WRITE_BRIGHTNESS: u8 = 0x51;
+const WRITE_CONTROL_DISPLAY: u8 = 0x53;
+const WRITE_CABC: u8 = 0x55;
+const BRIGHTNESS_CONTROL: u8 = 1 << 5;
+const DIMMING: u8 = 1 << 3;
+const BACKLIGHT: u8 = 1 << 2;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum Cabc {
+    Ui = 1,
+    Still = 2,
+}
+
+fn wake_sequence(cabc: Cabc) -> [Step; 5] {
+    const CONTROL: u8 = BRIGHTNESS_CONTROL | DIMMING | BACKLIGHT;
+    [
+        (EXIT_SLEEP, None, 120_000),
+        (WRITE_BRIGHTNESS, Some(u8::MAX), 0),
+        (WRITE_CABC, Some(cabc as u8), 0),
+        (WRITE_CONTROL_DISPLAY, Some(CONTROL), 0),
+        (DISPLAY_ON, None, 150_000),
+    ]
+}
+
+const OFF: [Step; 2] = [(DISPLAY_OFF, None, 100_000), (ENTER_SLEEP, None, 150_000)];
 
 fn send<D: DisplayCommandSetWriter>(
     io: &mut D,
@@ -43,8 +64,9 @@ impl<L, T: Timer> Powered<'_, L, T> {
     pub fn wake<D: DisplayCommandSetWriter>(
         &mut self,
         commands: &mut D,
+        cabc: Cabc,
     ) -> Result<(), Error<D::Error>> {
-        send(commands, self.timer, &ON)
+        send(commands, self.timer, &wake_sequence(cabc))
     }
 
     /// The caller has stopped video and turned off the external light.
@@ -103,6 +125,7 @@ mod tests {
 
     #[test]
     fn exact_order_and_no_further_commands_after_failure() {
+        // Independent expected bytes from the Linux sequence.
         let expected = [
             Write(0x11, None),
             Wait(120_000),
@@ -122,7 +145,8 @@ mod tests {
                 log: RefCell::default(),
             };
             let mut bus = &model;
-            let result = send(&mut bus, &model, &ON).and_then(|_| send(&mut bus, &model, &OFF));
+            let result = send(&mut bus, &model, &wake_sequence(Cabc::Ui))
+                .and_then(|_| send(&mut bus, &model, &OFF));
             let (length, outcome) = match fail {
                 0 => (expected.len(), Ok(())),
                 n => match expected[n - 1] {

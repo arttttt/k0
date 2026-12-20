@@ -38,9 +38,28 @@ pub enum Grant {
     SharedActiveHigh,
 }
 
-pub struct Grants {
-    pub ldo2: Grant,
-    pub ldo5: Grant,
+pub struct Ldo {
+    pub grant: Grant,
+    pub millivolts: u16,
+}
+
+impl Ldo {
+    // Linux palmas-regulator.c, linear_min_sel = 1, n_voltages = 50.
+    fn selector(&self) -> Option<u8> {
+        const MIN_MV: u16 = 900;
+        const MAX_MV: u16 = 3300;
+        const STEP_MV: u16 = 50;
+        let mv = self.millivolts;
+        if !(MIN_MV..=MAX_MV).contains(&mv) || !(mv - MIN_MV).is_multiple_of(STEP_MV) {
+            return None;
+        }
+        Some(1 + ((mv - MIN_MV) / STEP_MV) as u8)
+    }
+}
+
+pub struct Requirements {
+    pub ldo2: Ldo,
+    pub ldo5: Ldo,
     pub gpio4: Grant,
 }
 
@@ -66,21 +85,38 @@ pub enum Error<E> {
     Delay,
 }
 
+#[derive(Default)]
+struct Ownership {
+    ldo2: bool,
+    ldo5: bool,
+    gpio4: bool,
+}
+
+impl Ownership {
+    fn for_rail(&mut self, rail: Rail) -> &mut bool {
+        match rail {
+            Rail::Ldo2 => &mut self.ldo2,
+            Rail::Ldo5 => &mut self.ldo5,
+            Rail::Gpio4 => &mut self.gpio4,
+        }
+    }
+}
+
 pub struct Palmas<'a, B, T> {
     bus: &'a mut B,
     timer: &'a T,
-    grants: Grants,
-    raised: [bool; 3],
+    requirements: Requirements,
+    raised: Ownership,
     settling: bool,
 }
 
 impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
-    pub fn new(bus: &'a mut B, timer: &'a T, grants: Grants) -> Self {
+    pub fn new(bus: &'a mut B, timer: &'a T, requirements: Requirements) -> Self {
         Self {
             bus,
             timer,
-            grants,
-            raised: [false; 3],
+            requirements,
+            raised: Ownership::default(),
             settling: false,
         }
     }
@@ -107,9 +143,9 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
 
     fn sample(&mut self, rail: Rail) -> Result<(Level, u8), Error<B::Error>> {
         let grant = match rail {
-            Rail::Ldo2 => self.grants.ldo2,
-            Rail::Ldo5 => self.grants.ldo5,
-            Rail::Gpio4 => self.grants.gpio4,
+            Rail::Ldo2 => self.requirements.ldo2.grant,
+            Rail::Ldo5 => self.requirements.ldo5.grant,
+            Rail::Gpio4 => self.requirements.gpio4,
         };
         if grant == Grant::Unknown {
             return Err(Error::Grant);
@@ -122,11 +158,19 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
             }
             self.settling = false;
         }
-        // Mocha DT requires 1.8 V and 1.2 V. Selector 1 is 900 mV,
-        // with 50 mV steps. Only inspect the configured voltage.
+        // Inspect VSEL without programming it.
         let (value, mask) = match rail {
-            Rail::Ldo2 => (self.ldo(LDO2_CTRL, 0x13, 1 << 1)?, ACTIVE),
-            Rail::Ldo5 => (self.ldo(LDO5_CTRL, 0x07, 1 << 4)?, ACTIVE),
+            Rail::Ldo2 | Rail::Ldo5 => {
+                const LDO2_ASSIGN: u8 = 1 << 1;
+                const LDO5_ASSIGN: u8 = 1 << 4;
+                let (ctrl, bit, ldo) = if rail == Rail::Ldo2 {
+                    (LDO2_CTRL, LDO2_ASSIGN, &self.requirements.ldo2)
+                } else {
+                    (LDO5_CTRL, LDO5_ASSIGN, &self.requirements.ldo5)
+                };
+                let selector = ldo.selector().ok_or(Error::Configuration)?;
+                (self.ldo(ctrl, selector, bit)?, ACTIVE)
+            }
             Rail::Gpio4 => {
                 if self.read(PMIC, PAD2)? & GPIO4_SYSEN1 != 0
                     || self.read(GPIO, DATA_DIR)? & GPIO4 == 0
@@ -138,7 +182,7 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
                 (self.read(GPIO, DATA_OUT)?, GPIO4)
             }
         };
-        let owned = &mut self.raised[rail as usize];
+        let owned = self.raised.for_rail(rail);
         let level = match (grant, value & mask != 0) {
             (Grant::SharedActiveHigh, true) => Level::SharedHigh,
             (Grant::ExclusiveActiveHigh, true) if *owned => Level::High,
@@ -177,7 +221,7 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
         };
         // A lost ACK can still leave the output high. Retain ownership
         // until a fresh sample confirms it is low.
-        self.raised[rail as usize] = true;
+        *self.raised.for_rail(rail) = true;
         self.bus
             .write(device, register, value)
             .map_err(Error::Bus)?;
@@ -191,7 +235,7 @@ impl<'a, B: Bus, T: Timer> Palmas<'a, B, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bus, Error, Grant, Grants, Level, Palmas, Rail, Timer};
+    use super::{Bus, Error, Grant, Ldo, Level, Palmas, Rail, Requirements, Timer};
     use Grant::*;
     use Rail::*;
     use core::cell::Cell;
@@ -224,10 +268,16 @@ mod tests {
     const GPIO4: u8 = 1 << 4;
     const GPIO7: u8 = 1 << 7; // Another consumer already drives GPIO7 high.
 
-    fn grants(grant: Grant) -> Grants {
-        Grants {
-            ldo2: grant,
-            ldo5: grant,
+    fn grants(grant: Grant) -> Requirements {
+        Requirements {
+            ldo2: Ldo {
+                grant,
+                millivolts: 1800,
+            },
+            ldo5: Ldo {
+                grant,
+                millivolts: 1200,
+            },
             gpio4: grant,
         }
     }
@@ -308,6 +358,42 @@ mod tests {
                 _ => panic!("unexpected register write"),
             }
             if self.lost_ack { Err(()) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn another_consumer_checks_its_own_voltages_without_reprogramming() {
+        let clock = Clock::default();
+        for grant in [ExclusiveActiveHigh, SharedActiveHigh] {
+            let mut bus = Model::idle();
+            let mut request = grants(grant);
+            request.ldo2.millivolts = 900;
+            request.ldo5.millivolts = 3300;
+            let mut pmic = Palmas::new(&mut bus, &clock, request);
+            assert_eq!(pmic.state(Ldo2), Err(Error::Configuration));
+            assert_eq!(pmic.state(Ldo5), Err(Error::Configuration));
+            pmic.bus.pmic[LDO2_VOLTAGE as usize] = 1;
+            pmic.bus.pmic[LDO5_VOLTAGE as usize] = 49;
+            let expected = if grant == SharedActiveHigh {
+                for ctrl in [LDO2_CTRL, LDO5_CTRL] {
+                    pmic.bus.pmic[ctrl as usize] |= ACTIVE | STATUS;
+                }
+                Level::SharedHigh
+            } else {
+                Level::Low
+            };
+            for rail in [Ldo2, Ldo5] {
+                assert_eq!(pmic.state(rail), Ok(expected));
+            }
+            assert!(bus.writes.is_empty());
+        }
+        for mv in [0, 899, 925, 3301, 3350, u16::MAX] {
+            let mut bus = Model::idle();
+            let mut request = grants(ExclusiveActiveHigh);
+            request.ldo2.millivolts = mv;
+            let mut pmic = Palmas::new(&mut bus, &clock, request);
+            assert_eq!(pmic.drive(Ldo2, true), Err(Error::Configuration));
+            assert!(bus.writes.is_empty());
         }
     }
 
