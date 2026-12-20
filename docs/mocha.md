@@ -75,6 +75,20 @@ The aligned DTB must fit below `0xfd000000` without overlapping the
 image. These limits describe the inherited RAM layout. The entry
 does not configure the memory controller.
 
+### Integration package limits
+
+The board [build profile](../src/board/mocha/board.mk) uses the input
+addresses from the [Mocha ARM test](../tests/integration/release.py).
+The model places the payload at `BASE = 0x80a00000`, the initramfs at
+`USB_INITRD = 0x82000000` and the DTB at `IN_TREE = 0x83400000`.
+These are assumptions for the packaging budget. The ARM entry still
+derives its load address from the PC and the DTB address from r2.
+
+The initial load limit subtracts the 128 KiB workspace described below
+from the gap before the ramdisk. An embedded kernel can relocate while
+decompressing. The [integration guide](first-release.md#firmware-contract)
+gives the separate check for the relocated copy and expanded Image.
+
 ### Why the linker script is part of the port
 
 [layout.ld](../src/board/mocha/layout.ld) and

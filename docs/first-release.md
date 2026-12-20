@@ -59,8 +59,22 @@ python3 "$MKBOOTIMG" --header_version 0 --base 0x10000000 --pagesize 2048 \
 - The Mocha integration profile budgets 22 MiB from payload base
   `0x80a00000` to initramfs base `0x82000000`. It reserves 128 KiB after
   the zImage for the decompressor. The ZIP enforces the remaining
-  22,937,600 bytes for k0 and zImage together. Check your actual firmware
-  layout and the expanded kernel footprint independently.
+  22,937,600 bytes for k0 and zImage together. This bounds the initial
+  load only. **It cannot establish that decompression leaves the ramdisk
+  intact.**
+- Check relocation separately before booting. For an Image starting at
+  `0x80008000` and a decompressor copying itself above the expanded Image,
+  budget at least the following, including alignment padding. Use byte
+  counts from your kernel build. The package has no expanded Image size.
+
+  ```text
+  expanded Image + padding + relocated zImage + workspace
+      <= 0x82000000 - 0x80008000
+  ```
+
+  For example, a 24 MiB Image and a 10 MiB zImage fail this check even
+  though the initial load fits. Verify relocation, output range and actual
+  workspace for each kernel. The 128 KiB allowance is profile-specific.
 - Pass the machine ID in r1 and an 8-byte aligned physical DTB address
   in r2. The writable tree must fit in `[0x80000000, 0xfd000000)` and
   be at most 2 MiB. Keep payload, tree, initramfs and decompressor
