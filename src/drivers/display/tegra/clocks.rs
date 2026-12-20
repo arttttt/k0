@@ -58,7 +58,7 @@ fn reference_khz(osc: u32) -> Result<u32, Error> {
 fn lp_ready(io: &impl Registers) -> bool {
     const SOURCE_MASK: u32 = 7 << car::SOURCE_SHIFT;
     const PLLP_OUT0: u32 = 0;
-    car::fixed_pllp_running(io)
+    car::PllP::read(io).fixed_rate()
         && car::enabled(io, car::GATES_W, car::DSIA_LP | car::DSIB_LP)
         && [car::LP_SOURCE_A, car::LP_SOURCE_B].into_iter().all(|reg| {
             io.read(reg) & (SOURCE_MASK | car::LP_DIVISOR)

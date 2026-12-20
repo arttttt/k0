@@ -22,7 +22,8 @@ k0 never dereferences the old address or writes into the old image.
 
 1. [SoC access](../src/hardware/soc/tegra124/mod.rs) checks the display
    domain, isolation clamps, gates and resets. The supported firmware
-   profile requires DISP1 from locked PLLD_OUT0 and the DSI clock output
+   profile requires HOST1X from locked PLLP_OUT0, DISP1 from locked
+   PLLD_OUT0 and the DSI clock output
    enabled before the first DC read. Other clock trees skip presentation.
    It temporarily ungates HOST1X if necessary.
    The logo requires the two DSI clocks on and both hosts out of reset.

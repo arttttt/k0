@@ -57,13 +57,33 @@ pub fn host1x_source(car: &impl Registers) -> u32 {
 
 pub const HOST1X_PLLP_OUT0: u32 = 4;
 
-pub fn fixed_pllp_running(car: &impl Registers) -> bool {
-    const PLLP_BASE: usize = 0xa0;
-    const PLLP_MISC: usize = 0xac;
-    const OVERRIDE: u32 = 1 << 28;
-    const LOCK_ENABLE: u32 = 1 << 18;
-    car.read(PLLP_BASE) & (BYPASS | ENABLE | REF_DISABLE | OVERRIDE | LOCK) == ENABLE | LOCK
-        && enabled(car, PLLP_MISC, LOCK_ENABLE)
+pub struct PllP {
+    base: u32,
+    misc: u32,
+}
+
+impl PllP {
+    pub fn read(car: &impl Registers) -> Self {
+        const PLLP_BASE: usize = 0xa0;
+        const PLLP_MISC: usize = 0xac;
+        Self {
+            base: car.read(PLLP_BASE),
+            misc: car.read(PLLP_MISC),
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        const LOCK_ENABLE: u32 = 1 << 18;
+        self.base & (BYPASS | ENABLE | REF_DISABLE | LOCK) == ENABLE | LOCK
+            && self.misc != u32::MAX && self.misc & LOCK_ENABLE != 0
+    }
+
+    /// The LP rate calculation assumes the fixed table. HOST1X register
+    /// access only requires a running clock, regardless of divider ownership.
+    pub fn fixed_rate(&self) -> bool {
+        const OVERRIDE: u32 = 1 << 28;
+        self.running() && self.base & OVERRIDE == 0
+    }
 }
 
 pub struct PllD {
