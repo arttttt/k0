@@ -4,8 +4,8 @@
 //! Keep the clocks and supplies active on failure until both hosts are safe.
 use super::{
     Mode,
-    dsi::host::{self, HOST, IDLE, TALLY, TRIGGER},
     command::{self, Commands, Link},
+    dsi::host::{self, HOST, IDLE, TALLY, TRIGGER},
     dsi::{self, CONTROL, GANGED, POWER, RGB888_FOUR_LANES, SIZE, START, STATUS, VIDEO},
 };
 use crate::drivers::{Registers, Timer};

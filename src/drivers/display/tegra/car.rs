@@ -1,5 +1,6 @@
 //! Tegra124 display clocks. Byte offsets and bit positions from
-//! t12x/arclk_rst.h. Each gate shares a bit with its reset in the same bank.
+//! t12x/arclk_rst.h. Banks L/H/U use matching gate and reset bits.
+//! DSIA_LP and DSIB_LP in W only have gates.
 use crate::drivers::Registers;
 
 pub const RESET_L: usize = 0x04;
@@ -22,6 +23,12 @@ pub const LP_SOURCE_A: usize = 0x620;
 pub const LP_SOURCE_B: usize = 0x624;
 pub const SOURCE_SHIFT: u32 = 29;
 pub const LP_DIVISOR: u32 = 0xff;
+
+pub fn display_uses_plld(car: &impl Registers) -> bool {
+    const DISP1_SOURCE: usize = 0x138;
+    const PLLD_OUT0: u32 = 2;
+    car.read(DISP1_SOURCE) >> SOURCE_SHIFT == PLLD_OUT0
+}
 
 pub fn enabled(car: &impl Registers, reg: usize, mask: u32) -> bool {
     let value = car.read(reg);

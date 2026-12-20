@@ -44,6 +44,8 @@ class Head:
             CAR + 0x18: 0 if case == "dsi-b-off" else 1 << 18,
             CAR + 0x164: 14, PMC + 0x438: 1 << 18,
             PMC + 0x42c: 0,  # CLAMP_STATUS
+            CAR + 0x138: 2 << 29,  # DISP1 from PLLD_OUT0
+            CAR + 0xd0: 0x4802840c, CAR + 0xdc: 0x40400910,  # locked PLLD
             MC + 0x010: 0xffffffff, MC + 0x228: 0xffffffff,
             MC + 0x240: 1 << 31 if case == "translated" else 0,
         }

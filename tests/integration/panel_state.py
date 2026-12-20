@@ -61,6 +61,8 @@ POWER_STATUS, CLAMP = PMC + 0x438, PMC + 0x42c
 RESET_L, RESET_H, RESET_U = CAR + 4, CAR + 8, CAR + 12
 GATES_L, GATES_H, GATES_U, GATES_W = CAR + 0x10, CAR + 0x14, CAR + 0x18, CAR + 0x364
 PLLD, MISC = CAR + 0xd0, CAR + 0xdc
+DC_SOURCE = CAR + 0x138
+PLLD_OUT0 = 2 << 29
 SOURCE_A, SOURCE_B = CAR + 0x620, CAR + 0x624
 PAD = APB + 0x820
 BYPASS, ENABLE, REF_OFF, LOCK, ALT_SOURCE = 1 << 31, 1 << 30, 1 << 29, 1 << 27, 1 << 25
@@ -77,7 +79,7 @@ ENTRY = {
 }
 ENTRY_MUX = {RESET: 0x26, VSP: 0x26, VSN: 0x24, BACKLIGHT_IO: 0x24}
 
-NO_DC = ("dc-off", "dc-reset", "dis-off", "host-reset", "host-stuck", "dis-clamped",
+NO_DC_BASE = ("dc-off", "dc-reset", "dis-off", "host-reset", "host-stuck", "dis-clamped",
          "power-unreadable", "gates-unreadable")
 PLL_FAULTS = {
     "plld-unlocked": (PLLD, LOCK), "plld-bypass": (PLLD, BYPASS),
@@ -86,16 +88,38 @@ PLL_FAULTS = {
     "plld-divider-reset": (MISC, DIV_RESET), "slow-mode": (MISC, SLOW),
     "no-lock-detect": (MISC, LOCK_DETECT),
 }
+AFTER_GATE = {"clamp-after-gate": (CLAMP, DIS), "pll-after-gate": (PLLD, LOCK),
+              "power-after-gate": (POWER_STATUS, DIS)}
+NO_DC = (*NO_DC_BASE, "source-off", *AFTER_GATE, *(c for c in PLL_FAULTS if c != "alternate"))
+AFTER_DC = {"late-dis": (POWER_STATUS, DIS), "late-display-gate": (GATES_L, DISP1),
+            "late-host-reset": (RESET_L, HOST1X), "late-source": (DC_SOURCE, PLLD_OUT0)}
 CHANGES = {"late-reset": (RESET_U, DSIB), "late-clamp": (CLAMP, SOR),
            "late-lock-loss": (PLLD, LOCK), "late-gate": (GATES_H, DSIA)}
 NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off", "sor-clamped",
           "busy", "inactive", "active-stopped", "mode", "shadow-mode", "selector-active",
-          "mux-off", "pad-unreadable", "dsia-unreadable", *PLL_FAULTS, *CHANGES)
+          "mux-off", "pad-unreadable", "dsia-unreadable", "alternate", *CHANGES, *AFTER_DC)
 RUNNING = ("live", "host-on", "backlight-low", "backlight-tristate", "inputs-disabled",
            "lp-a-off", "lp-b-off", "lp-both-off", "lp-unknown", "pad-other-fields", "entry-44f2cc2b")
 CASES = (*RUNNING, "reset-low", "reset-tristate", "vsp-tristate", "vsn-tristate", "vsp-floating",
          "vsn-muxed", "stream-off", "same-half", "swapped", "link-error", "invalid-power",
          "invalid-ganged", *NO_DC, *NO_DSI)
+
+
+# Expected skip fields follow the published wire format.
+SKIP = {
+    1: {"dc-off", "dc-reset", "host-reset", "gates-unreadable"},
+    2: {"dis-off", "sor-off", "power-unreadable", "power-after-gate", "late-dis"},
+    3: {"dis-clamped", "sor-clamped", "clamp-after-gate", "late-clamp"},
+    4: {"source-off", "alternate", "late-source"},
+    5: (set(PLL_FAULTS) - {"alternate"}) | {"late-lock-loss", "pll-after-gate"},
+    6: {"host-stuck", "late-display-gate", "late-host-reset"},
+    8: {"dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "dsia-unreadable",
+        "late-reset", "late-gate"},
+    9: {"mux-off", "pad-unreadable"},
+    10: {"inactive", "busy", "selector-active", "mode", "shadow-mode"},
+    11: {"active-stopped"},
+}
+assert set.union(*SKIP.values()) == set(NO_DC) | set(NO_DSI)
 
 
 class Panel(Head):
@@ -104,6 +128,7 @@ class Panel(Head):
         self.dc = case not in NO_DC
         self.expect_links = self.dc and case not in NO_DSI
         self.changed = False
+        self.host_on_at = None
         self.seen = set()
         self.reg.update({
             POWER_STATUS: (DIS | SOR) & ~{"dis-off": DIS, "sor-off": SOR}.get(case, 0),
@@ -123,6 +148,8 @@ class Panel(Head):
             self.reg[PAD] |= 1  # unrelated pad selection
         if case == "selector-active":
             self.access = 1
+        if case == "source-off":
+            self.reg[DC_SOURCE] = 0
         if case in PLL_FAULTS:
             reg, bit = PLL_FAULTS[case]
             self.reg[reg] ^= bit
@@ -192,7 +219,11 @@ class Panel(Head):
                 and self.reg[reset] & mask == 0)
 
     def can_read_dc(self):
-        return self.powered(DIS) and self.clocked(GATES_L, RESET_L, HOST1X | DISP1)
+        return (self.powered(DIS) and self.clocked(GATES_L, RESET_L, HOST1X | DISP1)
+                and self.reg[DC_SOURCE] == PLLD_OUT0
+                and self.reg[PLLD] & (BYPASS | ENABLE | REF_OFF | LOCK) == ENABLE | LOCK
+                and self.reg[MISC] & (SLOW | CLOCK | DIV_RESET | LOCK_DETECT) == CLOCK | LOCK_DETECT
+                and (self.host_on_at is None or self.now - self.host_on_at >= 10))
 
     def can_read_links(self):
         # Independent oracle at each access, including injected late changes.
@@ -225,18 +256,32 @@ class Panel(Head):
         # transient DC commit, GPIO write or DSI command.
         assert base == CAR or (self.dc and base == DC and off == 4 * ACCESS), (
             self.case, "forbidden MMIO write", hex(base + off))
+        if base == DC:
+            assert self.can_read_dc(), (self.case, "unexpected DC write")
         other_gates = self.reg[GATES_L] & ~HOST1X
         super().write(cpu, off, size, value, base)
         self.reg[GATES_L] |= other_gates
+        if base == CAR and off == 0x320:
+            self.host_on_at = self.now
+            if self.case in AFTER_GATE:
+                addr, bit = AFTER_GATE[self.case]
+                self.reg[addr] ^= bit
+        # The third restored read selector completes the active-bank check.
+        if base == DC and off == 4 * ACCESS and value == 0 and self.case in AFTER_DC:
+            self.restores = getattr(self, "restores", 0) + 1
+            if self.restores == 3:
+                addr, bit = AFTER_DC[self.case]
+                self.reg[addr] ^= bit
         if self.case == "host-stuck":
             self.reg[CAR + 0x10] &= ~HOST1X
 
     def check(self, trace):
-        gated = self.case == "host-stuck" or (self.dc and self.case != "host-on")
+        gated = self.case in ("host-stuck", *AFTER_GATE) or (self.dc and self.case != "host-on")
         assert self.gates == ([0x320, 0x324] if gated else []), self.case
         expected_regs = self.before.copy()
-        if self.case in CHANGES:
-            addr, bit = CHANGES[self.case]
+        faults = CHANGES | AFTER_GATE | AFTER_DC
+        if self.case in faults:
+            addr, bit = faults[self.case]
             expected_regs[addr] ^= bit
         assert expected_regs == self.reg and self.selector == (self.access, self.header, self.pending)
         assert self.active == self.original_active and self.shadow == self.original_shadow
@@ -273,7 +318,9 @@ class Panel(Head):
             words(25, self.links[0] + self.links[1])
         words(37, [int(self.case in RUNNING)])
         registers(38, [CAR + 0xdc])
-        words(39, [{"lp-unknown": 0x0700000a, "entry-44f2cc2b": 0x000c0600}.get(self.case, 0x0600000a)])
+        lp = {"lp-unknown": 0x0700000a, "entry-44f2cc2b": 0x000c0600}.get(self.case, 0x0600000a)
+        reason = next((code for code, cases in SKIP.items() if self.case in cases), 0)
+        words(39, [lp | reason << 27])
         assert int(trace[6], 16) != int(trace[20], 16)
         expected[6], expected[20] = trace[6], trace[20]
         for i, (actual, wanted) in enumerate(zip(trace, expected)):

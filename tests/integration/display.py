@@ -31,6 +31,9 @@ def check(directory, live):
     put(0x60006014, 1 << 16)
     put(0x60006018, 1 << 18)
     put(0x7000e438, 1 << 18)
+    put(0x60006138, 2 << 29)  # DISP1 from PLLD_OUT0
+    put(0x600060d0, 0x4802840c)  # PLLD_BASE
+    put(0x600060dc, 0x40400910)  # PLLD_MISC
     put(dc + 4 * 0x032, 0x20 if live else 0)
     put(dc + 4 * 0x402, 1 << 29)
     put(dc + 4 * 0x409, 0x08000600)

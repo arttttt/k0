@@ -1,8 +1,12 @@
 //! Mocha wiring. The same polarity translates reads and writes.
-use k0::{
-    drivers::gpio::tegra::{Pin, Sample, tegra124},
-    probe::display::PanelPins,
-};
+use k0::drivers::gpio::tegra::{Pin, Sample, tegra124};
+
+pub struct Samples {
+    pub reset: Sample,
+    pub vsp: Sample,
+    pub vsn: Sample,
+    pub backlight_io: Sample,
+}
 
 #[derive(Clone, Copy)]
 enum Polarity {
@@ -69,15 +73,15 @@ impl Requests {
 }
 
 impl Wiring {
-    pub fn observe(&self, mut read: impl FnMut(Pin) -> Sample) -> (PanelPins, Requests) {
+    pub fn observe(&self, mut read: impl FnMut(Pin) -> Sample) -> (Samples, Requests) {
         let reset = read(self.reset.pin);
         let vsp = read(self.vsp.pin);
         let vsn = read(self.vsn.pin);
-        let pins = PanelPins {
-            reset: Some(reset),
-            vsp: Some(vsp),
-            vsn: Some(vsn),
-            backlight_io: Some(read(self.backlight_io.pin)),
+        let pins = Samples {
+            reset,
+            vsp,
+            vsn,
+            backlight_io: read(self.backlight_io.pin),
         };
         let requests = Requests {
             reset_asserted: self.reset.active(reset),
@@ -91,7 +95,7 @@ impl Wiring {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k0::drivers::pmic::palmas::Level;
+    use k0::drivers::pmic::palmas::{self, Level};
 
     const OUTPUT_LOW: Sample = Sample {
         gpio: 0b0011,
@@ -136,7 +140,7 @@ mod tests {
         ] {
             let requests = Requests {
                 reset_asserted: Some(false),
-                vsp_enabled: readback.map(|level| matches!(level, Level::High | Level::SharedHigh)),
+                vsp_enabled: readback.map(palmas::Level::enabled),
                 vsn_enabled: Some(true),
             };
             assert_eq!(requests.panel_requested(), running);

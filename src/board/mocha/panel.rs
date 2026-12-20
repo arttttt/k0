@@ -23,11 +23,9 @@ impl<'a, 'b, G: Registers, M: Registers, B: Bus, T: Timer> Power<'a, 'b, G, M, B
         if requests.reset_asserted != Some(true)
             || requests.vsp_enabled != Some(false)
             || requests.vsn_enabled != Some(false)
-            || pins
-                .backlight_io
-                .and_then(|sample| PANEL.backlight_io.active(sample))
+            || PANEL.backlight_io.active(pins.backlight_io)
                 != Some(false)
-            || !matches!(pmic.state(Rail::Ldo5), Ok(Level::High | Level::SharedHigh))
+            || !pmic.state(Rail::Ldo5).is_ok_and(Level::enabled)
         {
             return None;
         }

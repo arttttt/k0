@@ -19,7 +19,10 @@ mod tree;
 #[cfg(feature = "display")]
 use k0::drivers::display::tegra::{Display, Host, Resolution};
 #[cfg(feature = "display")]
-const RESOLUTION: Resolution = Resolution { width: 1536, height: 2048 };
+const RESOLUTION: Resolution = Resolution {
+    width: 1536,
+    height: 2048,
+};
 #[cfg(feature = "display")]
 const LEFT_HOST: Host = Host::A;
 
@@ -64,13 +67,19 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 let (samples, requests) = pins::PANEL.observe(|pin| clocks.sample_pin(pin));
                 let (inputs, head) = clocks.panel_state(&timer, RESOLUTION);
                 let stream = if requests.panel_requested()
-                    && head.as_ref().is_some_and(|h| h.streaming(LEFT_HOST))
+                    && head.as_ref().is_ok_and(|h| h.streaming(LEFT_HOST))
                 {
                     Stream::Running
                 } else {
                     Stream::Unknown
                 };
-                trace.panel_state(inputs, head, samples, stream);
+                let pins = k0::probe::display::PanelPins {
+                    reset: Some(samples.reset),
+                    vsp: Some(samples.vsp),
+                    vsn: Some(samples.vsn),
+                    backlight_io: Some(samples.backlight_io),
+                };
+                trace.panel_state(inputs, head, pins, stream);
                 trace.after_display(timer.now());
                 return;
             }
@@ -78,7 +87,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             #[cfg(feature = "logo")]
             let mut _ram = _ram;
             #[cfg(feature = "display")]
-            clocks.with_display(&timer, |io, dsi, soc| {
+            let _ = clocks.with_display(&timer, |io, dsi, soc| {
                 let display = Display::new(io, &timer, RESOLUTION);
                 match _fields.display {
                     DisplayRequest::Inspect => {

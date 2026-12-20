@@ -51,6 +51,12 @@ pub enum Level {
     SharedHigh,
 }
 
+impl Level {
+    pub fn enabled(self) -> bool {
+        matches!(self, Self::High | Self::SharedHigh)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
     Bus(E),

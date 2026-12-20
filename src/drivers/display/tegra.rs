@@ -125,11 +125,14 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
         }
     }
 
-    pub fn video_matches(&self, bank: &state::DcState) -> bool {
-        bank.access == 0
-            && bank.activation == 0
-            && bank.scan.matches(self.mode)
-            && self.continuous()
+    pub fn check_video(&self, bank: &state::DcState) -> Result<(), state::Skip> {
+        if bank.access != 0 || bank.activation != 0 || !bank.scan.matches(self.mode) {
+            return Err(state::Skip::EntryBank);
+        }
+        if !self.continuous() {
+            return Err(state::Skip::ActiveBank);
+        }
+        Ok(())
     }
 
     /// Read window A without committing any display state.

@@ -3,7 +3,7 @@ use super::{Clocks, DIS, Mmio, Registers, Timer};
 use k0::drivers::display::tegra::{
     Display, Resolution,
     car::{self, PllD},
-    state::{HeadState, Inputs, Link, Links},
+    state::{HeadState, Inputs, Link, Links, Skip},
 };
 use k0::drivers::gpio::tegra::{Pin, Sample};
 
@@ -27,7 +27,7 @@ impl Clocks {
         &mut self,
         timer: &impl Timer,
         mode: Resolution,
-    ) -> (Inputs, Option<HeadState>) {
+    ) -> (Inputs, Result<HeadState, Skip>) {
         // SAFETY: the firmware entry keeps APB_MISC accessible.
         let misc = unsafe { Mmio::<0x7000_0000, 0x1000>::take() };
         let inputs = Inputs {
@@ -38,37 +38,34 @@ impl Clocks {
             plld: PllD::read(&self.car),
             pad: misc.read(MIPI_PAD_CTRL),
         };
-        let mut head = None;
-        self.with_display(timer, |io, ready, soc| {
+        let head = self.with_display(timer, |io, ready, soc| {
             let display = Display::new(io, timer, mode);
             let dc = display.snapshot();
-            let links = if ready && inputs.dsib_routed() && display.video_matches(&dc) {
-                soc.video_links()
+            let links = if !ready {
+                Err(Skip::LinkClock)
+            } else if !inputs.dsib_routed() {
+                Err(Skip::Routing)
             } else {
-                None
+                display.check_video(&dc).and_then(|()| soc.video_links())
             };
-            head = Some(HeadState { dc, links });
+            HeadState { dc, links }
         });
         (inputs, head)
     }
 
-    fn video_links(&self) -> Option<Links> {
+    fn video_links(&self) -> Result<Links, Skip> {
         // Recheck hardware after DC inspection. No cached trace or board
         // value can grant access. LP receive clocks are needed separately
         // for panel transactions, never issued by this six-register probe.
-        let pll = PllD::read(&self.car);
-        if !pll.running()
-            || !pll.feeds_dsi()
-            || !self.powered(DIS | SOR)
-            || !car::live(
-                &self.car,
-                car::GATES_L,
-                car::RESET_L,
-                car::DISP1 | car::HOST1X,
-            )
-            || !self.dsi_clocks_live()
-        {
-            return None;
+        if !self.display_parent()?.feeds_dsi() {
+            return Err(Skip::Source);
+        }
+        self.check_power(DIS | SOR)?;
+        if !car::live(&self.car, car::GATES_L, car::RESET_L, car::DISP1 | car::HOST1X) {
+            return Err(Skip::HostClock);
+        }
+        if !self.dsi_clocks_live() {
+            return Err(Skip::LinkClock);
         }
         // SAFETY: both hosts are accessible under the exclusive, stable
         // firmware clock tree. The HOST1X borrow spans both reads.
@@ -78,7 +75,7 @@ impl Clocks {
                 Mmio::<0x5440_0000, 0x1000>::take(),
             )
         };
-        Some(Links {
+        Ok(Links {
             a: Link::read(&a),
             b: Link::read(&b),
         })

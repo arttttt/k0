@@ -46,6 +46,7 @@ host-test:
 	$(CARGO) test --locked --lib --tests --no-default-features --features "$(FEATURES)"
 
 lint:
+	@! grep -nE '^Warning: truncated output|…[[:digit:]]+ tokens truncated…' README.md docs/*.md tools/mocha/README.md
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --locked --lib --tests --no-default-features --features "$(FEATURES)" -- -D warnings
 	$(CARGO) clippy --locked --release --target $(TARGET) --no-default-features --features "$(BOARD) $(FEATURES)" --bin k0 -- -D warnings

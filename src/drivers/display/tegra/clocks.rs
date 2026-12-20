@@ -8,8 +8,6 @@ use crate::drivers::Registers;
 const OSC_CTRL: usize = 0x50;
 const PLLP_BASE: usize = 0xa0;
 const PLLP_MISC: usize = 0xac;
-const DISP1_SOURCE: usize = 0x138;
-const PLLD_OUT0: u32 = 2;
 const LP_DIVIDER: u32 = 10;
 const PLLP_HZ: u32 = 408_000_000;
 const BITS_PER_PIXEL_PER_LANE: u32 = 24 / (2 * 4); // RGB888, two four-lane links.
@@ -94,7 +92,7 @@ pub fn audit(car: &impl Registers, pixel_hz: u32) -> Result<Rates, Error> {
     if !pll.running() {
         return Err(Error::Pll);
     }
-    if !pll.feeds_dsi() || car.read(DISP1_SOURCE) >> car::SOURCE_SHIFT != PLLD_OUT0 {
+    if !pll.feeds_dsi() || !car::display_uses_plld(car) {
         return Err(Error::Source);
     }
     if !lp_ready(car) {

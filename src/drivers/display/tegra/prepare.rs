@@ -2,8 +2,11 @@
 //! Register numbers below are word offsets.
 use super::{
     calibration,
-    dsi::{self, CONTROL, GANGED, POWER, STATUS, host::{self, CRC_RESET, HOST, HOST_SETTLE_US, IDLE, LP_WRITE, TALLY, TRIGGER}},
     command::{self, Commands, Link},
+    dsi::{
+        self, CONTROL, GANGED, POWER, STATUS,
+        host::{self, CRC_RESET, HOST, HOST_SETTLE_US, IDLE, LP_WRITE, TALLY, TRIGGER},
+    },
 };
 use crate::drivers::{Registers, Timer};
 

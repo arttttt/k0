@@ -81,15 +81,31 @@ pub struct Links {
     pub b: Link,
 }
 
+/// Earliest condition that prevented inspection, independent of trace encoding.
+#[derive(Clone, Copy)]
+pub enum Skip {
+    HeadClock,
+    Power,
+    Isolation,
+    Source,
+    Pll,
+    HostClock,
+    HostDelay,
+    LinkClock,
+    Routing,
+    EntryBank,
+    ActiveBank,
+}
+
 pub struct HeadState {
     pub dc: DcState,
-    /// Present only on a matching continuous video mode in both DC banks.
-    pub links: Option<Links>,
+    /// Requires the DSIB route and matching video in both DC banks.
+    pub links: Result<Links, Skip>,
 }
 
 impl HeadState {
     pub fn streaming(&self, left: Host) -> bool {
-        let Some(links) = &self.links else {
+        let Ok(links) = &self.links else {
             return false;
         };
         let (first, second) = match left {

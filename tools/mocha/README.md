@@ -784,10 +784,23 @@ display trace reuses the storage slots.
 | 0–6, 12–20 | Standard clock, DC and timer values. Unavailable DC slots remain blank. |
 | 7–11 | CAR reset H/U, W gates, PLLD base, APB MIPI pad selector |
 | 21–24 | PH3 reset, PI4 VSP, PS2 VSN, PBB4 backlight I/O. GPIO CNF, OE, OUT, IN in bits 0–3. Raw pinmux begins at bit 8. An unavailable sample stays blank. |
-| 25–30, 31–36 | DSI A and B. Each reports POWER, CONTROL, STATUS, ganged enable, first column and packed half widths. Both groups stay blank if access cannot be established. |
+| 25–30, 31–36 | DSI A and B. Each reports POWER, CONTROL, STATUS, ganged enable, first column and packed half widths. Both groups stay blank when access, DSIB routing or continuous video in both banks cannot be confirmed. |
 | 37 | 1 for a matching running configuration. 0 means unknown, including stopped and inaccessible hardware. |
 | 38 | PLLD miscellaneous control |
 | 39 | LP clock source and divisor for A in the low half and B in the high half. Each half packs the source into bits 10–8 and the divisor into bits 7–0. |
+
+Slot 39 also reports the first reason for skipping inspection in bits
+31–27. Mask each packed LP value with `0x7ff` before decoding it.
+
+| Code | Reason |
+| --- | --- |
+| 0 | Both hosts were sampled. Check slot 37 for the classification. |
+| 1 | Head or HOST1X unavailable at entry |
+| 2, 3 | Partition power or isolation check failed |
+| 4, 5 | Unsupported clock source or PLLD not ready |
+| 6, 7 | HOST1X or DISP1 unavailable after entry, or HOST1X delay failed |
+| 8, 9 | DSI clock/reset or DSIB pad route failed |
+| 10, 11 | Entry bank busy or mismatched, or active video not confirmed |
 
 Slot 4 records PMC power status. Isolation clamps are checked separately.
 Slot 9 carries the LP gates in bits 19 and 20. Slot 39 records the source

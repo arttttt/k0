@@ -1,7 +1,8 @@
 use super::Trace;
+use crate::drivers::{Registers, Timer, display::tegra::Display};
 use crate::drivers::display::tegra::{
     car,
-    state::{DcState, HeadState, Inputs, Link},
+    state::{DcState, HeadState, Inputs, Link, Skip},
 };
 use crate::drivers::gpio::tegra::Sample;
 
@@ -18,7 +19,6 @@ pub enum Stream {
     Running,
     Unknown,
 }
-use crate::drivers::{Registers, Timer, display::tegra::Display};
 
 pub fn inspect<R: Registers, T: Timer>(
     mut display: Display<'_, R, T>,
@@ -89,7 +89,7 @@ impl Trace<'_> {
     pub fn panel_state(
         &mut self,
         inputs: Inputs,
-        head: Option<HeadState>,
+        head: Result<HeadState, Skip>,
         pins: PanelPins,
         stream: Stream,
     ) {
@@ -115,10 +115,29 @@ impl Trace<'_> {
         let [a, b] = inputs
             .lp_sources
             .map(|v| ((v >> car::SOURCE_SHIFT) << 8) | (v & car::LP_DIVISOR));
-        self.record_many(LINK_CLOCKS, [inputs.plld.misc, a | b << 16]);
-        if let Some(head) = head {
+        let reason = match &head {
+            Err(skip) => Some(skip),
+            Ok(head) => head.links.as_ref().err(),
+        };
+        let reason = match reason {
+            None => 0u32,
+            Some(Skip::HeadClock) => 1,
+            Some(Skip::Power) => 2,
+            Some(Skip::Isolation) => 3,
+            Some(Skip::Source) => 4,
+            Some(Skip::Pll) => 5,
+            Some(Skip::HostClock) => 6,
+            Some(Skip::HostDelay) => 7,
+            Some(Skip::LinkClock) => 8,
+            Some(Skip::Routing) => 9,
+            Some(Skip::EntryBank) => 10,
+            Some(Skip::ActiveBank) => 11,
+        };
+        const SKIP_SHIFT: u32 = 27;
+        self.record_many(LINK_CLOCKS, [inputs.plld.misc, a | b << 16 | reason << SKIP_SHIFT]);
+        if let Ok(head) = head {
             self.dc_state(head.dc);
-            if let Some(links) = head.links {
+            if let Ok(links) = head.links {
                 self.link_state(LINK_A, links.a);
                 self.link_state(LINK_B, links.b);
             }
@@ -142,5 +161,34 @@ impl Trace<'_> {
                 result.stage,
             ],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drivers::display::tegra::car::PllD;
+
+    #[test]
+    fn unavailable_supply_sample_stays_blank_without_shifting_other_pins() {
+        let inputs = Inputs {
+            reset_h: 0, reset_u: 0, gates_w: 0, lp_sources: [0; 2],
+            plld: PllD { base: 0, misc: 0 }, pad: 0,
+        };
+        let pins = PanelPins {
+            reset: Some(Sample { gpio: 3, mux: 0 }),
+            vsp: None,
+            vsn: Some(Sample { gpio: 7, mux: 0 }),
+            backlight_io: None,
+        };
+        let mut bytes = [b'-'; 360];
+        let mut trace = Trace::start(&mut bytes, [0; 6], 0);
+        trace.panel_state(inputs, Err(Skip::Power), pins, Stream::Unknown);
+        let slot = |index: usize| &bytes[index * 9..index * 9 + 8];
+        assert_eq!(slot(21), b"00000003");
+        assert_eq!(slot(22), b"--------");
+        assert_eq!(slot(23), b"00000007");
+        assert_eq!(slot(24), b"--------");
+        assert_eq!(slot(37), b"00000000");
     }
 }

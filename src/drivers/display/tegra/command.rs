@@ -4,7 +4,10 @@
 //! FIFOs and keeps their clocks on throughout the borrow. These registers
 //! alone cannot establish calibration, panel power or exclusive ownership.
 pub use super::Host as Link;
-use super::dsi::{self, FIFO_FAULT, HOST_ENABLE, host::{self, CRC_RESET, IDLE, LP_WRITE, RX_COUNT, TRIGGER_HOST_TRANSFER}};
+use super::dsi::{
+    self, FIFO_FAULT, HOST_ENABLE,
+    host::{self, CRC_RESET, IDLE, LP_WRITE, RX_COUNT, TRIGGER_HOST_TRANSFER},
+};
 use crate::drivers::{Registers, Timer, display::panel::DisplayCommandSetWriter};
 
 // Tegra DSI register numbers are word offsets.
@@ -16,7 +19,6 @@ const TRIGGER: usize = 4 * host::TRIGGER;
 const STATUS: usize = 4 * dsi::STATUS;
 const TALLY: usize = 4 * host::TALLY;
 const GANGED: usize = 4 * dsi::GANGED;
-
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
