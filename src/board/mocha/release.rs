@@ -5,7 +5,7 @@ use core::ops::Range;
 use k0::{
     boot::buffers::Buffers,
     config::{
-        request::{MARKER, ReleaseMode, Verification},
+        request::{MARKER, Profile, ReleaseMode, Verification},
         source::BootSource,
     },
     drivers::{Timer, mmc::tegra::Port},
@@ -134,13 +134,22 @@ impl Job<'_, '_> {
                 .then_some(self.initrd),
         };
         let mut command = [0; 512];
-        let edited = args::compose(prepared.command, firmware, &mut command)
-            .filter(|_| tree::compatible(buffers.parts[2]))
-            .and_then(|line| {
-                let extra = self.marker.map(|value| (MARKER, value));
-                chosen::prepare(buffers.parts[2], line, initrd?, extra).ok()
-            })
-            .filter(|_| !expired(start));
+        let stdout = match self.request.profile {
+            Profile::Public => None,
+            Profile::Dev => Some(c"serial0:115200n8"),
+        };
+        let edited = args::compose(
+            self.request.profile,
+            prepared.command,
+            firmware,
+            &mut command,
+        )
+        .filter(|_| tree::compatible(buffers.parts[2], stdout))
+        .and_then(|line| {
+            let extra = self.marker.map(|value| (MARKER, value));
+            chosen::prepare_with(buffers.parts[2], line, initrd?, extra, stdout, None).ok()
+        })
+        .filter(|_| !expired(start));
         let Some(len) = edited else {
             buffers.clear();
             return Err(Failure::PrepareTree);
