@@ -129,7 +129,12 @@ SKIP = {
     11: {"active-stopped"},
     16: {"host-pllm"},
     18: {"host-pllc"},
-    20: {*HOST_FAULTS, "pllp-unreadable", "pllp-after-gate", "late-pllp"},
+    24: {"pllp-unreadable"},
+    25: {"pllp-bypass"},
+    26: {"pllp-off"},
+    27: {"pllp-no-reference"},
+    28: {"pllp-detect"},
+    29: {"pllp-unlocked", "pllp-after-gate", "late-pllp"},
     23: {"host-parent-unknown"},
 }
 assert set.union(*SKIP.values()) == set(NO_DC) | set(NO_DSI)

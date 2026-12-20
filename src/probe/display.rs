@@ -71,6 +71,14 @@ fn skip_code(reason: Option<&Skip>) -> u32 {
         Some(Skip::EntryBank) => 10,
         Some(Skip::ActiveBank) => 11,
         Some(Skip::HostSource(source)) => HOST_SOURCE_FLAG | source,
+        Some(Skip::HostPll(fault)) => match fault {
+            car::PllPFault::Unreadable => 24,
+            car::PllPFault::Bypass => 25,
+            car::PllPFault::Disabled => 26,
+            car::PllPFault::Reference => 27,
+            car::PllPFault::Detection => 28,
+            car::PllPFault::Unlocked => 29,
+        },
     }
 }
 

@@ -803,11 +803,12 @@ in slot 7 if the head is inaccessible. Mask each packed LP value with `0x7ff` be
 | 6, 7 | HOST1X or DISP1 unavailable after entry, or HOST1X delay failed |
 | 8, 9 | DSI clock/reset or DSIB pad route failed |
 | 10, 11 | Entry bank busy or mismatched, or active video not confirmed |
-| 16–23 | HOST1X source unsupported or unavailable. The low three bits give the selector from CAR offset `0x180`. |
+| 16–19, 21–23 | Unsupported HOST1X source. The low three bits give the selector from CAR offset `0x180`. |
+| 24, 25, 26 | PLLP registers unreadable, bypass active, or PLLP disabled |
+| 27, 28, 29 | PLLP reference disabled, lock detection disabled, or PLLP unlocked |
 
-Code 20 means HOST1X selects PLLP_OUT0 (4), but PLLP is unavailable.
-The probe checks enable, reference, bypass, lock detection and lock.
-Other HOST1X selectors are outside the supported handoff profile.
+The supported HOST1X selector is 4 (PLLP_OUT0). Codes 24–29 mean
+the selector matched but the clock could not be confirmed.
 
 Slot 4 records PMC power status. Isolation clamps are checked separately.
 Slot 9 carries the LP gates in bits 19 and 20. Slot 39 records the source

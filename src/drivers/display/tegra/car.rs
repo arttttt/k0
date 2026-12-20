@@ -57,6 +57,16 @@ pub fn host1x_source(car: &impl Registers) -> u32 {
 
 pub const HOST1X_PLLP_OUT0: u32 = 4;
 
+#[derive(Clone, Copy)]
+pub enum PllPFault {
+    Unreadable,
+    Bypass,
+    Disabled,
+    Reference,
+    Detection,
+    Unlocked,
+}
+
 pub struct PllP {
     base: u32,
     misc: u32,
@@ -72,17 +82,34 @@ impl PllP {
         }
     }
 
-    pub fn running(&self) -> bool {
+    pub fn check(&self) -> Result<(), PllPFault> {
         const LOCK_ENABLE: u32 = 1 << 18;
-        self.base & (BYPASS | ENABLE | REF_DISABLE | LOCK) == ENABLE | LOCK
-            && self.misc != u32::MAX && self.misc & LOCK_ENABLE != 0
+        if self.base == u32::MAX || self.misc == u32::MAX {
+            return Err(PllPFault::Unreadable);
+        }
+        if self.base & BYPASS != 0 {
+            return Err(PllPFault::Bypass);
+        }
+        if self.base & ENABLE == 0 {
+            return Err(PllPFault::Disabled);
+        }
+        if self.base & REF_DISABLE != 0 {
+            return Err(PllPFault::Reference);
+        }
+        if self.misc & LOCK_ENABLE == 0 {
+            return Err(PllPFault::Detection);
+        }
+        if self.base & LOCK == 0 {
+            return Err(PllPFault::Unlocked);
+        }
+        Ok(())
     }
 
     /// The LP rate calculation assumes the fixed table. HOST1X register
     /// access only requires a running clock, regardless of divider ownership.
     pub fn fixed_rate(&self) -> bool {
         const OVERRIDE: u32 = 1 << 28;
-        self.running() && self.base & OVERRIDE == 0
+        self.check().is_ok() && self.base & OVERRIDE == 0
     }
 }
 

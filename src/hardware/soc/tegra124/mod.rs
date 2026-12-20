@@ -104,9 +104,10 @@ impl Clocks {
     #[cfg(feature = "display")]
     fn display_parents(&self) -> Result<car::PllD, Skip> {
         let host_source = car::host1x_source(&self.car);
-        if host_source != car::HOST1X_PLLP_OUT0 || !car::PllP::read(&self.car).running() {
+        if host_source != car::HOST1X_PLLP_OUT0 {
             return Err(Skip::HostSource(host_source));
         }
+        car::PllP::read(&self.car).check().map_err(Skip::HostPll)?;
         if !car::display_uses_plld(&self.car) {
             return Err(Skip::Source);
         }

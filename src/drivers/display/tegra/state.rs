@@ -92,6 +92,7 @@ pub enum Skip {
     Pll,
     HostClock,
     HostSource(u32),
+    HostPll(super::car::PllPFault),
     HostDelay,
     LinkClock,
     Routing,
