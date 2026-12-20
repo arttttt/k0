@@ -47,10 +47,10 @@ It constructs `Display` with the panel size of 1536 × 2048.
 | Decision | Owner | Consequence |
 | --- | --- | --- |
 | Is the head accessible? | [Tegra124 clocks](../src/hardware/soc/tegra124/mod.rs) | Check DISP1, the display domain and HOST1X reset. Temporarily enable HOST1X if necessary. |
-| Which operation was requested? | [Board](../src/board/mocha/mod.rs) | Dispatch the DTB request to inspection, colors or the optional logo. |
+| Which operation was requested? | [Board](../src/board/mocha/display.rs) | Dispatch the DTB request to inspection, colors or the optional logo. |
 | Can the controller use our scratch RAM? | [Logo](../src/board/mocha/logo.rs) and [entry](../src/hardware/entry.rs) | Check addressing and borrow a bounded buffer outside the live inputs. |
 | Can the current window be changed? | [Scanout](../src/drivers/display/tegra/scanout.rs) | Check both register banks and require a known linear window. Restore and verify it after presentation. |
-| Can RAM be reused? | [Board](../src/board/mocha/mod.rs) | Stop before Linux if the display might still be reading the buffer. |
+| Can RAM be reused? | [Board](../src/board/mocha/display.rs) | Stop before Linux if the display might still be reading the buffer. |
 
 The register borrow ends before HOST1X returns to its original state.
 The color check can run alongside SDMMC4. Window inspection, panel

@@ -135,7 +135,7 @@ image that exposes swapped or missing halves.
 ## Independent panel startup
 
 The Mocha entry point can inspect the display with `--panel-state`.
-The [board](../src/board/mocha/mod.rs) reports a matching video configuration
+The [board](../src/board/mocha/display.rs) reports a matching video configuration
 only if reset is released, both bias supplies are requested and the
 [dual-link registers](../src/drivers/display/tegra/state.rs) agree with
 the expected split. It treats all other cases as unknown. Neither result
