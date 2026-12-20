@@ -493,6 +493,14 @@ def run(tmp, control, rails_only):
         boot(name, (WIDTH8, 1, DDR))
     boot("override", (0, 0, LEGACY))
     boot("no-codes", (WIDTH8, 2, HS))
+    # Even a complete set of private properties on the incoming host
+    # cannot replace the built-in board's delays or calibration offsets.
+    for prop in ("tap-delay", "trim-delay", "ddr-trim-delay", "calibration-offsets",
+                 "sdr-max-hz", "ddr-max-hz", "max-power-class"):
+        subprocess.run(["fdtput", "-t", "x", dtb, EMMC, "k0," + prop, "ffffffff"], check=True)
+    select_tree()
+    boot("cal-incoming-profile", (WIDTH8, 2, HS))
+    boot("ddr", (WIDTH8, 1, DDR))
     configure("mmc-ddr-1_8v")
     boot("ddr", (WIDTH8, 1, DDR))
     subprocess.run(["fdtput", "-d", dtb, EMMC, "mmc-hs200-1_8v"], check=True)

@@ -8,9 +8,47 @@ use crate::drivers::{Registers, clock::tegra124::SDMMC_SOURCE_HZ};
 pub use pads::Calibration;
 pub use sdmmc4::{Sdmmc4, Wiring};
 const VENDOR_CLOCK: usize = 0x100;
-const TAP: u32 = 0xff << 16;
-const TRIM: u32 = 0x1f << 24;
-const SDR_TRIM: u32 = 4 << 24;
+const TAP_SHIFT: u32 = 16;
+const TRIM_SHIFT: u32 = 24;
+const MAX_TRIM: u32 = 0x1f;
+const TAP: u32 = 0xff << TAP_SHIFT;
+const TRIM: u32 = MAX_TRIM << TRIM_SHIFT;
+
+/// Board-specific phase settings for VENDOR_CLOCK. CMD21 replaces
+/// only the initial TAP during HS200 tuning.
+#[derive(Clone, Copy)]
+pub struct Delays {
+    tap: u8,
+    trim: u8,
+    ddr_trim: u8,
+}
+
+impl Delays {
+    pub fn new(tap: u32, trim: u32, ddr_trim: u32) -> Option<Self> {
+        if trim > MAX_TRIM || ddr_trim > MAX_TRIM {
+            return None;
+        }
+        Some(Self {
+            tap: tap.try_into().ok()?,
+            trim: trim as u8,
+            ddr_trim: ddr_trim as u8,
+        })
+    }
+
+    fn sdr(self) -> u32 {
+        // The borrowed SDR path qualifies TAP zero only (TRM 29.7.2).
+        u32::from(self.trim) << TRIM_SHIFT
+    }
+
+    fn hs200(self) -> u32 {
+        (u32::from(self.tap) << TAP_SHIFT) | self.sdr()
+    }
+
+    fn ddr52(self) -> u32 {
+        (u32::from(self.tap) << TAP_SHIFT) | (u32::from(self.ddr_trim) << TRIM_SHIFT)
+    }
+}
+
 pub const LEGACY_HZ: u32 = SDMMC_SOURCE_HZ / 8;
 
 pub fn vendor_clock(io: &impl Registers) -> u32 {
@@ -31,9 +69,11 @@ pub fn slot(width: Width, max_hz: u32) -> Slot {
 
 /// Tegra K1 TRM 29.7.2. SDR uses the existing delay settings.
 /// Keep the established one-line /8 path on unknown delay settings.
-pub fn emmc(io: &impl Registers, width: Width, max_hz: u32) -> Slot {
+pub fn emmc(io: &impl Registers, width: Width, max_hz: u32, delays: Option<Delays>) -> Slot {
     let mut slot = slot(width, max_hz);
-    if vendor_clock(io) & (TAP | TRIM) == SDR_TRIM && super::sdhci::long_timeout(io) {
+    if delays.is_some_and(|profile| vendor_clock(io) & (TAP | TRIM) == profile.sdr())
+        && super::sdhci::long_timeout(io)
+    {
         slot.high_speed = true;
     } else {
         slot.wired = Width::One;

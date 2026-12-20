@@ -30,7 +30,11 @@
         max-frequency = <81600000>;
         k0,sdr-max-hz = <25500000>;
         k0,ddr-max-hz = <40800000>;
+        // R24.1 tegra124-mocha-sdhci.dtsi, fixed 1.8 V signalling.
         k0,calibration-offsets = <0x0202>;
+        k0,tap-delay = <4>;
+        k0,trim-delay = <4>;
+        k0,ddr-trim-delay = <0>;
         k0,max-power-class = <13>;
     };
 };

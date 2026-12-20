@@ -1,7 +1,7 @@
 //! Resolve the supported Tegra124 eMMC wiring from the firmware tree.
 //! A register tuple can only select a known window. It never becomes a pointer.
 use super::{CAR_BASE, CAR_SIZE};
-use k0::drivers::mmc::tegra::{Calibration, Wiring};
+use k0::drivers::mmc::tegra::{Calibration, Delays, Wiring};
 use k0::drivers::{clock::tegra124 as gates, mmc::emmc::Width};
 use k0::linux::{Node, visit_nodes};
 
@@ -43,14 +43,48 @@ impl Sdmmc {
 
     /// The built-in description supplies the upper bound. An inherited
     /// host must independently resolve to the same validated CAR/window.
-    pub fn onboard(tree: &[u8]) -> Option<Self> {
-        Self::find(tree, BASE, gates::SDMMC4_GATE, None)
+    fn onboard(tree: &[u8]) -> Option<Self> {
+        let (mut port, host) = Self::find(tree, BASE, gates::SDMMC4_GATE, None)?;
+        let [slow, limit, offsets, class, tap, trim, ddr_trim] = host.properties([
+            b"k0,sdr-max-hz",
+            b"k0,ddr-max-hz",
+            b"k0,calibration-offsets",
+            b"k0,max-power-class",
+            b"k0,tap-delay",
+            b"k0,trim-delay",
+            b"k0,ddr-trim-delay",
+        ])?;
+        let cell = |v: &[u8]| Some(u32::from_be_bytes(v.try_into().ok()?));
+        let max = port.max_hz?;
+        port.max_hz = Some(cell(slow?)?.min(max));
+        let wiring = &mut port.wiring;
+        wiring.hs200_hz = if port.allows_hs200 { max } else { 0 };
+        wiring.ddr_hz = if port.allows_ddr {
+            cell(limit?)?.min(max)
+        } else {
+            0
+        };
+        wiring.calibration = Some(Calibration::new(cell(offsets?)?)?);
+        wiring.delays = Some(Delays::new(cell(tap?)?, cell(trim?)?, cell(ddr_trim?)?)?);
+        wiring.power_class = cell(class?)?.try_into().ok()?;
+        if wiring.power_class > 15 {
+            return None;
+        }
+        Some(port)
+    }
+
+    pub fn delays(&self) -> Option<Delays> {
+        self.wiring.delays
     }
 
     fn constrained_by(mut self, running: Self) -> Self {
         self.width = self.width.min(running.width);
         if !running.fixed_supply {
-            self.wiring = Wiring::default();
+            // The SDR qualification still uses the board trim.
+            self.wiring = Wiring {
+                delays: self.wiring.delays,
+                ..Wiring::default()
+            };
         } else {
             self.wiring.vcc = Some(k0::drivers::mmc::emmc::Supply::High);
             let maximum = running.max_hz.unwrap_or(u32::MAX);
@@ -78,14 +112,19 @@ impl Sdmmc {
     pub fn discover(board: &[u8], tree: &[u8], #[cfg(feature = "sd")] pins: [u32; 2]) -> Hosts {
         Hosts {
             emmc: Self::onboard(board)
-                .zip(Self::onboard(tree))
-                .map(|(port, running)| port.constrained_by(running)),
+                .zip(Self::find(tree, BASE, gates::SDMMC4_GATE, None))
+                .map(|(port, (running, _))| port.constrained_by(running)),
             #[cfg(feature = "sd")]
-            sd: Self::find(tree, SD_BASE, gates::SDMMC3_GATE, Some(pins)),
+            sd: Self::find(tree, SD_BASE, gates::SDMMC3_GATE, Some(pins)).map(|(port, _)| port),
         }
     }
 
-    fn find(tree: &[u8], base: usize, gate_id: u32, pins: Option<[u32; 2]>) -> Option<Self> {
+    fn find(
+        tree: &[u8],
+        base: usize,
+        gate_id: u32,
+        pins: Option<[u32; 2]>,
+    ) -> Option<(Self, Node<'_>)> {
         let removable = pins.is_some();
         let mut car = None;
         let mut host = None;
@@ -244,35 +283,18 @@ impl Sdmmc {
             && (allows_hs200 || allows_ddr)
             && vccq.valid()
             && vcc.valid();
-        let mut wiring = Wiring::default();
-        let mut sdr = max_hz;
-        // Only the built-in tree's wiring is retained by constrained_by().
-        if let [Some(slow), Some(limit), Some(offsets), Some(class)] = host.properties([
-            b"k0,sdr-max-hz",
-            b"k0,ddr-max-hz",
-            b"k0,calibration-offsets",
-            b"k0,max-power-class",
-        ])? {
-            let cell = |v: &[u8]| Some(u32::from_be_bytes(v.try_into().ok()?));
-            let max = max_hz?;
-            sdr = Some(cell(slow)?.min(max));
-            wiring.hs200_hz = if allows_hs200 { max } else { 0 };
-            wiring.ddr_hz = if allows_ddr { cell(limit)?.min(max) } else { 0 };
-            wiring.calibration = Some(Calibration::new(cell(offsets)?)?);
-            wiring.power_class = cell(class)?.try_into().ok()?;
-            if wiring.power_class > 15 {
-                return None;
-            }
-        }
-        Some(Self {
-            gate,
-            width,
-            max_hz: sdr,
-            wiring,
-            fixed_supply,
-            allows_hs200,
-            allows_ddr,
-        })
+        Some((
+            Self {
+                gate,
+                width,
+                max_hz,
+                wiring: Wiring::default(),
+                fixed_supply,
+                allows_hs200,
+                allows_ddr,
+            },
+            host,
+        ))
     }
 }
 

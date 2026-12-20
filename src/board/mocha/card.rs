@@ -24,7 +24,7 @@ pub(super) fn routed(signals: tegra::Signals) -> bool {
 }
 
 pub(super) fn emmc_slot(io: &impl Port, port: &Sdmmc) -> Slot {
-    tegra::emmc(io, port.width, port.max_hz.unwrap_or(0))
+    tegra::emmc(io, port.width, port.max_hz.unwrap_or(0), port.delays())
 }
 
 #[cfg(feature = "sd")]

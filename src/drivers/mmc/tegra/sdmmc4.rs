@@ -3,7 +3,7 @@
 use super::pads::{
     AUTO_CAL_CONFIG, AUTO_CAL_INTERVAL, AUTO_CAL_STATUS, Calibration, PAD_CONTROL, Pads,
 };
-use super::{SDR_TRIM, TAP, TRIM, VENDOR_CLOCK};
+use super::{Delays, TAP, TAP_SHIFT, TRIM, VENDOR_CLOCK};
 use crate::drivers::{
     Registers, Timer,
     clock::tegra124 as car,
@@ -18,8 +18,6 @@ use core::cell::Cell;
 const SPI_OVERRIDE: u32 = 1 << 2;
 const PADPIPE_OVERRIDE: u32 = 1 << 3;
 const BASE_MHZ: u32 = 0xff << 8;
-const TAP_SHIFT: u32 = 16;
-const INITIAL_TAP: u32 = 4 << TAP_SHIFT;
 const VENDOR_MISC: usize = 0x120;
 const ENABLE_SDR104: u32 = 1 << 3;
 const ENABLE_DDR50: u32 = 1 << 9;
@@ -34,6 +32,7 @@ pub struct Wiring {
     pub ddr_hz: u32,
     pub power_class: u8,
     pub calibration: Option<Calibration>,
+    pub delays: Option<Delays>,
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +73,7 @@ impl<'a, R: Port, C: Registers, T: Timer> Sdmmc4<'a, R, C, T> {
         }
         let clock = self.io.read(VENDOR_CLOCK);
         let misc = self.io.read(VENDOR_MISC);
+        self.wiring.delays.ok_or(Rejection::Wiring)?;
         let profile = self.wiring.calibration.ok_or(Rejection::Wiring)?;
         if clock == u32::MAX || misc == u32::MAX || !self.pads.available(self.io, profile) {
             return Err(Rejection::Calibration);
@@ -179,9 +179,10 @@ impl<R: Port, C: Registers, T: Timer> Phy for &Sdmmc4<'_, R, C, T> {
             return Err(Error::NotReady);
         }
         let source = car::PLLP_OUT0_HZ / divider;
+        let delays = self.wiring.delays.ok_or(Error::NotReady)?;
         let (phase, cap) = match setting.timing {
-            Timing::Hs200 => (INITIAL_TAP | SDR_TRIM, ENABLE_SDR104),
-            Timing::Ddr52 => (INITIAL_TAP, ENABLE_DDR50),
+            Timing::Hs200 => (delays.hs200(), ENABLE_SDR104),
+            Timing::Ddr52 => (delays.ddr52(), ENABLE_DDR50),
             _ => return Err(Error::NotReady),
         };
         self.saved.set(Some(old));
@@ -308,6 +309,24 @@ mod tests {
     }
 
     #[test]
+    fn board_delays_are_bounded_and_mode_specific() {
+        let tap = 0xa5;
+        let trim = 17;
+        let ddr_trim = 23;
+        let delays = Delays::new(tap, trim, ddr_trim).unwrap();
+        assert_eq!(delays.sdr(), trim << super::super::TRIM_SHIFT);
+        assert_eq!(delays.hs200(), (tap << TAP_SHIFT) | delays.sdr());
+        assert_eq!(
+            delays.ddr52(),
+            (tap << TAP_SHIFT) | (ddr_trim << super::super::TRIM_SHIFT)
+        );
+        assert_eq!(Delays::new(255, 31, 31).unwrap().hs200(), TAP | TRIM);
+        assert!(Delays::new(256, 0, 0).is_none());
+        assert!(Delays::new(0, 32, 0).is_none());
+        assert!(Delays::new(0, 0, 32).is_none());
+    }
+
+    #[test]
     fn lost_register_write_keeps_the_snapshot_until_all_registers_match() {
         const PLLP_BASE: usize = 0xa0;
         const PLLP_MISC: usize = 0xac;
@@ -332,6 +351,7 @@ mod tests {
                 let wiring = Wiring {
                     hs200_hz: RATE,
                     calibration: Calibration::new(OFFSETS_18V),
+                    delays: Delays::new(4, 4, 0),
                     ..Wiring::default()
                 };
                 let port = Sdmmc4::new(&mut io, &mut car, &timer, Width::Eight, wiring);

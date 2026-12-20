@@ -259,7 +259,16 @@ a stable internal clock and the 51 MHz source. An autonomous entry must
 establish those prerequisites. k0 leaves the PLL and rails unchanged.
 
 The [pad driver](../src/drivers/mmc/tegra/pads.rs) takes the pull-up
-and pull-down offsets from the board DTS. The board checks the GMA
+and pull-down offsets from the [board DTS](../src/board/mocha/mocha.dts).
+On this fixed 1.8 V bus, `k0,calibration-offsets` uses bits 6:0 for
+pull-up and 14:8 for pull-down, as in R24.1 `calib-1v8-offsets`.
+Tegra124 uses VREF 7 and a 1 µs calibration step.
+
+Clock delays are independent of pad calibration. The built-in SDMMC4
+node supplies `k0,tap-delay` (8 bits), `k0,trim-delay` and
+`k0,ddr-trim-delay` (5 bits each). Missing or out-of-range values
+invalidate that board host. Incoming DT properties cannot replace
+these settings. The board checks the GMA
 drive configuration, clock, command and data pins before granting fast
 timings. Mismatched routing restricts the session to SDR.
 
