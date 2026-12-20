@@ -32,7 +32,7 @@ def export(directory, board, target, nm, base, initrd, workspace):
                 size_word=layout(directory / "k0.elf", nm, len(template)))
     files = {
         "__main__.py": Path("tools/attach_zimage.py").read_bytes(),
-        "INTEGRATION.md": Path("docs/first-release.md").read_bytes(),
+        "INTEGRATION.md": Path("docs/integration.md").read_bytes(),
         "k0.json": (json.dumps(info, indent=2, sort_keys=True) + "\n").encode(),
         "k0.template": template,
     }

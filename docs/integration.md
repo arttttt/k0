@@ -1,6 +1,6 @@
 # Integrating k0
 
-The first integration target is Xiaomi Mi Pad (`mocha`, ARMv7-A) with
+This guide covers the Xiaomi Mi Pad (`mocha`, ARMv7-A) with
 early firmware that has initialized RAM. The deliverable is a Python ZIP
 application containing k0. Start with the minimal profile to verify that
 your image builder can insert k0 and preserve the original Linux boot

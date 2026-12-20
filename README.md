@@ -4,7 +4,7 @@ A small, modular bootloader that starts Linux directly. k0 uses
 freestanding Rust with no allocator or intermediate Linux instance.
 The default build has no external Rust dependencies.
 
-The first port is the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
+k0 supports the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
 loads k0, a standalone zImage, an initramfs and a device tree into RAM.
 k0 validates the image and tree and enters Linux in place. The normal
 embedded path passes the firmware tree through unchanged. Optional
@@ -15,9 +15,9 @@ show a logo on a running display.
 ## Integrate k0
 
 Run `make integration` to build a standalone k0 package without Linux.
-The [integration guide](docs/first-release.md) shows how to combine it
+The [integration guide](docs/integration.md) shows how to combine it
 with a prebuilt ARM zImage using Python alone and pass the result to
-your image builder. Mocha is the first supported board.
+your image builder.
 
 ## Documentation
 - [Architecture and component ownership](docs/architecture.md)

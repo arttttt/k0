@@ -86,7 +86,7 @@ derives its load address from the PC and the DTB address from r2.
 
 The initial load limit subtracts the 128 KiB workspace described below
 from the gap before the ramdisk. An embedded kernel can relocate while
-decompressing. The [integration guide](first-release.md#firmware-contract)
+decompressing. The [integration guide](integration.md#firmware-contract)
 gives the separate check for the relocated copy and expanded Image.
 
 ### Why the linker script is part of the port

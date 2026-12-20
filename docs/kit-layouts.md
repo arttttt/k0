@@ -112,7 +112,7 @@ bind the correct four artifacts to that identity.
 The RAM probe supplies both digests in the trusted firmware tree and
 supports [manual selection](../tools/mocha/README.md#manual-kit-selection).
 The example below creates its own descriptor for the model. The
-[integration package](first-release.md) needs neither a signed record
+[integration package](integration.md) needs neither a signed record
 nor a particular distribution layout. Persistent selection, publication,
 updates and [automatic trials](trials.md) remain separate work.
 
