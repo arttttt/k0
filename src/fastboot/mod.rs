@@ -52,6 +52,12 @@ pub struct Session<'a> {
     state: State,
     used: usize,
 }
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        self.disconnect();
+    }
+}
+
 fn hex(value: usize) -> [u8; 8] {
     core::array::from_fn(|i| b"0123456789abcdef"[(value >> (28 - 4 * i)) & 15])
 }

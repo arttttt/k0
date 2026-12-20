@@ -11,11 +11,15 @@ struct Control {
     address: u8,
     configured: Option<Speed>,
     stalled: bool,
+    lose_status: bool,
     reply: Vec<u8>,
 }
 impl EndpointZero for Control {
     type Error = ();
     fn reply(&mut self, bytes: &[u8]) -> Result<(), ()> {
+        if self.lose_status {
+            return Err(());
+        }
         self.reply = bytes.to_vec();
         Ok(())
     }
@@ -184,4 +188,98 @@ fn failed_flush_quarantines_packet_memory() {
         assert_eq!(bus.send(b"OKAY"), Err(Error::Disconnected));
         assert_eq!(dma.quarantined, stuck);
     }
+}
+
+const UNCONFIGURE: [u8; 8] = [0, 9, 0, 0, 0, 0, 0, 0];
+const CONFIGURE: [u8; 8] = [0, 9, 1, 0, 0, 0, 0, 0];
+
+fn exchange(
+    dev: &mut Device<'_>,
+    request: &[u8],
+    lost: bool,
+) -> (Result<Option<Exit>, usb::Failure<()>>, Vec<u8>) {
+    let mut link = Link {
+        request,
+        response: Vec::new(),
+        lost,
+    };
+    let result = dev.transfer(&mut link, |image| image == b"test");
+    (result, link.response)
+}
+
+fn download(dev: &mut Device<'_>) {
+    assert_eq!(
+        exchange(dev, b"download:00000004", false).1,
+        b"DATA00000004"
+    );
+    assert_eq!(exchange(dev, b"test", false).1, b"OKAY");
+}
+
+#[test]
+fn no_ready_image_survives_a_new_configuration() {
+    for unconfigure in [true, false] {
+        let mut ram = [0; 64];
+        let session = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
+        let mut dev = Device::new(session, Speed::High, 1, 1, "model").unwrap();
+        enumerate(&mut dev);
+        download(&mut dev);
+        let mut ep = Control::default();
+        if unconfigure {
+            dev.setup(&mut ep, UNCONFIGURE).unwrap();
+            assert_eq!(
+                exchange(&mut dev, b"boot", false).0,
+                Err(usb::Failure::Unconfigured)
+            );
+        }
+        dev.setup(&mut ep, CONFIGURE).unwrap();
+        assert!(exchange(&mut dev, b"boot", false).1.starts_with(b"FAIL"));
+        download(&mut dev);
+        assert_eq!(exchange(&mut dev, b"boot", false).0, Ok(Some(Exit::Boot)));
+    }
+}
+
+#[test]
+fn lost_control_status_or_bulk_ack_revokes_boot() {
+    for control in [true, false] {
+        let mut ram = [0; 64];
+        let session = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
+        let mut dev = Device::new(session, Speed::High, 1, 1, "model").unwrap();
+        enumerate(&mut dev);
+        download(&mut dev);
+        if control {
+            let mut ep = Control {
+                lose_status: true,
+                ..Control::default()
+            };
+            assert!(dev.setup(&mut ep, CONFIGURE).is_err());
+            assert_eq!(ep.configured, None);
+        } else {
+            assert_eq!(
+                exchange(&mut dev, b"boot", true).0,
+                Err(usb::Failure::Transport(()))
+            );
+        }
+        assert_eq!(
+            exchange(&mut dev, b"boot", false).0,
+            Err(usb::Failure::Unconfigured)
+        );
+        enumerate(&mut dev);
+        assert!(exchange(&mut dev, b"boot", false).1.starts_with(b"FAIL"));
+    }
+}
+
+#[test]
+fn disconnect_during_download_clears_the_borrowed_buffer() {
+    let mut ram = [0; 64];
+    {
+        let session = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
+        let mut dev = Device::new(session, Speed::High, 1, 1, "model").unwrap();
+        enumerate(&mut dev);
+        assert_eq!(
+            exchange(&mut dev, b"download:00000004", false).1,
+            b"DATA00000004"
+        );
+        assert!(exchange(&mut dev, b"te", false).1.is_empty());
+    }
+    assert_eq!(ram, [0; 64]);
 }

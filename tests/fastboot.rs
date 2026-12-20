@@ -81,6 +81,7 @@ fn no_boot_after_overrun_disconnect_or_failed_ack() {
         session.receive(b"reboot-bootloader", |_| panic!()),
         Reply::Exit(Exit::Bootloader)
     );
+    drop(session);
     assert_eq!(ram, [0; 512]);
 }
 

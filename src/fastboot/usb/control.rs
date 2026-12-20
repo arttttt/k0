@@ -18,9 +18,10 @@ pub trait EndpointZero {
     type Error;
     /// Finish data and status stages or report a lost connection.
     fn reply(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
-    /// Apply the address only after the status stage.
+    /// Complete the status stage and only then apply the address.
     fn address(&mut self, address: u8) -> Result<(), Self::Error>;
     /// Enable or quiesce EP1 before acknowledging configuration.
+    /// A failed quiesce must quarantine DMA until controller reset.
     fn configure(&mut self, speed: Option<Speed>) -> Result<(), Self::Error>;
     fn stall(&mut self) -> Result<(), Self::Error>;
 }
@@ -59,6 +60,8 @@ impl<'a> Device<'a> {
             serial,
         })
     }
+    /// Invalidate the old address and every download. The caller must
+    /// stop physical queues before accepting packets at the new speed.
     pub fn reset(&mut self, speed: Speed) {
         self.speed = speed;
         self.address = 0;
@@ -120,6 +123,9 @@ impl<'a> Device<'a> {
         let result = self.handle_setup(ep, request);
         if result.is_err() {
             self.reset(self.speed);
+            // The controller may already have enabled EP1 before EP0
+            // lost the status handshake. A stop failure takes priority.
+            ep.configure(None)?;
         }
         result
     }
