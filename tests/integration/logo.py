@@ -153,6 +153,7 @@ class Head:
             if self.shown is not None:
                 assert self.commits[1] - self.shown >= 3_000_000
             report = [int(x, 16) for x in trace[30:35]]
+            assert int(trace[35], 16) == 10_000  # One modeled timer tick.
             assert report[:3] == [ADDRESS, POSITION, SIZE]
             assert report[3] == int(self.case != "stuck-restore")
             assert report[4] == (3 if self.shown is not None else 1)

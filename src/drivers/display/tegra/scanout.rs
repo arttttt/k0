@@ -11,6 +11,7 @@ pub struct Presentation {
     pub size: u32,
     pub restored: bool,
     pub stage: u32,
+    pub render_us: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,8 +118,15 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
     ) -> Presentation {
         let mut result = Presentation::default();
         let header = self.io.read(HEADER);
+        let timer = self.timer;
+        let timed_render = || {
+            let start = timer.now();
+            let frame = render();
+            result.render_us = timer.now().wrapping_sub(start);
+            frame
+        };
         if let Some(original) = self.adopt(expected)
-            && let Some(frame) = render()
+            && let Some(frame) = timed_render()
             && let Some(logo) = Window::centered(&frame, self.mode)
         {
             let dc = &*self.io;
