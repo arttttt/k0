@@ -22,6 +22,35 @@ No UART is required for acceptance.
 | Recover | With a missing or damaged trial, the previous working kit remains selectable. A hung trial consumes a bounded attempt. Linux can confirm only its own healthy boot. | [Trial policy](trials.md) runs in host tests. Durable selection, watchdog operation and Linux confirmation still need implementation and hardware proof. |
 | Remove | Restore the saved LNX image for this device, verify it byte for byte and boot the previous system. | Rehearse on copies, then exercise the complete path on the test tablet. |
 
+## Candidate contents
+
+The following is the proposed distribution for the first candidate.
+The current RAM packer does not produce this bundle.
+
+| File | Purpose |
+| --- | --- |
+| `k0-mocha.img` | Firmware-loadable LNX image with a release key and recovery behavior. Never flash the raw `k0.bin`. |
+| `install`, `restore` | Device-specific preflight, backup, readback and restoration tools. |
+| `INSTALL.md`, `RECOVERY.md` | Supported versions, power and storage requirements, stock fastboot entry, installation and removal procedures. |
+| `release.json`, `SHA256SUMS`, `SHA256SUMS.sig` | CalVer, board, source revision, features, compatible Manager and kernel releases, and signed checksums for the delivery files. |
+
+Obtain the matching Manager and initial working kernel separately. The
+kernel release supplies `latest.json`, `kit.bin` and `kernel.zip`. Only
+the verified descriptor, `zImage`, `initramfs.cpio.gz` and `board.dtb`
+belong in the selected kit directory. Retain the matching module tree.
+The original LNX backup and its device identity and checksum are private
+per-device outputs of installation. Never distribute them with the release.
+
+## When no kit can boot
+
+The RAM probe currently starts an embedded USB test kernel on a failed
+read or verification. The installed candidate must have an independent
+route to stock fastboot or recovery when APP is unreadable, the selection
+is invalid or neither kit verifies. It must work without Linux, a usable
+display or files on APP. Reject a candidate that enters a reset loop,
+starts an unverified kit or exposes a diagnostic shell. Demonstrate the
+hardware recovery action before replacing LNX.
+
 ## Candidate checks
 
 1. **Trust and selection.** Use the release verification key and a clean
