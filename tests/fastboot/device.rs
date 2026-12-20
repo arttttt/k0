@@ -108,6 +108,7 @@ impl Queues for Dma {
     fn copy_out(&self, data: &mut [u8]) {
         data.copy_from_slice(&self.input);
     }
+    fn flushed(&mut self, _: Direction) {}
     fn quarantine(&mut self) {
         self.quarantined = true;
     }

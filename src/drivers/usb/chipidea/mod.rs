@@ -1,6 +1,7 @@
 //! One outstanding transfer per EP1 direction on ChipIdea device cores.
 //! Offsets are relative to the operational register bank. The port owns
 //! the PHY, control endpoint, reset events and coherent DMA queue heads.
+pub mod dma;
 use crate::drivers::{Registers, Timer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,8 @@ pub trait Queues {
     /// Invalidate DMA caches and return the final dTD token.
     fn completion(&mut self, dir: Direction) -> u32;
     fn copy_out(&self, data: &mut [u8]);
+    /// Called only after PRIME, FLUSH and STATUS all went idle.
+    fn flushed(&mut self, dir: Direction);
     fn quarantine(&mut self);
 }
 pub struct Controller<'a, R, T, Q> {
@@ -104,7 +107,8 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
         })
     }
 
-    fn abort(&mut self, bit: u32, error: Error) -> Error {
+    fn abort(&mut self, dir: Direction, error: Error) -> Error {
+        let bit = dir.bit();
         self.failed = true;
         self.regs.write(self.base + FLUSH, bit);
         if !self.timer.wait(|| {
@@ -116,6 +120,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
             return Error::Quarantined;
         }
         self.regs.write(self.base + COMPLETE, bit);
+        self.queues.flushed(dir);
         error
     }
     fn transfer(&mut self, dir: Direction, data: &[u8], length: usize) -> Result<usize, Error> {
@@ -135,10 +140,10 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
             .timer
             .wait(|| !self.queues.connected() || self.regs.read(self.base + COMPLETE) & bit != 0);
         if !self.queues.connected() {
-            return Err(self.abort(bit, Error::Disconnected));
+            return Err(self.abort(dir, Error::Disconnected));
         }
         if !done {
-            return Err(self.abort(bit, Error::Timeout));
+            return Err(self.abort(dir, Error::Timeout));
         }
         let status = self.queues.completion(dir);
         let left = ((status >> 16) & REMAINING) as usize;
@@ -149,7 +154,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
                 .iter()
                 .any(|off| self.regs.read(self.base + off) & bit != 0)
         {
-            return Err(self.abort(bit, Error::Transfer));
+            return Err(self.abort(dir, Error::Transfer));
         }
         self.regs.write(self.base + COMPLETE, bit);
         Ok(length - left)
