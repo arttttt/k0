@@ -124,10 +124,27 @@ pub fn visit_nodes<'a>(
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BootArgsStatus {
+    #[default]
+    Absent,
+    Valid,
+    Duplicate,
+    NonzeroPadding,
+    InvalidText,
+}
+
+#[derive(Default)]
+pub struct BootArgsInfo {
+    pub status: BootArgsStatus,
+    pub property_bytes: u32,
+    pub text_bytes: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct Chosen {
     pub args: Option<Range<usize>>,
-    pub args_info: [u32; 3],
+    pub args_info: BootArgsInfo,
     initrd_start: Option<u32>,
     initrd_end: Option<u32>,
     invalid_initrd: bool,
@@ -190,15 +207,19 @@ pub(crate) fn scan_chosen(
                     // the text in either case, excluding FDT alignment bytes.
                     let text = cstr(data).unwrap_or(data);
                     let status = if chosen.args.is_some() {
-                        2
+                        BootArgsStatus::Duplicate
                     } else if data[text.len()..].iter().any(|&b| b != 0) {
-                        4
+                        BootArgsStatus::NonzeroPadding
                     } else if text.is_empty() || core::str::from_utf8(text).is_err() {
-                        5
+                        BootArgsStatus::InvalidText
                     } else {
-                        1
+                        BootArgsStatus::Valid
                     };
-                    chosen.args_info = [status, data.len() as u32, text.len() as u32];
+                    chosen.args_info = BootArgsInfo {
+                        status,
+                        property_bytes: data.len() as u32,
+                        text_bytes: text.len() as u32,
+                    };
                     chosen.args = Some(offset..offset + text.len());
                 }
                 _ => property(name, offset, data)?,

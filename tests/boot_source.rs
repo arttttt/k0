@@ -160,15 +160,16 @@ fn initrd_requires_one_representable_ordered_pair() {
 #[cfg(feature = "verify")]
 #[test]
 fn bootargs_are_bounded_by_the_property_and_invalid_input_preserves_fallback() {
+    use k0::linux::BootArgsStatus::*;
     let source = (SOURCE, b"APP\0/kernel.zip\0boot.img\0".as_slice());
     let trace = [0; 361];
     for (args, status) in [
-        (b"mem=1\0\0".as_slice(), 1),
-        (b"mem=1", 1),
-        (b"", 5),
-        (b"\xff", 5),
-        (b"mem=1\0extra", 4),
-        (b"\xff\0", 5),
+        (b"mem=1\0\0".as_slice(), Valid),
+        (b"mem=1", Valid),
+        (b"", InvalidText),
+        (b"\xff", InvalidText),
+        (b"mem=1\0extra", NonzeroPadding),
+        (b"\xff\0", InvalidText),
     ] {
         let properties = [
             MARKER,
@@ -182,14 +183,14 @@ fn bootargs_are_bounded_by_the_property_and_invalid_input_preserves_fallback() {
         let inputs = parse(&mut blob).unwrap();
         assert_eq!(inputs.probe.marker, Some("1-0123abcd"));
         let v = inputs.verification.unwrap();
-        assert_eq!(inputs.probe.args_info[0], status);
-        assert_eq!(v.bootargs, (status == 1).then_some("mem=1"));
+        assert_eq!(inputs.probe.args_info.status, status);
+        assert_eq!(v.bootargs, (status == Valid).then_some("mem=1"));
         let mut duplicate = properties.to_vec();
         duplicate.push(("bootargs", b"mem=2\0"));
         let mut blob = tree(&duplicate);
         let inputs = parse(&mut blob).unwrap();
         let v = inputs.verification.unwrap();
-        assert_eq!(inputs.probe.args_info[0], 2);
+        assert_eq!(inputs.probe.args_info.status, Duplicate);
         assert!(v.bootargs.is_none());
     }
 }

@@ -1,7 +1,7 @@
 //! Decode k0 requests after walking the firmware tree, before any device access.
 use super::source::BootSource;
 use crate::boot::Error;
-use crate::linux::{scan_chosen, tree_size};
+use crate::linux::{BootArgsInfo, BootArgsStatus, scan_chosen, tree_size};
 use core::{ffi::CStr, ops::Range};
 
 pub const MARKER: &CStr = c"k0,probe";
@@ -55,7 +55,7 @@ impl DisplayRequest {
 }
 
 pub struct Probe<'a> {
-    pub args_info: [u32; 3],
+    pub args_info: BootArgsInfo,
     pub marker: Option<&'a str>,
     pub verification: Option<&'a mut [u8; 40]>,
     pub plan: Option<&'a mut [u8; 24]>,
@@ -416,7 +416,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let manifest = core::str::from_utf8(manifest).map_err(|_| Error::Tree)?;
     let bootargs = core::str::from_utf8(args)
         .ok()
-        .filter(|_| chosen.args_info[0] == 1);
+        .filter(|_| chosen.args_info.status == BootArgsStatus::Valid);
     let verification = if manifest.is_empty() {
         None
     } else {

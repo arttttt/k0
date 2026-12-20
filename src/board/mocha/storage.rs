@@ -25,6 +25,7 @@ pub(super) fn run<R: Port, T: Timer>(
     #[cfg(feature = "verify")]
     if let Some(request) = inputs.verification {
         use super::release::{Failure, Job};
+        use k0::probe::ReleaseStep;
         let (Some(source), Some(initrd)) = (inputs.source.as_ref(), inputs.initrd) else {
             return Destination::Embedded;
         };
@@ -57,9 +58,9 @@ pub(super) fn run<R: Port, T: Timer>(
                         );
                     }
                 }
-                Err(Failure::Fetch) => trace.release_progress(1),
-                Err(Failure::Verify) => trace.release_progress(2),
-                Err(Failure::PrepareTree) => trace.release_progress(3),
+                Err(Failure::Fetch) => trace.release_progress(ReleaseStep::Requested),
+                Err(Failure::Verify) => trace.release_progress(ReleaseStep::Downloaded),
+                Err(Failure::PrepareTree) => trace.release_progress(ReleaseStep::Verified),
             }
             trace.stack_used(crate::hardware::stack_used());
         }

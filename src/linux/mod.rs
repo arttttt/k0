@@ -2,7 +2,7 @@ pub mod chosen;
 mod fdt;
 
 pub(crate) use fdt::scan_chosen;
-pub use fdt::{Node, tree_size, visit_nodes};
+pub use fdt::{BootArgsInfo, BootArgsStatus, Node, tree_size, visit_nodes};
 
 pub fn valid_zimage(image: &[u8]) -> bool {
     zimage_header(image, image.len() as u32)
