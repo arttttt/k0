@@ -62,8 +62,9 @@ def main(directory):
         strings = struct.unpack_from(">I", tree, 12)[0]
         key = tree.index(b"k0,display\0", strings) - strings
         if struct.pack(">IIII", 3, 4, key, 4) in tree:
+            # The zeroed CAR leaves DISP1 gated (skip code 1, bits 31:27).
             snapshot = (b"00000000 " * 12 + b"-------- " * 8 + b"00000000 " * 5
-                        + b"-------- " * 12 + b"00000000 " * 3)
+                        + b"-------- " * 12 + b"00000000 " * 2 + b"08000000 ")
     updated = updated.replace(empty, snapshot)
     for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
         expected = updated

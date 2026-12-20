@@ -91,10 +91,10 @@ PLL_FAULTS = {
 AFTER_GATE = {"clamp-after-gate": (CLAMP, DIS), "pll-after-gate": (PLLD, LOCK),
               "power-after-gate": (POWER_STATUS, DIS)}
 NO_DC = (*NO_DC_BASE, "source-off", *AFTER_GATE, *(c for c in PLL_FAULTS if c != "alternate"))
-AFTER_DC = {"late-dis": (POWER_STATUS, DIS), "late-display-gate": (GATES_L, DISP1),
+AFTER_DC = {"late-lock-loss": (PLLD, LOCK), "late-dis": (POWER_STATUS, DIS), "late-display-gate": (GATES_L, DISP1),
             "late-host-reset": (RESET_L, HOST1X), "late-source": (DC_SOURCE, PLLD_OUT0)}
 CHANGES = {"late-reset": (RESET_U, DSIB), "late-clamp": (CLAMP, SOR),
-           "late-lock-loss": (PLLD, LOCK), "late-gate": (GATES_H, DSIA)}
+           "late-gate": (GATES_H, DSIA)}
 NO_DSI = ("dsi-a-off", "dsi-b-off", "dsi-a-reset", "dsi-b-reset", "sor-off", "sor-clamped",
           "busy", "inactive", "active-stopped", "mode", "shadow-mode", "selector-active",
           "mux-off", "pad-unreadable", "dsia-unreadable", "alternate", *CHANGES, *AFTER_DC)

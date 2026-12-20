@@ -1,10 +1,10 @@
 use super::Trace;
-use crate::drivers::{Registers, Timer, display::tegra::Display};
 use crate::drivers::display::tegra::{
     car,
     state::{DcState, HeadState, Inputs, Link, Skip},
 };
 use crate::drivers::gpio::tegra::Sample;
+use crate::drivers::{Registers, Timer, display::tegra::Display};
 
 /// Optional raw samples in the Mocha diagnostic format. Absence leaves a
 /// blank slot. Logical interpretation belongs to the board.
@@ -134,7 +134,10 @@ impl Trace<'_> {
             Some(Skip::ActiveBank) => 11,
         };
         const SKIP_SHIFT: u32 = 27;
-        self.record_many(LINK_CLOCKS, [inputs.plld.misc, a | b << 16 | reason << SKIP_SHIFT]);
+        self.record_many(
+            LINK_CLOCKS,
+            [inputs.plld.misc, a | b << 16 | reason << SKIP_SHIFT],
+        );
         if let Ok(head) = head {
             self.dc_state(head.dc);
             if let Ok(links) = head.links {
@@ -172,8 +175,12 @@ mod tests {
     #[test]
     fn unavailable_supply_sample_stays_blank_without_shifting_other_pins() {
         let inputs = Inputs {
-            reset_h: 0, reset_u: 0, gates_w: 0, lp_sources: [0; 2],
-            plld: PllD { base: 0, misc: 0 }, pad: 0,
+            reset_h: 0,
+            reset_u: 0,
+            gates_w: 0,
+            lp_sources: [0; 2],
+            plld: PllD { base: 0, misc: 0 },
+            pad: 0,
         };
         let pins = PanelPins {
             reset: Some(Sample { gpio: 3, mux: 0 }),

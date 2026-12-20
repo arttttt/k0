@@ -141,7 +141,12 @@ impl Clocks {
         }
         // Every early return from the borrow still restores the original gate.
         let result = (|| {
-            if !car::live(&self.car, car::GATES_L, car::RESET_L, car::HOST1X | car::DISP1) {
+            if !car::live(
+                &self.car,
+                car::GATES_L,
+                car::RESET_L,
+                car::HOST1X | car::DISP1,
+            ) {
                 return Err(Skip::HostClock);
             }
             if gated && !timer.delay(HOST_SETTLE_US) {

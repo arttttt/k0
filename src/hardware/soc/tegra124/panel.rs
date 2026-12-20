@@ -61,7 +61,12 @@ impl Clocks {
             return Err(Skip::Source);
         }
         self.check_power(DIS | SOR)?;
-        if !car::live(&self.car, car::GATES_L, car::RESET_L, car::DISP1 | car::HOST1X) {
+        if !car::live(
+            &self.car,
+            car::GATES_L,
+            car::RESET_L,
+            car::DISP1 | car::HOST1X,
+        ) {
             return Err(Skip::HostClock);
         }
         if !self.dsi_clocks_live() {
