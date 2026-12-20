@@ -33,11 +33,26 @@ impl DriveProfile {
     }
 }
 
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum FaultStage {
+    Apply = 7,
+    Restore = 8,
+}
+
+#[derive(Clone, Copy)]
+struct Fault {
+    stage: FaultStage,
+    original: u32,
+    expected: u32,
+    observed: u32,
+}
+
 /// The adapter supplies a single register, never a full APB_MISC window.
 pub struct DriveGroup<R> {
     register: R,
     saved: Cell<Option<u32>>,
-    failed: Cell<bool>,
+    fault: Cell<Option<Fault>>,
 }
 
 impl<R: Registers> DriveGroup<R> {
@@ -45,7 +60,7 @@ impl<R: Registers> DriveGroup<R> {
         Self {
             register,
             saved: Cell::new(None),
-            failed: Cell::new(false),
+            fault: Cell::new(None),
         }
     }
 
@@ -53,11 +68,32 @@ impl<R: Registers> DriveGroup<R> {
         self.register.read(CONTROL)
     }
 
+    pub(super) fn failure_sample(&self) -> Option<[u32; 5]> {
+        self.fault
+            .get()
+            .map(|f| [f.stage as u32, f.original, f.expected, f.observed, 0])
+    }
+
+    fn program(&self, stage: FaultStage, original: u32, expected: u32) -> Result<(), Error> {
+        self.register.write(CONTROL, expected);
+        let observed = self.read();
+        if observed != expected {
+            self.fault.set(Some(Fault {
+                stage,
+                original,
+                expected,
+                observed,
+            }));
+            return Err(Error::Controller);
+        }
+        Ok(())
+    }
+
     fn plan(&self, profile: DriveProfile, enabled: bool) -> Option<(u32, u32)> {
         let old = self.read();
         let target = profile.target(old)?;
         // An existing calibration must keep its original electrical profile.
-        if self.failed.get() || (enabled && old != target) {
+        if self.fault.get().is_some() || (enabled && old != target) {
             return None;
         }
         Some((old, target))
@@ -74,22 +110,14 @@ impl<R: Registers> DriveGroup<R> {
         let (old, target) = self.plan(profile, enabled).ok_or(Error::NotReady)?;
         if old != target {
             self.saved.set(Some(old));
-            self.register.write(CONTROL, target);
-            if self.read() != target {
-                self.failed.set(true);
-                return Err(Error::Controller);
-            }
+            self.program(FaultStage::Apply, old, target)?;
         }
         Ok(())
     }
 
     pub(super) fn restore(&self) -> Result<(), Error> {
         if let Some(old) = self.saved.get() {
-            self.register.write(CONTROL, old);
-            if self.read() != old {
-                self.failed.set(true);
-                return Err(Error::Controller);
-            }
+            self.program(FaultStage::Restore, old, old)?;
             self.saved.set(None);
         }
         Ok(())
@@ -163,6 +191,12 @@ mod tests {
             assert_eq!(group.saved.get(), Some(INHERITED));
             group.restore().unwrap();
             assert_eq!(group.read(), INHERITED);
+            let fault = if entry {
+                [7, INHERITED, TARGET, INHERITED, 0]
+            } else {
+                [8, INHERITED, INHERITED, TARGET, 0]
+            };
+            assert_eq!(group.failure_sample(), Some(fault));
             assert!(!group.available(profile, false));
         }
     }

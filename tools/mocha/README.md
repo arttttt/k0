@@ -903,8 +903,10 @@ that the corresponding measurement was skipped.
 
 For a single-sector probe, calibration stages are 1 (comparator power),
 2 (waiting for ACTIVE), 3 (busy), 4 (checking codes), 5 (readback) and
-6 (ready). A blank stage means calibration was never attempted. The raw
-sample describes the last attempt before cleanup.
+6 (ready). A blank stage means calibration was never attempted. A GMA
+readback error takes precedence over that sample. Stage 7 means the drive
+profile failed to apply and 8 means restoration failed. In these two cases
+words 36–39 hold the original GMA, requested GMA, observed GMA and zero.
 
 For a passive snapshot use `MODULES=storage` and `--trace` alone.
 Word 29 is the inherited GMA register. Decode UP at bits 24–20, DN at

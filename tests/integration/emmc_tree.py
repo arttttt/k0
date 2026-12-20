@@ -191,6 +191,14 @@ def board_tree(payload):
 def invalid_profiles(payload):
     board = board_tree(payload)
     _, _, props = node(board, b"mmc@700b0600")
+    # Free space in the embedded blob by omitting the optional DDR flag.
+    # All required properties stay valid while HSM gets a nonempty value.
+    ddr = props[b"mmc-ddr-1_8v"] - 4
+    smaller = splice(board, ddr, ddr + 12, b"")
+    _, _, fields = node(smaller, b"mmc@700b0600")
+    hsm = fields[b"k0,high-speed-mode"]
+    malformed = splice(smaller, hsm, hsm + 8, cells(4) + smaller[hsm + 4:hsm + 8] + cells(1))
+    yield "nonempty-hsm", payload.replace(board, malformed.ljust(len(board), b"\x00"))
     for prop, invalid in ((b"k0,tap-delay", 256), (b"k0,trim-delay", 32),
                           (b"k0,ddr-trim-delay", 32), (b"k0,calibration-offsets", 128),
                           (b"k0,drive-ohms", 0)):

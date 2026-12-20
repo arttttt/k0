@@ -42,6 +42,7 @@ CMD21 = 0x152a0010
 SAMPLE, EXECUTE, HS200, DDR52 = 0x80, 0x40, 0x0b, 0x0c
 CRC_ERROR, BUFFER_READY = 0x208000, 32
 EMMC = "/mmc@700b0600"
+PAD_RESTORE_FAULTS = {"cal-config-restore": CAL_CONFIG, "cal-control-restore": PAD_CONTROL}
 GMA_OFFSET = 0x900
 GMA_INHERITED = 0x00108040  # 1413E094 passive probe 25091000
 GMA_TARGET = 0x00204044  # R24.1 drive_gma, 50 ohms with HSM
@@ -86,11 +87,11 @@ class FastCard(release.Card):
         clock = 0x258
         input_enable, pull_up = 1 << 5, 2 << 2
         self.initial_gma = GMA_INHERITED if self.name.startswith("cal-") or self.name in (
-            "passive", "io-reset", "wrong-pull", "drive-live", "drive-lost", "drive-restore"
+            "passive", "io-reset", "wrong-pull", "drive-live", "drive-lost", "drive-restore", "no-window"
         ) else GMA_TARGET
         self.gma = self.initial_gma
         self.drive_writes = []
-        if self.name in ("drive-lost", "drive-restore", "io-reset", "wrong-pull"):
+        if self.name in ("drive-lost", "drive-restore", "io-reset", "wrong-pull", "no-window"):
             self.initial_config = CAL_STEP
             self.put(CAL_CONFIG, CAL_STEP)
 
@@ -167,6 +168,9 @@ class FastCard(release.Card):
                 assert value & 1 and not value & 4
         if reg in (PAD_CONTROL, CAL_CONFIG):
             assert size == 4 and not self.word(0x2c) & 4
+            if (self.calibrations and reg == PAD_RESTORE_FAULTS.get(self.name)
+                    and value == (self.initial_pad if reg == PAD_CONTROL else self.initial_config)):
+                return
             if reg == CAL_CONFIG and value & CAL_START:
                 assert self.gma == GMA_TARGET
                 assert self.word(0x2c) & 7 == 3
@@ -314,12 +318,19 @@ class FastCard(release.Card):
         self.fifo = struct.unpack("<128I", data)
 
     def check(self, trace=None):
+        if self.name in PAD_RESTORE_FAULTS:
+            assert self.gma == GMA_TARGET and self.drive_writes == [GMA_TARGET]
+            assert self.commands.count(0) == 1
+            assert int(trace[16], 16) == CONTROLLER_FAILURE and int(trace[21], 16) == 2
+            return self.reads
         if self.name == "drive-restore":
             assert self.drive_writes[0] == GMA_TARGET and self.drive_writes[-1] == GMA_INHERITED
             assert self.gma == GMA_TARGET and self.commands.count(0) == 1
             assert int(trace[16], 16) == CONTROLLER_FAILURE and int(trace[21], 16) == 2
             return self.reads
-        if self.name != "cal-stuck":
+        if self.name == "cal-stuck":
+            assert self.gma == GMA_TARGET and self.drive_writes == [GMA_TARGET]
+        else:
             assert self.gma == self.initial_gma
         if self.name == "drive-lost":
             assert self.drive_writes == [GMA_TARGET, GMA_INHERITED] and not self.calibrations
@@ -389,6 +400,8 @@ class FastCard(release.Card):
         if self.name == "retained":
             assert self.changes[0] == self.changes[-1] == (POWER, 0)
         if self.name == "no-window":
+            # Failed HS200 attempts on eight and four lanes, then DDR52.
+            assert self.drive_writes == [GMA_TARGET, GMA_INHERITED] * 3
             assert len(self.taps) == 490 and self.changes.count((POWER, 0)) == 2
         if self.name in ("ddr", "override", "over-budget", "no-18"):
             assert not self.taps and (POWER, CLASS) not in self.changes
@@ -516,9 +529,11 @@ def run(tmp, control, rails_only):
         normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
                              split=True, full=True, marked=True,
                              model=FastCard(disk, fault, None))
-    normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
-                         split=True, full=True, marked=True,
-                         model=FastCard(disk, "drive-restore", (WIDTH8, 2, HS)))
+    for fault in ("drive-restore", *PAD_RESTORE_FAULTS):
+        print(f"Testing {fault}")
+        normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
+                             split=True, full=True, marked=True,
+                             model=FastCard(disk, fault, (WIDTH8, 2, HS)))
     for fault in RESTORE_FAULTS:
         print(f"Testing {fault}")
         normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "cleanup-error", None,
@@ -556,6 +571,8 @@ def run(tmp, control, rails_only):
     for prop in ("tap-delay", "trim-delay", "ddr-trim-delay", "calibration-offsets",
                  "sdr-max-hz", "ddr-max-hz", "max-power-class"):
         subprocess.run(["fdtput", "-t", "i", dtb, EMMC, "k0," + prop, "1"], check=True)
+    subprocess.run(["fdtput", "-t", "i", dtb, EMMC, "k0,drive-ohms", "33"], check=True)
+    subprocess.run(["fdtput", "-t", "i", dtb, EMMC, "k0,high-speed-mode", "0"], check=True)
     board = board_tree(binary)
     _, _, props = node(board, EMMC[1:].encode())
     alternate = bytearray(board)

@@ -153,7 +153,7 @@ impl<R: Port, C: Registers, T: Timer, G: Registers> Port for Sdmmc4<'_, R, C, T,
         )
     }
     fn calibration_sample(&self) -> Option<[u32; 5]> {
-        self.pads.sample()
+        self.drive.failure_sample().or_else(|| self.pads.sample())
     }
     fn diagnostic(&self) -> u32 {
         self.io.diagnostic()
