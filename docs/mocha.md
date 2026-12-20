@@ -291,14 +291,8 @@ itself. On interruption, query the state and issue CMD12 only in DATA.
 Even a failed stop gets a bounded reidentification attempt. A failed
 read never resumes midway or starts another candidate on that lease.
 
-Before ordinary HS200 shutdown the host reduces the clock and switches
-back to HS. Emergency recovery uses the identification bus. With SDCLK
-gated the port restores and checks the saved source, vendor clock and
-miscellaneous control. A failed cleanup discards the download. After a
-fast data read error with confirmed cleanup, the release job can reopen
-the card once in SDR, starting from the partition table and repeating
-verification. Both attempts share the original work deadline. A bad
-signature or an unconfirmed cleanup cannot trigger this retry.
+See [storage session failure](#storage-session-failure) for shutdown
+order, recovery checks and the one permitted SDR retry.
 
 These fast modes have been exercised in the ARM model. Physical transfer
 rates and calibration values at firmware entry still need measurement.
@@ -348,13 +342,29 @@ the firmware command line.
 
 ### Storage session failure
 
-A failed transfer returns its cause and a separate reset result. Trace
-word 21 is 1 on success, 0 on ordinary failure and 2 for an unconfirmed
-reset, card recovery or host restore. After any eMMC error, mode change or
-counted read, reidentify at one line with CMD0 before gating the card clock.
-Restore the saved host width, timing and divider, then verify readback. Initialization after the first configuration
-write uses the same cleanup. The single-use PIO session cannot retry or
-publish a downloaded image on either failure. No DMA addresses are armed.
+A transfer error and the cleanup result are reported independently.
+Trace word 21 describes the last session, including the SDR session
+after a retry. It is 1 on success, 0 on ordinary failure and 2 when
+reset, card recovery or controller restoration could not be confirmed.
+
+After an eMMC error, mode change or counted read, the host recovers any
+interrupted transfer. For an orderly HS200 exit it first reduces the
+clock and switches the card to HS. On both fast paths it then gates
+SDCLK, restores and verifies the SDMMC4 source in CAR, vendor clock and
+vendor misc, and clears the active signaling mode. It restarts at the
+identification clock on one line, sends CMD0 and reselects the card.
+Emergency recovery can reset the command and data lines and proceed
+directly to the identification bus. Finally the host gates SDCLK and
+checks the restored host width, timing and divider. Failures during
+initialization after the first configuration write also run cleanup.
+
+A failed session discards its download. Only a fast data read error
+with confirmed cleanup permits the release job to open one fresh SDR
+session. It restarts at the partition table, clears the previous report
+and repeats verification within the original work deadline. A signature
+failure or an unconfirmed cleanup cannot initiate a retry. No DMA
+addresses are armed.
+
 The embedded fallback can still start and Linux must initialize its own
 host. A configured stock bootloader fallback still takes precedence.
 This policy applies to read-only PIO. A future bus master or an armed
