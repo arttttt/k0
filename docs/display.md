@@ -85,11 +85,13 @@ unless multiple measurements are listed.
 | `dbd088e` | `055d956d` | ARM store multiple | 84587 |
 | `fc88516` | `6fccfdb4` | Skip redundant background stores | 36150, 36149, 36158 |
 
-All three final boots reported `1-6fccfdb4` with distinct Linux boot IDs.
+All three timing runs reported `1-6fccfdb4` with distinct Linux boot IDs.
 Trace slots 30–34 matched the values above. Slot 35 read `00008d36`,
 `00008d35` and `00008d3e`. Linux reported `tegradrmfb` and DSI-1 connected
 and enabled. The modeled output matched the original full-height version
-frame byte for byte. The USB trace cannot establish visual legibility.
+frame byte for byte. On a fourth boot of the same image, the operator
+confirmed that the version was visible on the tablet. Slot 35 again
+reported 36149 microseconds.
 
 ### Hardware evidence for the earlier 512 × 256 window
 
