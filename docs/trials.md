@@ -45,7 +45,8 @@ Each record is `K0TRY` version 2. In this repository only the test model
 writes them.
 
 Run the host checks for K0TRY v2 with Rust and Cargo, Python 3,
-OpenSSL and `mkfs.ext4` (e2fsprogs). The tests use disposable images.
+OpenSSL 3.0 or newer with Ed25519 support and `mkfs.ext4` (e2fsprogs).
+The tests use disposable images.
 
 ```sh
 make MODULES=trial-model host-test

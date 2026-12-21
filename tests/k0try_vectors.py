@@ -1,8 +1,8 @@
 """Reference K0TRY version 2 records, encoded from docs/trials.md alone.
 
 Without arguments, compare the committed files with a new encoding.
-`--write` replaces them. Requires OpenSSL with Ed25519. No product code
-is imported.
+`--write` replaces them. Requires OpenSSL 3.0 or newer with Ed25519
+support. No product code is imported.
 """
 import argparse
 from hashlib import sha256
