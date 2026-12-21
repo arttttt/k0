@@ -9,6 +9,9 @@ use super::{
 /// HOSTPC1_DEVLC in device mode, TRM 19.13.1.30 at 0x1b4.
 const SPEED: usize = 0x84;
 const USB_STATUS: usize = 0x04;
+// PORTSC1.PR stays set while the host is resetting this port.
+const PORT_STATUS: usize = 0x44;
+const PORT_RESET: u32 = 1 << 8;
 const EP0: usize = 0xec;
 const SPEED_SHIFT: u32 = 25;
 const SPEED_MASK: u32 = 3;
@@ -107,10 +110,11 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
 
     /// Wait for the port change before sampling the negotiated speed.
     pub fn speed(&mut self) -> Result<Speed, Error> {
-        if !self
-            .timer
-            .wait(|| !self.link() || self.regs.read(USB_STATUS) & PORT_CHANGE != 0)
-        {
+        if !self.timer.wait(|| {
+            !self.link()
+                || (self.regs.read(USB_STATUS) & PORT_CHANGE != 0
+                    && self.regs.read(PORT_STATUS) & PORT_RESET == 0)
+        }) {
             return Err(Error::Timeout);
         }
         if !self.link() {

@@ -9,7 +9,14 @@ use std::{
 };
 use usb::control::Speed;
 
+const PORT_STATUS: usize = 0x44;
+const PORT_RESET: u32 = 1 << 8;
+const SETUP_STATUS: usize = 0xd8;
 const PRIME: usize = 0xdc;
+const FLUSH: usize = 0xe0;
+const ACTIVE_QUEUES: usize = 0xe4;
+const COMPLETE: usize = 0xe8;
+const HALTED: u32 = 1 << 6;
 const PORT_CHANGE: u32 = 1 << 2;
 const PORT_SPEED: usize = 0x84;
 const HIGH: u32 = 2 << 25;
@@ -33,7 +40,6 @@ const BULK_OUT: u32 = 1 << 1;
 struct Host {
     memory: RefCell<[u8; PAGE]>,
     registers: [Cell<u32>; 64],
-    prime: usize,
     input: RefCell<Option<Vec<u8>>>,
     output: RefCell<Vec<u8>>,
     delay_in: Cell<u32>,
@@ -42,6 +48,7 @@ struct Host {
     reset_on: Cell<u32>,
     setup_on: Cell<u32>,
     on_flush: Cell<bool>,
+    out_error: Cell<bool>,
     unplug_on: Cell<u32>,
     unplugged: Cell<bool>,
     packets: RefCell<Vec<usize>>,
@@ -75,11 +82,10 @@ impl Page for Grant<'_> {
 }
 
 impl Host {
-    fn new(prime: usize) -> Self {
+    fn new() -> Self {
         let host = Self {
             memory: RefCell::new([0; PAGE]),
             registers: std::array::from_fn(|_| Cell::default()),
-            prime,
             input: RefCell::default(),
             output: RefCell::default(),
             delay_in: Cell::default(),
@@ -88,6 +94,7 @@ impl Host {
             reset_on: Cell::default(),
             setup_on: Cell::default(),
             on_flush: Cell::default(),
+            out_error: Cell::default(),
             unplug_on: Cell::default(),
             unplugged: Cell::default(),
             packets: RefCell::default(),
@@ -104,7 +111,7 @@ impl Host {
     }
     fn setup(&self, request: [u8; 8]) {
         self.memory.borrow_mut()[SETUP..SETUP + 8].copy_from_slice(&request);
-        self.reg(self.prime - 4).set(1);
+        self.reg(SETUP_STATUS).set(1);
     }
     fn prime(&self, mask: u32) {
         if mask == self.reset_on.get() {
@@ -125,7 +132,7 @@ impl Host {
             return;
         }
         if self.on_flush.get() && mask == BULK_OUT {
-            self.reg(self.prime + 8).set(mask);
+            self.reg(ACTIVE_QUEUES).set(mask);
             return;
         }
         let incoming = mask & (CONTROL_IN | BULK_IN) != 0;
@@ -153,14 +160,18 @@ impl Host {
         } else {
             assert_eq!(left, 0);
         }
-        bytes[td + TOKEN..td + TOKEN + 4].copy_from_slice(&((left as u32) << 16).to_le_bytes());
-        self.reg(self.prime + 12).set(mask);
+        let mut token = (left as u32) << 16;
+        if mask == BULK_OUT && self.out_error.get() {
+            token |= HALTED;
+        }
+        bytes[td + TOKEN..td + TOKEN + 4].copy_from_slice(&token.to_le_bytes());
+        self.reg(COMPLETE).set(mask);
     }
 }
 struct Bank<'a>(&'a Host);
 impl Registers for Bank<'_> {
     fn read(&self, off: usize) -> u32 {
-        if off == self.0.prime + 12 && self.0.queued_in.get() {
+        if off == COMPLETE && self.0.queued_in.get() {
             let left = self.0.delay_in.get() - 1;
             self.0.delay_in.set(left);
             if left == 0 {
@@ -176,11 +187,11 @@ impl Registers for Bank<'_> {
             host.reg(COMMAND).set(0);
         } else if off == COMMAND && value == 0 && host.stuck_run.get() {
             assert_eq!(host.reg(COMMAND).get(), RUN);
-        } else if off == host.prime {
+        } else if off == PRIME {
             host.prime(value);
-        } else if [STATUS, host.prime - 4, host.prime + 12].contains(&off) {
+        } else if [STATUS, SETUP_STATUS, COMPLETE].contains(&off) {
             host.reg(off).set(self.read(off) & !value);
-        } else if off == host.prime + 4 {
+        } else if off == FLUSH {
             if value & BULK_IN != 0 {
                 host.queued_in.set(false);
                 if host.reset_at_stop.replace(false) {
@@ -188,8 +199,8 @@ impl Registers for Bank<'_> {
                     host.reg(ADDRESS).set(0);
                 }
             }
-            host.reg(host.prime + 8)
-                .set(host.reg(host.prime + 8).get() & !value);
+            host.reg(ACTIVE_QUEUES)
+                .set(host.reg(ACTIVE_QUEUES).get() & !value);
             if value == BULK_OUT && host.on_flush.replace(false) {
                 host.prime(value);
             }
@@ -239,7 +250,7 @@ fn on_port<T>(
 fn enumeration_download_and_reset_share_the_same_dma_page() {
     for speed in [Speed::Full, Speed::High] {
         for reset in [CONTROL_IN, BULK_OUT, BULK_IN, 0] {
-            let host = Host::new(PRIME);
+            let host = Host::new();
             on_port(&host, speed, |port| {
                 let mut ram = [0; 64];
                 let profile = model_profile();
@@ -300,8 +311,33 @@ fn enumeration_download_and_reset_share_the_same_dma_page() {
 }
 
 #[test]
+fn an_out_error_at_flush_is_a_transfer_failure() {
+    for speed in [Speed::Full, Speed::High] {
+        let host = Host::new();
+        on_port(&host, speed, |port| {
+            let profile = model_profile();
+            let mut ram = [0; 64];
+            let mut dev = profile.open(speed, &mut ram).unwrap();
+            for setup in [ADDRESS_SEVEN, CONFIGURE] {
+                host.setup(setup);
+                assert_eq!(dev.poll(port, reject), Ok(Step::Done));
+            }
+            host.input.replace(Some(b"continue".to_vec()));
+            host.on_flush.set(true);
+            host.out_error.set(true);
+            assert_eq!(
+                dev.poll(port, reject),
+                Err(Failure::Port(k0::drivers::usb::chipidea::Error::Transfer))
+            );
+            assert!(host.packets.borrow().is_empty());
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn reset_after_ack_revokes_the_action_without_a_second_stop() {
-    let host = Host::new(PRIME);
+    let host = Host::new();
     on_port(&host, Speed::High, |port| {
         let profile = model_profile();
         let mut ram = [0; 64];
@@ -322,8 +358,8 @@ fn reset_after_ack_revokes_the_action_without_a_second_stop() {
 
 #[test]
 fn reset_requires_port_change_and_returns_the_new_speed() {
-    for changed in [true, false] {
-        let host = Host::new(PRIME);
+    for (changed, resetting) in [(true, false), (false, false), (true, true)] {
+        let host = Host::new();
         on_port(&host, Speed::High, |port| {
             let profile = model_profile();
             let mut ram = [0; 64];
@@ -331,7 +367,10 @@ fn reset_requires_port_change_and_returns_the_new_speed() {
             host.reg(PORT_SPEED).set(0);
             host.reg(STATUS)
                 .set(RESET | if changed { PORT_CHANGE } else { 0 });
-            let expected = if changed {
+            if resetting {
+                host.reg(PORT_STATUS).set(PORT_RESET);
+            }
+            let expected = if changed && !resetting {
                 Failure::Speed(Speed::Full)
             } else {
                 Failure::Port(k0::drivers::usb::chipidea::Error::Timeout)
@@ -339,7 +378,7 @@ fn reset_requires_port_change_and_returns_the_new_speed() {
             assert_eq!(dev.poll(port, reject), Err(expected));
         })
         .unwrap();
-        if changed {
+        if changed && !resetting {
             on_port(&host, Speed::Full, |port| {
                 host.setup(ADDRESS_SEVEN);
                 let profile = model_profile();
@@ -354,7 +393,7 @@ fn reset_requires_port_change_and_returns_the_new_speed() {
 
 #[test]
 fn full_speed_reply_terminates_and_vbus_loss_revokes_the_download() {
-    let host = Host::new(PRIME);
+    let host = Host::new();
     on_port(&host, Speed::Full, |port| {
         let profile = model_profile();
         let mut ram = [0; 64];
@@ -408,7 +447,7 @@ impl Phy for Cable {
 }
 #[test]
 fn tegra_requires_a_released_port_and_confirms_stop_before_exit() {
-    let host = Host::new(PRIME);
+    let host = Host::new();
     let mut bank = Bank(&host);
     let mut grant = Grant(&host);
     let mut ring = Ring::new(&mut grant, 512).unwrap();

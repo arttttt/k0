@@ -5,7 +5,10 @@
 pub(crate) mod device;
 pub mod dma;
 pub mod link;
-use crate::drivers::{Registers, Timer};
+use crate::drivers::{
+    Registers, Timer,
+    usb::{FULL_SPEED_BULK, MAX_PACKET},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -96,7 +99,10 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
         packet: usize,
         presence: &'a dyn Presence,
     ) -> Result<Self, Error> {
-        if !matches!(packet, 64 | 512) || !queues.connected() || regs.read(EP1) & MASK != CONTROL {
+        if !matches!(packet, FULL_SPEED_BULK | MAX_PACKET)
+            || !queues.connected()
+            || regs.read(EP1) & MASK != CONTROL
+        {
             return Err(Error::Unavailable);
         }
         let endpoints = Direction::In.bit() | Direction::Out.bit();
@@ -187,12 +193,10 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
             });
         }
         let status = self.queues.completion(dir);
-        // A reset or a lost cable invalidates every byte, even a complete packet.
-        if matches!(reason, Error::Timeout | Error::SetupPending)
-            && status & ACTIVE == 0
-            && let Ok(count) = self.count(dir, length, status)
-        {
-            return Ok(count);
+        // Once the controller retires a descriptor its status wins over
+        // the timeout or SETUP packet that caused the flush.
+        if status & ACTIVE == 0 {
+            return self.count(dir, length, status);
         }
         self.queues.flushed(dir);
         Err(reason)
@@ -249,7 +253,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
     /// Wait for one OUT packet. Zero means an idle link or a pending
     /// SETUP packet: the queue is confirmed idle, so the next poll can
     /// prime again.
-    pub fn receive(&mut self, out: &mut [u8; 512]) -> Result<usize, Error> {
+    pub fn receive(&mut self, out: &mut [u8; MAX_PACKET]) -> Result<usize, Error> {
         let n = match self.transfer(Direction::Out, &[], self.packet) {
             // A host can leave a configured link idle or switch to EP0.
             Err(Error::Timeout | Error::SetupPending) => return Ok(0),

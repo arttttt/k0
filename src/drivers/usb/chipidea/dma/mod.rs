@@ -14,7 +14,7 @@ const SETUP_INTERRUPT: u32 = 1 << 15;
 const DISABLE_AUTO_ZLP: u32 = 1 << 29;
 const TOKEN: usize = 4;
 const BUFFER: usize = 8;
-use crate::drivers::usb::{CONTROL_PACKET, MAX_PACKET};
+use crate::drivers::usb::{CONTROL_PACKET, FULL_SPEED_BULK, MAX_PACKET};
 const DESC_BASE: usize = LANES * LINE;
 const DATA_BASE: usize = 2 * LANES * LINE;
 const _: () = assert!(DATA_BASE + LANES * MAX_PACKET <= PAGE);
@@ -71,7 +71,7 @@ impl<'a, P: Page> Ring<'a, P> {
             || !start.is_multiple_of(PAGE as u64)
             || start < aperture.start
             || start + PAGE as u64 > aperture.end
-            || !matches!(packet, CONTROL_PACKET | MAX_PACKET)
+            || !matches!(packet, FULL_SPEED_BULK | MAX_PACKET)
             || !page.connected()
         {
             return None;
