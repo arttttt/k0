@@ -59,12 +59,22 @@ const OTHER_V2: u32 = 15;
 const UNCERTAIN: u32 = 16;
 const CLOSE_FAILED: u32 = 17;
 const HALTED: u32 = 2;
+// Faults of the state medium, passed above the operation number.
+const WRITE_LOST: u32 = 1;
+const WRITE_TORN: u32 = 2;
+const WRITE_APPLIED: u32 = 3;
+const FLUSH_LOST: u32 = 4;
+// Plus the number of the record read that fails.
+const READ_RECORD: u32 = 16;
 const OTHER_LABEL: &str = "OS-B";
 const OTHER_PERIOD_MS: u32 = 12_000;
 
 struct Disk<'a> {
     data: &'a mut [Block; VOLUME + 4],
     op: u32,
+    fault: u32,
+    record_reads: u32,
+    undo: Option<(usize, Block)>,
     reads: usize,
     flushed: &'a Cell<bool>,
     readback: &'a Cell<u8>,
@@ -83,6 +93,13 @@ impl ReadBlocks for Disk<'_> {
             n if n == LAST - 32 => VOLUME + 3,
             _ => lba.checked_sub(APP).ok_or(())? as usize,
         };
+        if index == VOLUME - 2048 || index == VOLUME - 1024 {
+            let number = self.record_reads;
+            self.record_reads += 1;
+            if self.fault == READ_RECORD + number {
+                return Err(());
+            }
+        }
         *out = *self.data.get(index).ok_or(())?;
         if self.flushed.get() {
             if self.op == READBACK_FAILED {
@@ -108,15 +125,27 @@ impl StateIo for Disk<'_> {
         let index = lba.checked_sub(APP).ok_or(())? as usize;
         assert!(index == VOLUME - 2048 || index == VOLUME - 1024);
         assert!(!self.flushed.get());
-        if self.op == TORN_WRITE {
+        self.undo = Some((index, self.data[index]));
+        if self.fault == WRITE_LOST {
+            return Err(());
+        }
+        if self.op == TORN_WRITE || self.fault == WRITE_TORN {
             self.data[index][..256].copy_from_slice(&data[..256]);
         } else {
             self.data[index] = *data
         }
-        Ok(())
+        if matches!(self.fault, WRITE_TORN | WRITE_APPLIED) {
+            Err(())
+        } else {
+            Ok(())
+        }
     }
     fn flush(&mut self) -> Result<(), ()> {
         self.flushed.set(true);
+        if let Some((index, old)) = self.undo.filter(|_| self.fault == FLUSH_LOST) {
+            self.data[index] = old;
+            return Err(());
+        }
         if self.op == FLUSH_FAILED {
             Err(())
         } else {
@@ -139,6 +168,7 @@ pub extern "C" fn simulate_trial(
     scratch: &mut [u8; STAGING],
     op: u32,
 ) -> u32 {
+    let (op, fault) = (op & 0xff, op >> 8);
     let (key, output) = config.data.split_first_chunk_mut::<32>().unwrap();
     let policy = Policy {
         key,
@@ -151,6 +181,9 @@ pub extern "C" fn simulate_trial(
     let mut disk = Disk {
         data,
         op,
+        fault,
+        record_reads: 0,
+        undo: None,
         reads: 0,
         flushed: &Cell::new(false),
         readback: &readback,
@@ -176,18 +209,18 @@ pub extern "C" fn simulate_trial(
             archive: output[41..73].try_into().unwrap(),
             descriptor: output[73..105].try_into().unwrap(),
         };
-        return u32::from(
-            app::confirm(
-                &mut disk,
-                tail.unwrap(),
-                &source,
-                &policy,
-                &output[..41],
-                kit,
-                op != LATE,
-            )
-            .unwrap(),
-        );
+        return match app::confirm(
+            &mut disk,
+            tail.unwrap(),
+            &source,
+            &policy,
+            &output[..41],
+            kit,
+            op != LATE,
+        ) {
+            Ok(accepted) => u32::from(accepted),
+            Err(()) => 2,
+        };
     }
     let mut report = if op == NO_REPORT {
         Report::disabled(Profile::Dev)
