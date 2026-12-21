@@ -83,7 +83,9 @@ all:
 	python3 -B tools/build_info.py $(OUT)
 endif
 
+PYTHON ?= python3
 host-test:
+	$(PYTHON) -B -m unittest discover -s tests -p test_k0br.py
 	$(CARGO) test --locked --lib --tests --no-default-features --features "$(FEATURES)"
 
 ifneq ($(filter panel,$(FEATURES)),)
