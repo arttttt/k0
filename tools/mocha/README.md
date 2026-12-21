@@ -828,7 +828,8 @@ The test checks the actual pair on the ARM model before exporting
 [installation order](../../docs/boot-plan.md#release-and-installation).
 This working-only test uses no state sectors. It does not prepare a
 Manager installation. Leave other partitions and the installed boot
-image unchanged. Keep both RAM images with the matching APP files.
+image unchanged. Keep both RAM images with the matching APP files and
+`public.raw`, the verification key for rebuilding k0 against this test kit.
 
 Use the [USB commands](#verify-over-usb) for each image. Compare the
 kernel release, distinct boot IDs, the loaded module and initrd ranges.
@@ -838,6 +839,15 @@ decode the hex field `k0.result` and compare all bytes with
 `expected.k0br`. Require working and reason 0. Return to stock fastboot
 from both boots. Measure USB enumeration separately from model read
 counts. Neither proves which transfer mode k0 negotiated on hardware.
+
+For a kernel that appends `log_buf_len=1M`, add `--memory-controls` to
+export two more direct RAM boots with the same kernel, initrd and DTB.
+`log1m.img` explicitly requests the log buffer at the original command
+line length. `short.img` omits the console font to leave 20 more bytes
+for built-in arguments. Compare `dt.bootargs.bytes` and Linux's early
+`Memory:` line across the four boots. A long firmware command line can
+truncate the appended log setting. Include the ring's descriptor and
+record storage when comparing reserved memory.
 
 ### Manual kit selection
 

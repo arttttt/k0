@@ -4,6 +4,7 @@ from hashlib import sha256
 import io
 import json
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
@@ -53,14 +54,22 @@ def prepare(args, tmp):
     fallback = probe.ramdisk(*common, True, True)
     init = probe.ramdisk(*common, True, True, test_module=module)
 
-    def pack(directory, name, rd):
+    def pack(directory, name, rd, command=DEV):
         (tmp / "init.gz").write_bytes(rd)
         dtb = build_dir / "tegra124-xiaomi-mocha.dtb"
-        probe.pack(args, bootimg, tmp, directory, name, kernel, rd, dtb, DEV)
+        probe.pack(args, bootimg, tmp, directory, name, kernel, rd, dtb, command)
         return (directory / (name + ".img")).read_bytes()
 
     base = pack(tmp, "fallback", fallback)
     direct = pack(out, "control", init)
+    if args.memory_controls:
+        # Keep the sections and the length of the first command line fixed.
+        explicit = DEV.replace("consoleblank=0", "log_buf_len=1M")
+        shorter = DEV.replace(" fbcon=font:TER16x32", "")
+        assert explicit != DEV and len(explicit) == len(DEV) > len(shorter)
+        for name, line in (("log1m", explicit), ("short", shorter)):
+            variant = pack(out, name, init, line)
+            assert variant[2048:] == direct[2048:]
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("boot.img", direct)
@@ -90,7 +99,7 @@ def prepare(args, tmp):
     disk[1024 + 96] |= 4
     normal_boot.exercise(tmp, pair, direct, disk, "dirty", None, split=True, full=True,
                          result=v2_result(boot_result(None, 0, 10, kernel, dev=True)))
-    import shutil
+    shutil.copyfile(tmp / "test.raw", out / "public.raw")
     shutil.copytree(root, out / "APP")
     (out / "k0.img").write_bytes((pair / "k0.img").read_bytes())
     (out / "expected.k0br").write_bytes(result)
@@ -99,6 +108,8 @@ def prepare(args, tmp):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--memory-controls", action="store_true",
+                        help="also export two direct RAM controls for kernel log allocation")
     for name in ("build", "mkbootimg", "output"):
         parser.add_argument(name, type=Path)
     with tempfile.TemporaryDirectory() as work:
