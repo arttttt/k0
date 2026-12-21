@@ -41,7 +41,8 @@ python3 -B tests/integration/app_arm.py "$CONTROL"
 
 This is the on-disk format shared by an installer, the loader and a
 Linux health service. `app-tail-v1` names the placement of the records.
-Each record is `K0TRY` version 2. Only the test model writes them.
+Each record is `K0TRY` version 2. In this repository only the test model
+writes them.
 
 #### Placement
 
@@ -86,7 +87,7 @@ Integers are little endian.
 | 19 | 5 | Zero |
 | 24 | 32 | SHA-256 of all 576 bytes of the signed plan |
 | 56 | 32 | SHA-256 of the trial ZIP, from plan offset 448 |
-| 88 | 32 | SHA-256 of the trial `kernel-manifest.bin`, from plan offset 480 |
+| 88 | 32 | SHA-256 of the trial kit manifest, from plan offset 480 |
 | 120 | 8 | Sequence |
 | 128 | 380 | Zero |
 | 508 | 4 | CRC-32 of bytes 0–507 |
@@ -94,7 +95,8 @@ Integers are little endian.
 The CRC is the zlib CRC-32: reflected polynomial `0xedb88320`, initial
 value and final XOR `0xffffffff`. The plan digest binds a record to one
 signed [plan](boot-plan.md#wire-format), including its signature. The
-two trial digests identify the kit.
+two trial digests identify the kit. The manifest is `kernel-manifest.bin`
+for a version 2 plan and `kit.bin` for version 1.
 
 A record is in one of three phases.
 
@@ -125,21 +127,34 @@ A only ever holds fresh or confirmed, B holds fresh or spent.
 #### Initialization
 
 The loader never creates or repairs records. An installer owns this
-order, with no concurrent health service.
+order under exclusive update ownership, with no concurrent health
+service.
 
-1. Install the kits and their modules. Sign the new plan with a new
-   generation and keep it unpublished.
-2. Confirm the placement conditions above. Write the new plan's fresh
-   record to A and to B through the APP block device. Flush the device
-   cache. Read both sectors back from the medium and compare all 512
-   bytes.
-3. [Publish the plan](boot-plan.md#release-and-installation).
+A new trial takes two signed plans with the same new generation. The
+checkpoint selects only the currently accepted kernel as its working
+kit. The final plan keeps that working kit and adds the trial.
 
-The first write in step 2 invalidates the pair of an old mode 2 plan.
-Until step 3 completes, that plan selects its working kit, which must
-remain bootable. This also applies when the old trial was confirmed.
-Never write fresh records for a plan that was already published. That
-would return a consumed attempt.
+1. Install the kits and their modules and verify them. Keep both plans
+   unpublished.
+2. [Publish](boot-plan.md#release-and-installation) the checkpoint and
+   read it back. From here no record can grant an attempt, and the
+   accepted kernel stays selectable.
+3. Confirm the placement conditions above. Write the final plan's fresh
+   record to A, then to B, through the APP block device. Flush the device
+   cache after each write. Read both sectors back from the medium and
+   compare all 512 bytes.
+4. Publish the final plan and read it back.
+
+Start only when the old trial plan is confirmed or its attempt is spent,
+or when the old plan has no trial and both sectors are zero. Do not
+overwrite an unused attempt or unrecognized content. Do not offer a
+kernel again after its attempt was not confirmed.
+
+After an interruption, resume only the same two plans. Record them and
+the two old sectors durably before step 2. Each sector must still hold
+its old or its new content, with B new only if A is new. Never write
+fresh records once the final plan was published. That would return a
+consumed attempt.
 
 #### Debit and confirmation
 
