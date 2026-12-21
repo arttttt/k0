@@ -2,6 +2,9 @@
 use crate::boot::Error;
 use core::ops::Range;
 
+const HEADER_BYTES: usize = 40;
+const RESERVE_OFFSET: usize = 16;
+const RESERVATION_BYTES: usize = 2 * size_of::<u64>();
 pub(super) const MAX_TREE: usize = 2 * 1024 * 1024;
 
 pub(super) fn word(data: &[u8], offset: usize) -> Option<usize> {
@@ -12,12 +15,55 @@ pub(super) fn word(data: &[u8], offset: usize) -> Option<usize> {
 pub fn tree_size(prefix: &[u8], available: u32) -> Result<usize, Error> {
     let size = word(prefix, 4).ok_or(Error::Tree)?;
     if word(prefix, 0) != Some(0xd00d_feed)
-        || !(40..=MAX_TREE).contains(&size)
+        || !(HEADER_BYTES..=MAX_TREE).contains(&size)
         || size > available as usize
     {
         return Err(Error::Tree);
     }
     Ok(size)
+}
+
+/// The firmware grant accepts only a zero terminator immediately after
+/// the v17 header. The caller still validates the rest of the tree.
+pub fn empty_reservations(blob: &[u8]) -> bool {
+    word(blob, RESERVE_OFFSET) == Some(HEADER_BYTES)
+        && blob.get(HEADER_BYTES..HEADER_BYTES + RESERVATION_BYTES) == Some(&[0; RESERVATION_BYTES])
+}
+
+/// Editors require a packed v17 tree. Firmware discovery can also read
+/// trees with padding and therefore uses the more permissive walker.
+pub(super) struct Packed {
+    pub size: usize,
+    pub reserve: usize,
+    pub structure: usize,
+    pub strings: usize,
+}
+
+impl Packed {
+    pub fn read(tree: &[u8]) -> Option<Self> {
+        let size = tree_size(tree, u32::MAX).ok()?;
+        let blob = tree.get(..size)?;
+        let structure = word(blob, 8)?;
+        let strings = word(blob, 12)?;
+        let reserve = word(blob, RESERVE_OFFSET)?;
+        if word(blob, 20)? != 17
+            || word(blob, 24)? != 16
+            || reserve < HEADER_BYTES
+            || !reserve.is_multiple_of(8)
+            || reserve.checked_add(RESERVATION_BYTES)? > structure
+            || !structure.is_multiple_of(4)
+            || structure.checked_add(word(blob, 36)?)? != strings
+            || strings.checked_add(word(blob, 32)?)? != size
+        {
+            return None;
+        }
+        Some(Self {
+            size,
+            reserve,
+            structure,
+            strings,
+        })
+    }
 }
 
 fn cstr(data: &[u8]) -> Option<&[u8]> {
@@ -79,7 +125,7 @@ pub fn visit_nodes<'a>(
     let blob = blob.get(..tree_size(blob, u32::MAX).ok()?)?;
     let start = word(blob, 8)?;
     let names = word(blob, 12)?;
-    if word(blob, 20)? != 17 || start < 40 || start & 3 != 0 {
+    if word(blob, 20)? != 17 || start < HEADER_BYTES || start & 3 != 0 {
         return None;
     }
     let strings = blob.get(names..)?.get(..word(blob, 32)?)?;

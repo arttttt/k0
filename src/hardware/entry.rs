@@ -184,8 +184,7 @@ impl<'a> Firmware<'a> {
         // This entry contract currently supports an empty FDT reservation
         // map only. A new firmware reservation must be reviewed by the port.
         #[cfg(any(feature = "stage", feature = "logo"))]
-        let no_reservations =
-            tree[16..20] == 40u32.to_be_bytes() && tree.get(40..56) == Some(&[0; 16]);
+        let no_reservations = k0::linux::empty_reservations(tree);
         // Finish all immutable device discovery before borrowing /chosen mutably.
         let devices = describe(tree);
         let mut inputs = request::parse(tree)?;

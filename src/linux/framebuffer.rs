@@ -1,8 +1,9 @@
 //! Publish a linear RGBA scanout and its matching no-map reservation.
 //! Append both nodes in one preflighted edit of the selected Linux tree.
 use super::{
-    fdt::{MAX_TREE, word},
-    tree_size, visit_nodes,
+    empty_reservations,
+    fdt::{MAX_TREE, Packed},
+    visit_nodes,
     writer::{self, Writer},
 };
 
@@ -129,18 +130,16 @@ impl Framebuffer {
         name.copy_within(pos.., prefix);
         let name = &name[..used];
         let reg = ((u128::from(self.address) << 64) | u128::from(length)).to_be_bytes();
-        let size = tree_size(tree, u32::MAX).ok()?;
-        tree.get(..size)?;
-        if word(tree, 16)? != 40 || tree.get(40..56)? != [0; 16] {
+        let Packed {
+            size,
+            structure,
+            strings,
+            ..
+        } = Packed::read(tree)?;
+        if !empty_reservations(tree) {
             return None;
         }
-        let structure = word(tree, 8)?;
-        let strings = word(tree, 12)?;
-        let names = word(tree, 32)?;
-        if structure.checked_add(word(tree, 36)?)? != strings || strings.checked_add(names)? != size
-        {
-            return None;
-        }
+        let names = size - strings;
 
         let (mut chosen, mut reserved) = (None, None);
         let mut in_reservations = false;
@@ -173,8 +172,12 @@ impl Framebuffer {
         })?;
         let (chosen, reserved) = (chosen?, reserved?);
         // Keep both insertions in scratch until all bounds are known.
-        let mut tokens = [0; 512];
-        let mut keys = [0; 192];
+        // Upper bounds for both nodes and their property names. Writer
+        // rejects an oversized edit before touching the destination.
+        const TOKEN_CAPACITY: usize = 512;
+        const NAME_CAPACITY: usize = 192;
+        let mut tokens = [0; TOKEN_CAPACITY];
+        let mut keys = [0; NAME_CAPACITY];
         let mut edits = Writer::new(&mut tokens, &mut keys, names);
         edits.property(c"#address-cells", TWO)?;
         edits.property(c"#size-cells", TWO)?;

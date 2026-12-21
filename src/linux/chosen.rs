@@ -44,22 +44,14 @@ fn layout(
     stdout: Option<&CStr>,
     visit: impl FnMut(&[&[u8]], Item<'_>) -> bool,
 ) -> Result<(usize, usize, usize, usize), Error> {
-    let size = super::tree_size(tree, u32::MAX).map_err(|_| Error::Tree)?;
-    let blob = tree.get(..size).ok_or(Error::Tree)?;
-    let structure = word(blob, 8)?;
-    let strings = word(blob, 12)?;
-    let reserve = word(blob, 16)?;
-    if word(blob, 20)? != 17
-        || word(blob, 24)? != 16
-        || reserve < 40
-        || !reserve.is_multiple_of(8)
-        || !structure.is_multiple_of(4)
-        || structure.checked_add(word(blob, 36)?) != Some(strings)
-        || strings.checked_add(word(blob, 32)?) != Some(size)
-    {
-        return Err(Error::Tree);
-    }
-    reservations(blob.get(reserve..structure).ok_or(Error::Tree)?)?;
+    let fdt::Packed {
+        size,
+        reserve,
+        structure,
+        strings,
+    } = fdt::Packed::read(tree).ok_or(Error::Tree)?;
+    let blob = &tree[..size];
+    reservations(&blob[reserve..structure])?;
     let offset = structure + insertion(&blob[structure..strings], &blob[strings..], stdout, visit)?;
     Ok((size, structure, strings, offset))
 }
