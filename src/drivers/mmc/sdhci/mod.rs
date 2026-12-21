@@ -100,7 +100,7 @@ pub struct Session<'a, R: Port, T: Timer> {
     clock: u16,
     timing: u16,
     start: u32,
-    sd_transfer: bool,
+    sd_hz: Option<u32>,
     advanced: bool,
     source: u32,
     hs200_timeout: Option<u16>,
@@ -139,7 +139,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         // Allow margin beyond the 100 ms SDHC read timeout. Each wait
         // has independent time and poll limits, even on a stopped timer.
         let ready = self.timer.wait(event)
-            || (self.sd_transfer && bit == BUFFER_READY && self.timer.wait(event));
+            || (self.sd_hz.is_some() && bit == BUFFER_READY && self.timer.wait(event));
         self.status.irq = self.io.read(IRQ);
         if self.status.irq & ERRORS != 0 {
             return Err(Error::Controller);
@@ -163,6 +163,17 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
             arg,
             data.map(core::slice::from_mut).unwrap_or_default(),
         )
+    }
+
+    fn window(&self) -> crate::storage::Window {
+        let elapsed = self.timer.now().wrapping_sub(self.start);
+        let bits_per_second = self
+            .sd_hz
+            .unwrap_or_else(|| self.status.setting.map_or(0, |mode| mode.bits_per_second()));
+        crate::storage::Window {
+            remaining_us: (SESSION_US - CLEANUP_US).saturating_sub(elapsed),
+            bits_per_second,
+        }
     }
 
     fn expired(&self) -> bool {
@@ -572,7 +583,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
             clock: clock as u16,
             timing,
             start: self.started.unwrap_or_else(|| timer.now()),
-            sd_transfer: false,
+            sd_hz: None,
             advanced: false,
             source: self.slot.source_hz,
             hs200_timeout: None,
@@ -598,9 +609,7 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
 #[cfg(feature = "sd")]
 impl<R: Port, T: Timer> super::sd::SdHost for Session<'_, R, T> {
     fn transfer_clock(&mut self, max_hz: u32) -> Result<(), Error> {
-        self.sd_clock(max_hz)?;
-        self.sd_transfer = true;
-        Ok(())
+        self.sd_clock(max_hz)
     }
     fn capacity_field(&self) -> u32 {
         // SDHCI exposes CSD[39:8] in RESPONSE0. C_SIZE fits in RESPONSE1.

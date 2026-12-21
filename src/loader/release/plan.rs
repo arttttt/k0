@@ -9,7 +9,7 @@ use crate::{
     boot::buffers::Buffers,
     config::source::BootSource,
     fs,
-    storage::{ReadBlocks, gpt},
+    storage::{ReadBlocks, Session, Window, gpt},
 };
 use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -234,9 +234,22 @@ impl<D: ReadBlocks> Control<D> for ReadOnly {
     }
 }
 
+// The plan does not contain trusted section sizes. Reserve the full
+// permitted payload per candidate and recheck after actual verification.
+// These are admission floors, not upper bounds on CPU or media latency.
+const VERIFY_FLOOR_US: u32 = 1_000_000;
+const COMMIT_FLOOR_US: u32 = 2_000_000;
+
+fn fits(window: Window, kits: u32, debit: bool) -> bool {
+    let extra = kits * VERIFY_FLOOR_US + if debit { COMMIT_FLOOR_US } else { 0 };
+    let available = window.remaining_us.saturating_sub(extra);
+    let bytes = u64::from(crate::loader::stage::LIMIT) * u64::from(kits);
+    u64::from(available) * u64::from(window.bits_per_second) >= bytes * 8 * 1_000_000
+}
+
 /// The same authenticated plan governs both candidates. Transport errors escape
 /// the loop immediately. A candidate failure releases its staging grant first.
-pub fn load<D: ReadBlocks, O>(
+pub fn load<D: Session, O>(
     disk: &mut D,
     source: &BootSource<'_>,
     policy: &Policy<'_>,
@@ -271,6 +284,16 @@ pub fn load<D: ReadBlocks, O>(
         } else {
             control.inspect(disk, source, &plan)?
         };
+        if !matches!(admission, Admission::Skip(_))
+            && !fits(
+                disk.window(),
+                2,
+                matches!(admission, Admission::Pending { .. }),
+            )
+        {
+            report.reason(Reason::Media);
+            return Ok(None);
+        }
         // A pending ticket exists only in the staged tree. Failure drops
         // the checked entry, so it cannot reach Linux via a fallback.
         match admission {
@@ -285,6 +308,11 @@ pub fn load<D: ReadBlocks, O>(
                 if let Some(bytes) = report.pending(trial.record, watchdog_ms.get()) {
                     report.reason(Reason::InvalidTrial);
                     if let Some(target) = check(disk, trial, Some(bytes))? {
+                        // A failed arm may still require the complete working kit.
+                        if !fits(disk.window(), 1, true) {
+                            report.reason(Reason::Media);
+                            return Ok(None);
+                        }
                         report.reason(Reason::Commit);
                         match control.commit(disk, token, watchdog_ms.get())? {
                             Commit::Armed => {
@@ -304,6 +332,10 @@ pub fn load<D: ReadBlocks, O>(
                 }
             }
         }
+    }
+    if !fits(disk.window(), 1, false) {
+        report.reason(Reason::Media);
+        return Ok(None);
     }
     // A later transport failure describes working, not an earlier debit.
     let working = check(
@@ -394,4 +426,25 @@ pub fn verify<'a>(raw: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> 
     key.verify_strict(body, &Signature::from_slice(sig).ok()?)
         .ok()?;
     parse(raw, policy, partition)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn admission_reserves_full_kits_and_a_separate_commit_floor() {
+        let mut window = Window {
+            remaining_us: 58_000_000,
+            bits_per_second: 51_000_000 / 128,
+        };
+        assert!(!fits(window, 1, false));
+        window.bits_per_second = 51_000_000 / 8;
+        assert!(fits(window, 2, true));
+        window.remaining_us = 28_000_000;
+        assert!(fits(window, 1, false));
+        assert!(!fits(window, 1, true));
+        assert!(!fits(window, 2, false));
+        window.remaining_us = 0;
+        assert!(!fits(window, 1, false));
+    }
 }

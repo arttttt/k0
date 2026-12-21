@@ -58,6 +58,7 @@ const V2_BOOT: u32 = 14;
 const OTHER_V2: u32 = 15;
 const UNCERTAIN: u32 = 16;
 const CLOSE_FAILED: u32 = 17;
+const LATE_COMMIT: u32 = 18;
 const HALTED: u32 = 2;
 // Faults of the state medium, passed above the operation number.
 const WRITE_LOST: u32 = 1;
@@ -78,6 +79,18 @@ struct Disk<'a> {
     reads: usize,
     flushed: &'a Cell<bool>,
     readback: &'a Cell<u8>,
+}
+impl k0::storage::Session for Disk<'_> {
+    fn window(&self) -> k0::storage::Window {
+        k0::storage::Window {
+            remaining_us: if self.op == LATE_COMMIT && self.reads >= 2048 {
+                28_000_000
+            } else {
+                58_000_000
+            },
+            bits_per_second: 51_000_000 / 8,
+        }
+    }
 }
 impl ReadBlocks for Disk<'_> {
     type Error = ();
@@ -336,6 +349,11 @@ pub extern "C" fn simulate_trial(
         assert_eq!(checks, 1);
         config.watchdog = control.watchdog.snapshot();
         return HALTED;
+    }
+    if op == LATE_COMMIT {
+        assert_eq!(checks, 1);
+        assert!(matches!(result, Ok(None)) && !disk.flushed.get());
+        assert_eq!(control.watchdog.snapshot(), [0; 3]);
     }
     if op == NO_REPORT {
         // With no ticket channel only the working kit may be checked.

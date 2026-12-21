@@ -77,6 +77,18 @@ pub struct Setting {
     pub hz: u32,
 }
 
+impl Setting {
+    pub(crate) fn bits_per_second(self) -> u32 {
+        let lanes = match self.width {
+            Width::One => 1,
+            Width::Four => 4,
+            Width::Eight => 8,
+        };
+        let edges = if self.timing == Timing::Ddr52 { 2 } else { 1 };
+        self.hz.saturating_mul(lanes * edges)
+    }
+}
+
 /// A host may grant a separate 1.8 V path. Its limits are independent
 /// of the inherited SDR clock and wiring restrictions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

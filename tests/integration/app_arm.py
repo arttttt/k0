@@ -26,7 +26,7 @@ A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
 (BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE,
  READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT,
- V2_BOOT, OTHER_V2, UNCERTAIN, CLOSE_FAILED) = range(18)
+ V2_BOOT, OTHER_V2, UNCERTAIN, CLOSE_FAILED, LATE_COMMIT) = range(19)
 REPORT_BYTES = 176
 WATCHDOG_REGS = struct.Struct("<III")
 OTHER_SECONDS = 12
@@ -212,6 +212,7 @@ def run(tmp, control):
         assert flag == int(pending) and stored == (after or before)
         return result, stored
 
+    boot(initial, 0, 3, operation=LATE_COMMIT)
     for op in (UNCERTAIN, CLOSE_FAILED):
         assert start(initial, op) == attempt
     boot(initial, 2, operation=V2_BOOT, after=attempt, pending=True)
