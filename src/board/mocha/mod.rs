@@ -32,6 +32,15 @@ const RESOLUTION: Resolution = Resolution {
     width: 1536,
     height: 2048,
 };
+#[cfg(all(feature = "logo", feature = "split"))]
+struct Dc0;
+
+#[cfg(all(feature = "logo", feature = "split"))]
+impl k0::formats::fdt::Device for Dc0 {
+    const PATH: &'static str = "/host1x@50000000/dc@54200000";
+    const COMPATIBLE: &'static str = "nvidia,tegra124-dc";
+}
+
 #[cfg(feature = "display")]
 const LEFT_HOST: Host = Host::A;
 
@@ -106,7 +115,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 let boot = storage::Boot {
                     ram: _ram,
                     #[cfg(all(feature = "logo", feature = "split"))]
-                    frame: held.as_ref().and_then(logo::framebuffer),
+                    frame: held.as_ref().and_then(|live| live.framebuffer()),
                 };
                 let destination = (|| {
                     #[cfg(feature = "sd")]

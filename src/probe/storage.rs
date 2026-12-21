@@ -7,7 +7,10 @@ use crate::storage::{Block, ReadBlocks, gpt};
 enum Report {
     Bytes(usize),
     #[cfg(feature = "android")]
-    Sections([u32; 3]),
+    Sections {
+        bytes: u32,
+        sizes: [u32; 3],
+    },
 }
 
 #[cfg(all(feature = "ext4", feature = "android"))]
@@ -16,7 +19,10 @@ fn sample_sections<R: crate::storage::ReadAt, E>(
     out: &mut [u8],
     map: impl Fn(R::Error) -> crate::fs::Error<E>,
 ) -> Result<Report, crate::fs::Error<E>> {
-    use crate::{formats::android, fs::Error, linux};
+    use crate::{
+        formats::{GZIP_DEFLATE, android, fdt, zimage},
+        fs::Error,
+    };
 
     let layout = android::Layout::read(image).map_err(|error| match error {
         android::Error::Io(e) => map(e),
@@ -24,33 +30,37 @@ fn sample_sections<R: crate::storage::ReadAt, E>(
         android::Error::Unsupported => Error::Unsupported,
         android::Error::Layout => Error::Corrupt,
     })?;
-    // Three (offset, size) pairs followed by three 64-byte prefixes.
-    let record = out.get_mut(..216).ok_or(Error::TooLarge)?;
-    let (ranges, samples) = record.split_at_mut(24);
-    for (i, section) in [layout.kernel, layout.ramdisk, layout.tree]
-        .into_iter()
-        .enumerate()
-    {
-        if section.size < 64 {
+    // Each section contributes one (offset, size) pair and one prefix.
+    const SAMPLE_BYTES: usize = 64;
+    const PAIR_BYTES: usize = 2 * size_of::<u32>();
+    let sections = [layout.kernel, layout.ramdisk, layout.tree];
+    let bytes = sections.len() * (PAIR_BYTES + SAMPLE_BYTES);
+    let record = out.get_mut(..bytes).ok_or(Error::TooLarge)?;
+    let (ranges, samples) = record.split_at_mut(sections.len() * PAIR_BYTES);
+    let pairs = ranges.as_chunks_mut::<PAIR_BYTES>().0;
+    let prefixes = samples.as_chunks_mut::<SAMPLE_BYTES>().0;
+    let slots = pairs.iter_mut().zip(prefixes);
+    for (section, (pair, sample)) in sections.into_iter().zip(slots) {
+        if section.size < SAMPLE_BYTES as u32 {
             return Err(Error::Unsupported);
         }
-        ranges[i * 8..i * 8 + 4].copy_from_slice(&section.offset.to_le_bytes());
-        ranges[i * 8 + 4..i * 8 + 8].copy_from_slice(&section.size.to_le_bytes());
-        image
-            .read_at(section.offset, &mut samples[i * 64..i * 64 + 64])
-            .map_err(&map)?;
+        let (offset, size) = pair.split_at_mut(size_of::<u32>());
+        offset.copy_from_slice(&section.offset.to_le_bytes());
+        size.copy_from_slice(&section.size.to_le_bytes());
+        image.read_at(section.offset, sample).map_err(&map)?;
     }
-    if !linux::zimage_header(&samples[..64], layout.kernel.size)
-        || !samples[64..].starts_with(&[0x1f, 0x8b, 8])
-        || linux::tree_size(&samples[128..], layout.tree.size) != Ok(layout.tree.size as usize)
+    let (kernel, rest) = samples.split_at(SAMPLE_BYTES);
+    let (ramdisk, tree) = rest.split_at(SAMPLE_BYTES);
+    if !zimage::valid_header(kernel, layout.kernel.size)
+        || !ramdisk.starts_with(GZIP_DEFLATE)
+        || fdt::tree_size(tree, layout.tree.size) != Ok(layout.tree.size as usize)
     {
         return Err(Error::Format);
     }
-    Ok(Report::Sections([
-        layout.kernel.size,
-        layout.ramdisk.size,
-        layout.tree.size,
-    ]))
+    Ok(Report::Sections {
+        bytes: bytes as u32,
+        sizes: sections.map(|section| section.size),
+    })
 }
 
 #[cfg(all(feature = "ext4", feature = "zip"))]
@@ -147,8 +157,8 @@ fn read_file<D: ReadBlocks>(
     let code = match result {
         Ok(Report::Bytes(size)) => size as u32,
         #[cfg(feature = "android")]
-        Ok(Report::Sections(sizes)) => {
-            word.copy_from_slice(&216u32.to_le_bytes());
+        Ok(Report::Sections { bytes, sizes }) => {
+            word.copy_from_slice(&bytes.to_le_bytes());
             return Ok(Some(sizes));
         }
         Err(FileError::Io(gpt::Error::Io(e))) => return Err(e),

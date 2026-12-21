@@ -63,8 +63,8 @@ impl<'a> Trace<'a> {
     }
 
     #[cfg(feature = "verify")]
-    pub fn firmware_args(&mut self, args: crate::linux::BootArgsInfo) {
-        use crate::linux::BootArgsStatus;
+    pub fn firmware_args(&mut self, args: crate::config::firmware::BootArgsInfo) {
+        use crate::config::firmware::BootArgsStatus;
         let status = match args.status {
             BootArgsStatus::Absent => 0,
             BootArgsStatus::Valid => 1,

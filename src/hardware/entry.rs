@@ -2,7 +2,7 @@
 use core::{ops::Range, slice};
 use k0::boot::{Error, Image, MemoryMap};
 use k0::config::request::{self, Handoff};
-use k0::linux::{tree_size, valid_zimage};
+use k0::formats::{fdt, zimage};
 
 #[cfg(embedded_kernel)]
 #[used]
@@ -173,18 +173,18 @@ impl<'a> Firmware<'a> {
             .check(self.image, self.kernel, self.dtb, self.reserved)?;
         // SAFETY: the checked payload follows the live stack in the loaded image.
         let payload = unsafe { slice::from_raw_parts(self.kernel as *const u8, size) };
-        if !valid_zimage(payload) {
+        if !zimage::valid(payload) {
             return Err(Error::Kernel);
         }
         // SAFETY: the map checks the prefix against RAM and the entire image.
         let prefix = unsafe { slice::from_raw_parts(self.dtb as *const u8, 8) };
-        let len = tree_size(prefix, room)?;
+        let len = fdt::tree_size(prefix, room)?;
         // SAFETY: new guarantees exclusive access. The prefix borrow has ended.
         let tree = unsafe { slice::from_raw_parts_mut(self.dtb as *mut u8, len) };
         // This entry contract currently supports an empty FDT reservation
         // map only. A new firmware reservation must be reviewed by the port.
         #[cfg(any(feature = "stage", feature = "logo"))]
-        let no_reservations = k0::linux::empty_reservations(tree);
+        let no_reservations = fdt::empty_reservations(tree);
         // Finish all immutable device discovery before borrowing /chosen mutably.
         let devices = describe(tree);
         let mut inputs = request::parse(tree)?;

@@ -1,7 +1,7 @@
 //! Populate a validated /chosen in a separate, writable copy of a release DTB.
 use core::{ffi::CStr, ops::Range};
 
-use super::{fdt, writer};
+use crate::formats::fdt::{self, wire, writer};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -80,9 +80,9 @@ fn insertion(
     let mut pos = 0;
     loop {
         let token = word(data, pos)?;
-        pos += 4;
+        pos += wire::WORD;
         match token {
-            1 => {
+            wire::BEGIN_NODE => {
                 let node = &data[pos..];
                 let len = node.iter().position(|&b| b == 0).ok_or(Error::Tree)?;
                 let node = &node[..len];
@@ -98,7 +98,7 @@ fn insertion(
                 {
                     return Err(Error::Tree);
                 }
-                pos += (len + 1).next_multiple_of(4);
+                pos += (len + 1).next_multiple_of(wire::WORD);
                 if depth == 1 && node.starts_with(b"chosen@") {
                     return Err(Error::Chosen);
                 }
@@ -106,18 +106,18 @@ fn insertion(
                     let mut end = pos;
                     if let Some(path) = stdout {
                         let value = path.to_bytes_with_nul();
-                        if word(data, pos)? != 3
-                            || word(data, pos + 4)? != value.len()
+                        if word(data, pos)? != wire::PROP
+                            || word(data, pos + wire::PROP_LEN)? != value.len()
                             || !strings
-                                .get(word(data, pos + 8)?..)
+                                .get(word(data, pos + wire::PROP_NAME)?..)
                                 .is_some_and(|s| s.starts_with(b"stdout-path\0"))
-                            || !data[pos + 12..].starts_with(value)
+                            || !data[pos + wire::PROP_HEADER..].starts_with(value)
                         {
                             return Err(Error::Chosen);
                         }
-                        end += 12 + value.len().next_multiple_of(4);
+                        end += wire::PROP_HEADER + value.len().next_multiple_of(wire::WORD);
                     }
-                    if chosen.is_some() || word(data, end)? != 2 {
+                    if chosen.is_some() || word(data, end)? != wire::END_NODE {
                         return Err(Error::Chosen);
                     }
                     chosen = Some(pos);
@@ -129,17 +129,17 @@ fn insertion(
                 }
                 children = false;
             }
-            2 => {
+            wire::END_NODE => {
                 depth = depth.checked_sub(1).ok_or(Error::Tree)?;
                 children = true;
             }
-            3 if depth > 0 && !children => {
+            wire::PROP if depth > 0 && !children => {
                 let len = word(data, pos)?;
-                let key = word(data, pos + 4)?;
+                let key = word(data, pos + wire::WORD)?;
                 if strings.get(key).is_none_or(|&b| b == 0) {
                     return Err(Error::Tree);
                 }
-                pos += 8;
+                pos += wire::PROP_HEADER - wire::WORD;
                 if len > data.len() - pos {
                     return Err(Error::Tree);
                 }
@@ -155,19 +155,21 @@ fn insertion(
                 ) {
                     return Err(Error::Tree);
                 }
-                pos += len.next_multiple_of(4);
+                pos += len.next_multiple_of(wire::WORD);
             }
-            4 => {}
-            9 if root && depth == 0 && pos == data.len() => return chosen.ok_or(Error::Chosen),
+            wire::NOP => {}
+            wire::END if root && depth == 0 && pos == data.len() => {
+                return chosen.ok_or(Error::Chosen);
+            }
             _ => return Err(Error::Tree),
         }
     }
 }
 
 fn reservations(data: &[u8]) -> Result<(), Error> {
-    for pair in data.as_chunks::<16>().0 {
-        let start = u64::from_be_bytes(pair[..8].try_into().unwrap());
-        let size = u64::from_be_bytes(pair[8..].try_into().unwrap());
+    for pair in data.as_chunks::<{ wire::RESERVATION_BYTES }>().0 {
+        let start = u64::from_be_bytes(pair[..size_of::<u64>()].try_into().unwrap());
+        let size = u64::from_be_bytes(pair[size_of::<u64>()..].try_into().unwrap());
         if start == 0 && size == 0 {
             return Ok(());
         }
@@ -245,7 +247,7 @@ pub fn prepare_with(
         if value.len() > fdt::MAX_TREE {
             return Err(Error::Space);
         }
-        grow += 12 + (value.len() + usize::from(text)).next_multiple_of(4);
+        grow += wire::PROP_HEADER + (value.len() + usize::from(text)).next_multiple_of(wire::WORD);
         names += key.len();
     }
     let total = size + grow + names;

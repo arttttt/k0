@@ -15,14 +15,18 @@ SCANOUT = "/chosen/" + NAME
 RESERVE = "/reserved-memory/" + NAME
 
 
+def mark_controller(path):
+    for node, name in ((DC, "phandle"), ("/", REQUEST)):
+        subprocess.run(["fdtput", "-t", "x", path, node, name, f"{HANDLE:x}"], check=True)
+    return path.read_bytes()
+
+
 def opt_in(tmp, key, kit, original=None):
     folder = kit.folder(tmp)
     path = folder / "board.dtb"
     descriptor = folder / "kernel-manifest.bin"
     header = bytearray(descriptor.read_bytes()[:448])
-    for node, name in ((DC, "phandle"), ("/", REQUEST)):
-        subprocess.run(["fdtput", "-t", "x", path, node, name, f"{HANDLE:x}"], check=True)
-    tree = path.read_bytes()
+    tree = mark_controller(path)
     original = original or kit.image
     image = repack(original, unpack(original)[0], tree)
     header[276:308] = sha256(image).digest()

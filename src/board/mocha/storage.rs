@@ -16,7 +16,7 @@ use k0::{
 pub(super) struct Boot<'a> {
     pub ram: EntryMemory<'a>,
     #[cfg(all(feature = "logo", feature = "split"))]
-    pub frame: Option<k0::linux::framebuffer::Framebuffer>,
+    pub frame: Option<k0::boot::framebuffer::Framebuffer>,
 }
 
 pub(super) fn run<R: Port, T: Timer>(

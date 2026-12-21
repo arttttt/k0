@@ -53,7 +53,7 @@ const SOURCE: &str = "k0,boot-source";
 
 #[test]
 fn node_properties_distinguish_missing_empty_and_duplicate_values() {
-    use k0::linux::visit_nodes;
+    use k0::formats::fdt::visit_nodes;
     let blob = tree(&[MARKER, ("flag", b""), ("repeat", b"a"), ("repeat", b"b")]);
     let mut count = 0;
     visit_nodes(&blob, |node| {
@@ -164,7 +164,7 @@ fn initrd_requires_one_representable_ordered_pair() {
 #[cfg(feature = "verify")]
 #[test]
 fn bootargs_are_bounded_by_the_property_and_invalid_input_preserves_fallback() {
-    use k0::linux::BootArgsStatus::*;
+    use k0::config::firmware::BootArgsStatus::*;
     let source = (SOURCE, b"APP\0/kernel.zip\0boot.img\0".as_slice());
     let trace = [0; 361];
     for (args, status) in [

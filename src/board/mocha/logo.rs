@@ -9,21 +9,6 @@ use k0::{
     probe::Trace,
 };
 
-#[cfg(feature = "split")]
-pub(super) fn framebuffer(live: &Scanout<'_>) -> Option<k0::linux::framebuffer::Framebuffer> {
-    use k0::linux::framebuffer::{Controller, Framebuffer};
-    let mode = super::RESOLUTION;
-    Some(Framebuffer {
-        controller: Controller {
-            path: "/host1x@50000000/dc@54200000",
-            compatible: "nvidia,tegra124-dc",
-        },
-        address: live.fullscreen_address()?,
-        width: mode.width,
-        height: mode.height,
-    })
-}
-
 pub(super) enum Mode<'call, 'trace, 'ram> {
     Probe(&'call mut Trace<'trace>),
     Boot(&'call mut Option<Scanout<'ram>>, Area),

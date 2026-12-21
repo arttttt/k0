@@ -3,6 +3,8 @@ use core::ops::Range;
 
 #[cfg(feature = "stage")]
 pub mod buffers;
+#[cfg(feature = "display")]
+pub mod framebuffer;
 pub mod placement;
 
 #[derive(Debug, PartialEq, Eq)]

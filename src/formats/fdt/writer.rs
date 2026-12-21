@@ -1,5 +1,7 @@
 //! Append structure tokens and property names to a packed v17 tree.
-pub(super) struct Writer<'a> {
+use super::wire::*;
+
+pub(crate) struct Writer<'a> {
     pub tokens: &'a mut [u8],
     pub names: &'a mut [u8],
     pub used: usize,
@@ -21,7 +23,7 @@ impl<'a> Writer<'a> {
     pub fn bytes(&mut self, data: &[u8], text: bool) -> Option<()> {
         let end = self.used + data.len();
         self.tokens.get_mut(self.used..end)?.copy_from_slice(data);
-        self.used = (end + usize::from(text)).next_multiple_of(4);
+        self.used = (end + usize::from(text)).next_multiple_of(WORD);
         self.tokens.get_mut(end..self.used)?.fill(0);
         Some(())
     }
@@ -30,13 +32,13 @@ impl<'a> Writer<'a> {
         self.bytes(&value.to_be_bytes(), false)
     }
 
+    #[cfg(feature = "display")]
     pub fn property(&mut self, name: &core::ffi::CStr, value: &[u8]) -> Option<()> {
         self.put(name.to_bytes_with_nul(), value, false)
     }
 
     pub fn put(&mut self, key: &[u8], value: &[u8], text: bool) -> Option<()> {
-        const FDT_PROP: u32 = 3;
-        self.word(FDT_PROP)?;
+        self.word(PROP as u32)?;
         self.word((value.len() + usize::from(text)) as u32)?;
         self.word((self.first_name + self.named) as u32)?;
         self.bytes(value, text)?;
@@ -48,13 +50,13 @@ impl<'a> Writer<'a> {
     }
 }
 
-pub(super) fn header(tree: &mut [u8], structure: usize, strings: usize, total: usize) {
+pub(crate) fn header(tree: &mut [u8], structure: usize, strings: usize, total: usize) {
     for (at, value) in [
-        (4, total),
-        (12, strings),
-        (32, total - strings),
-        (36, strings - structure),
+        (TOTAL_SIZE, total),
+        (STRINGS_OFFSET, strings),
+        (STRINGS_SIZE, total - strings),
+        (STRUCT_SIZE, strings - structure),
     ] {
-        tree[at..at + 4].copy_from_slice(&(value as u32).to_be_bytes());
+        tree[at..at + WORD].copy_from_slice(&(value as u32).to_be_bytes());
     }
 }

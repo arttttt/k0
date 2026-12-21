@@ -1,6 +1,9 @@
 //! Adopt a running linear, unscaled window A and switch it at a frame boundary.
 use super::{BACKGROUND, Display, ENABLE, HEADER, OPTIONS, WINDOW_A, active, commit, window};
-use crate::drivers::{Registers, Timer, display::Frame};
+use crate::{
+    boot::framebuffer::{Framebuffer, PixelFormat},
+    drivers::{Registers, Timer, display::Frame},
+};
 
 const GENERAL_AND_A: u32 = 3;
 
@@ -29,14 +32,20 @@ struct Window {
 pub struct Scanout<'a> {
     original: Window,
     visible: Window,
-    fullscreen: Option<u32>,
-    _frame: Frame<'a>,
+    fullscreen: bool,
+    frame: Frame<'a>,
 }
 
 impl Scanout<'_> {
     /// Only a complete, verified linear surface can be passed to another owner.
-    pub fn fullscreen_address(&self) -> Option<u32> {
-        self.fullscreen
+    pub fn framebuffer(&self) -> Option<Framebuffer> {
+        self.fullscreen.then_some(Framebuffer {
+            address: self.visible.address,
+            width: self.frame.width,
+            height: self.frame.height,
+            stride: self.visible.stride,
+            format: PixelFormat::Rgba8888,
+        })
     }
 }
 
@@ -51,7 +60,7 @@ impl Window {
         let width = u32::from(frame.width);
         let height = u32::from(frame.height);
         let position = Self::position(mode, width, height, top)?;
-        let stride = width * 4;
+        let stride = PixelFormat::Rgba8888.row_bytes(frame.width);
         if stride >= 0x8000 || !stride.is_multiple_of(64) {
             return None;
         }
@@ -106,7 +115,7 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         if state != WINDOW_A.map(|reg| dc.read(4 * reg)) {
             return None;
         }
-        let stride = (self.mode & 0xffff) * 4;
+        let stride = PixelFormat::Rgba8888.row_bytes(self.mode as u16);
         let prescaled = (self.mode & 0xffff_0000) | stride;
         // No rotation, swapping, tiling, high address bits or source offsets.
         // Ignore the unused UV stride and block height for pitched RGBA.
@@ -169,13 +178,12 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
                 result.stage = 2;
                 // Confirm the complete hardware layout at the frame boundary.
                 // Keep the DMA loan for normal retirement even if this fails.
-                let fullscreen = (logo.size == self.mode && self.adopt(logo.address) == Some(logo))
-                    .then_some(logo.address);
+                let fullscreen = logo.size == self.mode && self.adopt(logo.address) == Some(logo);
                 live = Some(Scanout {
                     fullscreen,
                     original,
                     visible: logo,
-                    _frame: frame,
+                    frame,
                 });
             } else {
                 result.restored = self.restore(original);

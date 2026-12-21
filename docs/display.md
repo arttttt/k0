@@ -11,17 +11,19 @@ currently runs only against register models.
 
 ## Framebuffer handoff
 
-The [Linux editor](../src/linux/framebuffer.rs) accepts a confirmed linear
-RGBA surface and the port's controller path and compatible string. It
+The [display driver](../src/drivers/display/tegra/scanout.rs) supplies a
+[framebuffer description](../src/boot/framebuffer.rs) from the confirmed window.
+The byte stride includes row padding. The port supplies the controller identity.
+The [Linux adapter](../src/linux/handoff.rs)
 reads the root property `k0,framebuffer-handoff-v1` from the selected,
 verified kit. The value must reference the enabled controller. Disabled
 ancestors, ambiguous handles, a conflicting framebuffer or reservation,
 or insufficient space leave the ordinary prepared tree intact. The
-editor needs an empty FDT reservation map and fixed two-cell addresses
-and sizes under `/reserved-memory` with empty `ranges`. The output nodes
+FDT writer requires an empty reservation map, fixed two-cell addresses
+and sizes under `/reserved-memory`, and empty `ranges`. The output nodes
 are the handoff signal. The logo trace records only presentation.
 
-The editor adds a [simple-framebuffer](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/display/simple-framebuffer.yaml)
+The [FDT writer](../src/formats/fdt/simplefb.rs) adds a [simple-framebuffer](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/display/simple-framebuffer.yaml)
 under `/chosen` and a matching `no-map` region under `/reserved-memory`.
 Both edits are sized before either is applied. The tree keeps its original
 address, boot arguments, initrd range, report and console. The selection

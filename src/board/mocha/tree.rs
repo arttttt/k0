@@ -4,7 +4,7 @@ use k0::linux::chosen::{self, Item};
 pub fn compatible(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> bool {
     const TWO: &[u8] = &[0, 0, 0, 2];
     let mut seen = 0u32;
-    if !k0::linux::empty_reservations(tree) {
+    if !k0::formats::fdt::empty_reservations(tree) {
         return false;
     }
     let valid = chosen::inspect_with_stdout(tree, stdout, |path, item| {

@@ -20,25 +20,27 @@ binary
   board             → hardware public API, library
   hardware/arch     → board::{start, Destination, MEMORY, RESERVED},
                       hardware/entry, boot
-  hardware/entry    → boot, linux, config::request, boot::buffers (stage),
+  hardware/entry    → boot, formats::{fdt, zimage}, config::request, boot::buffers (stage),
                       hardware/arch::fill_words (logo)
-  hardware/soc      → hardware/entry, driver interfaces, linux device tree reader
+  hardware/soc      → hardware/entry, driver interfaces, formats::fdt
 
 library
-  probe             → drivers, storage, fs, formats::{zip, android}, linux, config::request
+  probe             → drivers, storage, fs, formats::{zip, android, fdt, zimage}, config::{request, firmware}
   probe::stage      → boot::buffers, sha2
   drivers/clock     → drivers::Registers
   drivers/watchdog  → drivers::Registers (trial model only)
   drivers/mmc       → drivers::{Registers, Timer, clock}, storage::{Block, ReadBlocks}
-  drivers/display   → drivers::{Registers, Timer, clock}, drivers/power
+  drivers/display   → drivers::{Registers, Timer, clock}, drivers/power, boot::framebuffer
   drivers/gpio      → drivers::Registers
   drivers/i2c       → drivers::{Registers, Timer}
   drivers/power     → drivers::Timer
   drivers/pmic      → drivers::Timer, drivers/i2c
   drivers/backlight → drivers::Timer, drivers/i2c
-  linux             → boot
-  config::request   → boot, linux, formats::k0br, config::source, fs::valid_path (ext4)
-  loader::stage     → boot::buffers, storage, config::source, fs, formats::{zip, android}, linux
+  linux::chosen     → formats::fdt
+  linux::handoff    → formats::fdt, boot::framebuffer (display)
+  config::firmware  → formats::fdt
+  config::request   → boot, config::{firmware, source}, formats::{fdt, k0br}, fs::valid_path (ext4)
+  loader::stage     → boot::buffers, storage, config::source, fs, formats::{zip, android, fdt, zimage}
   loader::release   → boot::buffers, loader::stage, config::source, storage, fs, sha2,
                       formats::{zip, android}, loader::release::manifest
     manifest        → ed25519-dalek, base64ct
@@ -51,7 +53,9 @@ library
   config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   formats::{zip, android} → storage::ReadAt
-  formats::k0br → core
+  formats::fdt      → boot::Error
+  formats::fdt::simplefb → boot::framebuffer (display)
+  formats::{k0br, zimage} → core
   boot, storage     → core
 ```
 
@@ -96,6 +100,23 @@ Keep the runtime boot request separate. The current ARM entry obtains it
 from the incoming tree. A future autonomous entry must provide its own
 source for the request and initialize any required resources. The kernel
 receives its matching Linux tree. The private board description stays in k0.
+
+## Display ownership at handoff
+
+The display driver holds the pixel buffer for as long as the controller
+reads it. A confirmed, full-screen window can yield a copy of the
+[framebuffer description](../src/boot/framebuffer.rs). This value carries
+the physical address, dimensions, byte stride and pixel format. Copying it
+grants neither memory access nor permission to reuse the buffer.
+
+The port supplies the display controller's path and compatible string
+through [Device](../src/formats/fdt/device.rs). The type carries both
+constants so the linked image needs no table of absolute string pointers.
+Only the [Linux handoff](../src/linux/handoff.rs) names the signed request
+property. It resolves that reference and asks the [FDT writer](../src/formats/fdt/simplefb.rs)
+to describe and reserve the frame. The port keeps the window active only
+if the selected target accepted the transfer. See [display ownership](display.md#framebuffer-handoff)
+for the fallback behavior and the kernel's responsibilities.
 
 ## Hardware initialization
 
@@ -222,7 +243,10 @@ and the recovery object cannot issue panel commands.
 | Decode k0 properties and reject conflicting requests | [config/request](../src/config/request.rs) | Hardware access, Linux tree traversal |
 | Own writable staging slices and clear them on failure | [boot/buffers](../src/boot/buffers.rs) | Trace layout, hashes, disk I/O |
 | Check a location independent of its transport | [source](../src/config/source.rs) | Device access, executing an image |
-| Validate Linux images and expose bounded DTB fields | [linux](../src/linux/) | Disk reads, controller state |
+| Read and edit a flattened tree, resolve phandles | [formats/fdt](../src/formats/fdt/) | Boot policy, device registers |
+| Check an ARM zImage header and length | [formats/zimage](../src/formats/zimage.rs) | Loading, execution |
+| Describe the physical extent and pixel layout of a linear frame | [boot/framebuffer](../src/boot/framebuffer.rs) | Register access, DT paths, OS selection |
+| Prepare the selected tree for Linux | [linux](../src/linux/) | Disk reads, display control |
 | Implement a controller or card protocol | [drivers](../src/drivers/) | GPT, paths, trace encoding |
 | Decode a bounded frame and program the display window | [drivers/display](../src/drivers/display/) | Physical RAM allocation, board wiring and image selection |
 | Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
@@ -379,7 +403,7 @@ absolute path and optional archive member. The DTB adapter decodes
 one string list and passes the fields to the constructor. An adapter
 for another configuration format can call the same constructor.
 
-The [firmware reader](../src/linux/fdt.rs) walks the tree, collects
+The [firmware adapter](../src/config/firmware.rs) walks the incoming tree, collects
 bootargs and initrd bounds and passes other properties to
 [config/request](../src/config/request.rs). The request parser validates
 the whole request and borrows disjoint ranges before changing a marker.

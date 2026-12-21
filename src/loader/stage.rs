@@ -2,8 +2,8 @@
 use crate::{
     boot::buffers::Buffers,
     config::source::BootSource,
-    formats::{android, zip},
-    fs, linux,
+    formats::{GZIP_DEFLATE, android, fdt, zimage, zip},
+    fs,
     storage::{ReadAt, ReadBlocks, gpt},
 };
 
@@ -44,9 +44,9 @@ pub(super) fn copy<'a, R: ReadAt>(
 
 pub(super) fn valid(parts: &[&mut [u8]; 3], tree_size: u32) -> bool {
     let [kernel, ramdisk, tree] = parts;
-    linux::valid_zimage(kernel)
-        && ramdisk.starts_with(&[0x1f, 0x8b, 8])
-        && linux::tree_size(tree, tree_size) == Ok(tree_size as usize)
+    zimage::valid(kernel)
+        && ramdisk.starts_with(GZIP_DEFLATE)
+        && fdt::tree_size(tree, tree_size) == Ok(tree_size as usize)
 }
 
 /// Only transport errors reach the host's reset path. A rejected file

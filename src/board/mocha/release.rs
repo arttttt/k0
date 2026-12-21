@@ -76,7 +76,7 @@ impl From<k0::drivers::mmc::sdhci::SessionError> for Failure {
 pub(super) struct Job<'a, 'b, 'ram> {
     pub request: &'b Verification<'a>,
     #[cfg(all(feature = "logo", feature = "split"))]
-    pub frame: Option<k0::linux::framebuffer::Framebuffer>,
+    pub frame: Option<k0::boot::framebuffer::Framebuffer>,
     pub marker: Option<&'a str>,
     pub source: &'b BootSource<'a>,
     pub ram: &'b Staging<EntryMemory<'ram>>,
@@ -231,7 +231,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
 
 struct Linux<'a> {
     #[cfg(all(feature = "logo", feature = "split"))]
-    frame: Option<k0::linux::framebuffer::Framebuffer>,
+    frame: Option<k0::boot::framebuffer::Framebuffer>,
     firmware: &'a str,
     request: &'a Verification<'a>,
     initrd: Range<u32>,
@@ -286,7 +286,7 @@ impl Linux<'_> {
         let published = self
             .frame
             .filter(|_| self.request.signed_plan)
-            .and_then(|frame| frame.publish(buffers.parts[2]));
+            .and_then(|frame| k0::linux::handoff::publish::<super::Dc0>(buffers.parts[2], frame));
         #[cfg(all(feature = "logo", feature = "split"))]
         let len = published.unwrap_or(len);
         Ok(Details {

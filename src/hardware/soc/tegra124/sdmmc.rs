@@ -3,7 +3,7 @@
 use super::{CAR_BASE, CAR_SIZE};
 use k0::drivers::mmc::tegra::{Calibration, Delays, DriveProfile, Wiring};
 use k0::drivers::{clock::tegra124 as gates, mmc::emmc::Width};
-use k0::linux::{Node, visit_nodes};
+use k0::formats::fdt::{Node, visit_nodes};
 
 pub(super) const BASE: usize = 0x700b0600;
 pub(super) const SIZE: usize = 0x200;

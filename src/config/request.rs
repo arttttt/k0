@@ -1,7 +1,10 @@
 //! Decode k0 requests after walking the firmware tree, before any device access.
-use super::source::BootSource;
+use super::{
+    firmware::{BootArgsInfo, BootArgsStatus, scan_chosen},
+    source::BootSource,
+};
 use crate::boot::Error;
-use crate::linux::{BootArgsInfo, BootArgsStatus, scan_chosen, tree_size};
+use crate::formats::fdt::tree_size;
 use core::{ffi::CStr, ops::Range};
 
 pub const MARKER: &CStr = c"k0,probe";

@@ -41,6 +41,21 @@ def run(tmp, control, trees=None):
     pair = pair_at("probe", overlay(tree, probe))
     logo.main(SimpleNamespace(pair=pair, raw_rgba=raw, capture=None))
 
+    # A marker in the firmware tree cannot authorize the embedded fallback.
+    # exercise checks the entire input tree except for the expected report.
+    empty = tmp / "empty"
+    (empty / "root").mkdir(parents=True)
+    disk = release.make_volume(empty, sectors=131072)
+    incoming = empty / "embedded.dtb"
+    incoming.write_bytes(tree)
+    marked_tree = framebuffer.mark_controller(incoming)
+    for profile in ("public", "dev"):
+        dev = profile == "dev"
+        request = REQUEST + ('k0,profile = "dev";' if dev else "")
+        fallback = pair_at("embedded-" + profile, overlay(marked_tree, request))
+        normal_boot.exercise(tmp, fallback, base, disk, "bad-plan", frame, split=True,
+                             full=True, result=boot_result(None, 0, 2, kernel, dev=dev))
+
     pair = pair_at("split", overlay(tree, REQUEST.replace("00 " * 128, "00 " * 176)))
     root = tmp / "root"
     plan = encode(root, key, 1, "APP", working.path)
