@@ -85,7 +85,8 @@ if __name__ == "__main__":
         volume[1024 + 96] |= 4  # ext4 needs_recovery
         card = Card(volume, False)
         exercise(tmp, Path(sys.argv[1]).read_bytes(), Path(sys.argv[2]).read_bytes(), True, card)
-        assert card.app_blocks == {2}
+        # Four GPT sectors, then APP sector 2 inside the first 4 KiB block.
+        assert card.reads == 5 and card.reads_by_open == [{0}]
         print("Dirty plan filesystem returned to bootloader after the superblock")
         for mode in (False, True):
             for cmd in (8, 17):
