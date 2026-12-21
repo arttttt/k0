@@ -35,6 +35,11 @@ impl<R: Registers, T: Timer, Q: Queues> Bulk for Controller<'_, R, T, Q> {
 impl<R: Registers, T: Timer, P: Page> Bulk for Link<'_, '_, R, T, P> {
     type Error = Error;
     fn receive(&mut self, packet: &mut [u8; BULK_PACKET]) -> Result<usize, Failure<Error>> {
+        for ep in [crate::drivers::usb::BULK_OUT, crate::drivers::usb::BULK_IN] {
+            if self.halted(ep).map_err(fault)? {
+                return Ok(0);
+            }
+        }
         self.bulk().map_err(fault)?.receive(packet).map_err(fault)
     }
     fn send(&mut self, reply: &[u8]) -> Result<(), Failure<Error>> {
@@ -75,12 +80,7 @@ impl<R: Registers, T: Timer, P: Page> Port for Link<'_, '_, R, T, P> {
         Link::packet(self)
     }
     fn speed(&mut self) -> Result<Speed, Failure<Error>> {
-        Link::speed(self)
-            .map(|speed| match speed {
-                chipidea::link::Speed::Full => Speed::Full,
-                chipidea::link::Speed::High => Speed::High,
-            })
-            .map_err(fault)
+        Link::speed(self).map_err(fault)
     }
     fn stop(&mut self) -> Result<bool, Failure<Error>> {
         Link::stop(self)

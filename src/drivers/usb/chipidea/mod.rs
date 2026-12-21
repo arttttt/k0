@@ -58,7 +58,6 @@ pub struct Controller<'a, R, T, Q> {
     queues: &'a mut Q,
     packet: usize,
     failed: bool,
-    observe_events: bool,
     presence: &'a dyn Presence,
 }
 const RX_ENABLE: u32 = 1 << 7;
@@ -113,7 +112,6 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
             queues,
             packet,
             failed: false,
-            observe_events: false,
             presence,
         })
     }
@@ -132,9 +130,6 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
     /// A bus reset ends every transfer. A SETUP packet only concerns a
     /// receive: a reply stays queued until the host takes it.
     fn event(&self, dir: Direction) -> Option<Error> {
-        if !self.observe_events {
-            return None;
-        }
         match link::pending(self.regs) {
             Some(Error::SetupPending) if dir == Direction::In => None,
             other => other,
@@ -183,6 +178,14 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
             return Err(Error::Quarantined);
         }
         self.regs.write(COMPLETE, bit);
+        if !self.link() || self.event(dir) == Some(Error::Reset) {
+            self.queues.flushed(dir);
+            return Err(if self.link() {
+                Error::Reset
+            } else {
+                Error::Disconnected
+            });
+        }
         let status = self.queues.completion(dir);
         // A reset or a lost cable invalidates every byte, even a complete packet.
         if matches!(reason, Error::Timeout | Error::SetupPending)
@@ -191,7 +194,8 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
         {
             return Ok(count);
         }
-        Err(self.discard(dir, reason))
+        self.queues.flushed(dir);
+        Err(reason)
     }
 
     fn transfer(&mut self, dir: Direction, data: &[u8], length: usize) -> Result<usize, Error> {
@@ -225,6 +229,9 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
         if !self.link() {
             return Err(self.discard(dir, Error::Disconnected));
         }
+        if self.event(dir) == Some(Error::Reset) {
+            return Err(self.discard(dir, Error::Reset));
+        }
         if done && self.regs.read(COMPLETE) & bit != 0 {
             let status = self.queues.completion(dir);
             return match self.count(dir, length, status) {
@@ -245,7 +252,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
     pub fn receive(&mut self, out: &mut [u8; 512]) -> Result<usize, Error> {
         let n = match self.transfer(Direction::Out, &[], self.packet) {
             // A host can leave a configured link idle or switch to EP0.
-            Err(Error::Timeout | Error::SetupPending) if self.observe_events => return Ok(0),
+            Err(Error::Timeout | Error::SetupPending) => return Ok(0),
             result => result?,
         };
         if !self.queues.copy_out(&mut out[..n]) {

@@ -1,6 +1,6 @@
 //! Standard device requests for one Fastboot interface. The port owns
 //! EP0, the bulk queues, the link speed and cable presence.
-use super::{Bulk, Failure, Port, Session, Step, interface, step};
+use super::{Failure, Port, Session, Step, interface, step};
 
 // USB 2.0 chapter 9 encodings.
 const IN: u8 = 0x80;
@@ -32,12 +32,7 @@ const FIRST_CONFIGURATION: u16 = 1;
 const DEFAULT_ALTERNATE: u16 = 0;
 const PRODUCT_STRING: u8 = 1;
 const SERIAL_STRING: u8 = 2;
-/// The only bulk endpoints the interface owns.
-const BULK_OUT: u8 = 0x01;
-const BULK_IN: u8 = 0x81;
-const EP0_PACKET: usize = 64;
-const FULL_SPEED_PACKET: usize = 64;
-const HIGH_SPEED_PACKET: usize = 512;
+use crate::drivers::usb::{BULK_IN, BULK_OUT, CONTROL_PACKET as EP0_PACKET};
 const DEVICE_HEADER: usize = 18;
 const CONFIGURATION_HEADER: usize = 9;
 const CONFIGURATION_TOTAL: usize = 32;
@@ -49,19 +44,7 @@ const BUS_POWERED: u8 = 0x80;
 const POWER_UNIT_MA: u8 = 2;
 const MAXIMUM_CURRENT_MA: u8 = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Speed {
-    Full,
-    High,
-}
-impl Speed {
-    pub fn packet(self) -> usize {
-        match self {
-            Self::Full => FULL_SPEED_PACKET,
-            Self::High => HIGH_SPEED_PACKET,
-        }
-    }
-}
+pub use crate::drivers::usb::Speed;
 
 pub struct Device<'a> {
     protocol: Session<'a>,
@@ -259,6 +242,9 @@ impl<'a> Device<'a> {
             (IN, TO_INTERFACE, GET_STATUS, 0, 0, 1..) if self.configured => {
                 port.reply(&status(0)[..STATUS_LENGTH.min(length)])
             }
+            (IN, TO_ENDPOINT, GET_STATUS, 0, 0 | 0x80, 2) if self.address != 0 => {
+                port.reply(&status(0))
+            }
             (IN, TO_ENDPOINT, GET_STATUS, 0, endpoint, 1..)
                 if self.configured && Self::bulk(endpoint) =>
             {
@@ -302,6 +288,7 @@ impl<'a> Device<'a> {
             }
             // 9.4.10: only the default alternate setting exists.
             (STANDARD, TO_INTERFACE, SET_INTERFACE, DEFAULT_ALTERNATE, 0, 0) if self.configured => {
+                port.configure(Some(self.speed))?;
                 port.reply(&[])
             }
             _ => port.stall(),
@@ -309,7 +296,7 @@ impl<'a> Device<'a> {
     }
 
     /// One bulk exchange. Every error and every exit revokes the session.
-    pub fn transfer<B: Bulk, T>(
+    pub fn transfer<B: Port, T>(
         &mut self,
         bus: &mut B,
         stage: impl FnOnce(&[u8]) -> Option<T>,
@@ -320,6 +307,10 @@ impl<'a> Device<'a> {
         let outcome = step(bus, &mut self.protocol, stage);
         if matches!(outcome, Err(_) | Ok(Step::Action(_))) {
             self.revoke();
+        }
+        if matches!(outcome, Ok(Step::Action(_))) && bus.stop()? {
+            self.after_reset(bus)?;
+            return Ok(Step::Done);
         }
         outcome
     }
@@ -352,7 +343,7 @@ impl<'a> Device<'a> {
     ) -> Result<Step<T>, Failure<P::Error>> {
         if port.packet() != self.speed.packet() {
             // The endpoint list was built for another speed.
-            return Err(Failure::Speed);
+            return Err(Failure::Speed(self.speed));
         }
         if let Some(request) = port.setup()? {
             return self.setup(port, request).map(|()| Step::Done);
@@ -360,17 +351,7 @@ impl<'a> Device<'a> {
         if !self.configured {
             return Ok(Step::Idle);
         }
-        match self.transfer(port, stage)? {
-            Step::Action(action) => {
-                self.revoke();
-                // A reset that arrived before the stop cancels the exit.
-                if port.stop()? {
-                    return Err(Failure::Reset);
-                }
-                Ok(Step::Action(action))
-            }
-            step => Ok(step),
-        }
+        self.transfer(port, stage)
     }
 
     fn revoke_link<P: Port>(
@@ -389,9 +370,13 @@ impl<'a> Device<'a> {
     fn renegotiate<P: Port>(&mut self, port: &mut P) -> Result<(), Failure<P::Error>> {
         self.revoke();
         port.stop()?;
+        self.after_reset(port)
+    }
+
+    fn after_reset<P: Port>(&mut self, port: &mut P) -> Result<(), Failure<P::Error>> {
         let speed = port.speed()?;
         if speed.packet() != port.packet() {
-            return Err(Failure::Speed);
+            return Err(Failure::Speed(speed));
         }
         self.reset(speed);
         Ok(())

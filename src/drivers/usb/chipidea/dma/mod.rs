@@ -14,8 +14,7 @@ const SETUP_INTERRUPT: u32 = 1 << 15;
 const DISABLE_AUTO_ZLP: u32 = 1 << 29;
 const TOKEN: usize = 4;
 const BUFFER: usize = 8;
-const CONTROL_PACKET: usize = 64;
-const MAX_PACKET: usize = 512;
+use crate::drivers::usb::{CONTROL_PACKET, MAX_PACKET};
 const DESC_BASE: usize = LANES * LINE;
 const DATA_BASE: usize = 2 * LANES * LINE;
 const _: () = assert!(DATA_BASE + LANES * MAX_PACKET <= PAGE);
@@ -218,7 +217,7 @@ impl<P: Page> Queues for Ring<'_, P> {
     /// so the caller cannot mistake missing bytes for a command.
     fn copy_out(&self, data: &mut [u8]) -> bool {
         let lane = Endpoint::Bulk.index(Direction::Out);
-        if self.failed || self.active[lane] || data.len() > self.received {
+        if self.failed || self.active[lane] || data.len() != self.received {
             data.fill(0);
             return false;
         }

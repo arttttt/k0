@@ -104,28 +104,20 @@ pub fn read<'a, D: ReadBlocks>(
     }
 }
 
-/// A staged legacy image with an owned copy of its command line. The
-/// copy exists because the download buffer is cleared right after staging.
-#[cfg(feature = "fastboot")]
-pub struct Staged<'a> {
-    pub buffers: Buffers<'a>,
-    pub command: android::Command,
-}
-
-/// Stage a legacy Android layout from an already authenticated download.
-/// The checks are those of the kit path. The port decides in its own
-/// callback whether the device tree and command line suit the board.
+/// The board must validate the command line and prepare the Linux tree
+/// before OKAY. Its policy runs while the download still owns the header.
+/// Only the destination buffers survive the download being cleared.
 #[cfg(feature = "fastboot")]
 pub fn downloaded<'a>(
     image: &[u8],
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
-) -> Option<Staged<'a>> {
-    if image.len() > LIMIT as usize {
+    prepare: impl FnOnce(&str, &mut Buffers<'_>) -> bool,
+) -> Option<Buffers<'a>> {
+    let (mut buffers, command) =
+        sections(image, &mut crate::storage::Bytes(image), reserve).ok()??;
+    if !prepare(command, &mut buffers) {
+        buffers.clear();
         return None;
     }
-    let (buffers, command) = sections(image, &mut crate::storage::Bytes(image), reserve).ok()??;
-    Some(Staged {
-        buffers,
-        command: android::Command::copy(command)?,
-    })
+    Some(buffers)
 }

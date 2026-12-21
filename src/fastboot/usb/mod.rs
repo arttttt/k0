@@ -14,20 +14,16 @@ const VENDOR_CLASS: u8 = 0xff;
 const FASTBOOT_SUBCLASS: u8 = 0x42;
 const FASTBOOT_PROTOCOL: u8 = 0x03;
 const BULK_TRANSFER: u8 = 2;
-const BULK_OUT: u8 = 0x01;
-const BULK_IN: u8 = 0x81;
-const FULL_SPEED_PACKET: u16 = 64;
-const HIGH_SPEED_PACKET: u16 = 512;
-const REPLY_PACKET: usize = 64;
-/// Largest bulk packet of the high-speed link.
-pub const BULK_PACKET: usize = 512;
+use super::REPLY_PACKET;
+pub use crate::drivers::usb::MAX_PACKET as BULK_PACKET;
+use crate::drivers::usb::{BULK_IN, BULK_OUT};
 
 /// Vendor interface, Fastboot subclass and protocol, two bulk endpoints.
 pub fn interface(high_speed: bool) -> [u8; 23] {
     let [low, high] = if high_speed {
-        HIGH_SPEED_PACKET
+        Speed::High.packet() as u16
     } else {
-        FULL_SPEED_PACKET
+        Speed::Full.packet() as u16
     }
     .to_le_bytes();
     [
@@ -79,7 +75,7 @@ pub enum Failure<E> {
     /// The cable or PHY went away. Every download is revoked.
     Disconnected,
     /// The negotiated speed needs a different endpoint list.
-    Speed,
+    Speed(Speed),
     /// A command or reply does not fit one packet.
     Length,
     /// Bulk traffic before SET_CONFIGURATION(1).
@@ -134,7 +130,7 @@ pub enum Step<T> {
 
 /// One bulk exchange. A staged object is returned only after its OKAY
 /// reached the host; a lost reply drops it and clears the session.
-pub fn step<B: Bulk, T>(
+fn step<B: Bulk, T>(
     bus: &mut B,
     session: &mut Session<'_>,
     stage: impl FnOnce(&[u8]) -> Option<T>,
@@ -174,7 +170,7 @@ pub enum Outcome<T> {
 }
 
 /// Service one connection until the host exits, the link drops or the
-/// port's wait limit passes. One iteration handles one SETUP packet or
+/// port's session budget passes. One iteration handles one SETUP packet or
 /// one bulk exchange. A bus reset is handled inside: the speed is read
 /// once the reset ended. A different packet size ends service with
 /// Failure::Speed; the port then rebuilds the endpoint list and connects
@@ -183,18 +179,19 @@ pub fn serve<P: Port, T>(
     port: &mut P,
     device: &mut control::Device<'_>,
     timer: &impl Timer,
-    idle_us: u32,
+    budget_us: u32,
     stage: impl Fn(&[u8]) -> Option<T>,
 ) -> Result<Outcome<T>, Failure<P::Error>> {
-    let mut quiet = timer.now();
+    let start = timer.now();
     loop {
         match device.poll(port, &stage)? {
-            Step::Done => quiet = timer.now(),
-            Step::Idle if timer.now().wrapping_sub(quiet) >= idle_us => {
-                device.revoke();
-                return Ok(Outcome::Idle);
+            Step::Done | Step::Idle => {
+                if timer.now().wrapping_sub(start) >= budget_us {
+                    device.revoke();
+                    port.stop()?;
+                    return Ok(Outcome::Idle);
+                }
             }
-            Step::Idle => {}
             Step::Action(Action::Boot(prepared)) => return Ok(Outcome::Boot(prepared)),
             Step::Action(Action::Exit(exit)) => return Ok(Outcome::Exit(exit)),
         }

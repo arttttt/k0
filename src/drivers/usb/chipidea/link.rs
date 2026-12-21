@@ -16,8 +16,8 @@ const FULL_SPEED: u32 = 0;
 const HIGH_SPEED: u32 = 2;
 /// ENDPTSETUPSTAT. Bit 0 is EP0.
 const SETUP_STATUS: usize = 0xd8;
-/// USBSTS.URI: set once the controller detected a reset and entered the
-/// default state, so the speed is readable when it is seen.
+// USBSTS.URI reports reset. PCI signals the subsequent port change.
+const PORT_CHANGE: u32 = 1 << 2;
 const RESET: u32 = 1 << 6;
 /// USBCMD.SUTW: setup packet tripwire, TRM 19.13.1.18.
 const TRIPWIRE: u32 = 1 << 13;
@@ -37,9 +37,7 @@ const OWNED: u32 = CONTROL_PAIR | DATA_PAIR;
 /// Timer::wait bounds one poll to 100 ms.
 const STAGE_WAITS: usize = 5;
 const ENDPOINTS: [Endpoint; 2] = [Endpoint::Control, Endpoint::Bulk];
-// Host endpoint addresses of the two bulk directions.
-const BULK_OUT: u8 = 0x01;
-const BULK_IN: u8 = 0x81;
+use crate::drivers::usb::{BULK_IN, BULK_OUT, Speed};
 
 pub(super) fn pending(regs: &impl Registers) -> Option<Error> {
     if regs.read(USB_STATUS) & RESET != 0 {
@@ -49,13 +47,6 @@ pub(super) fn pending(regs: &impl Registers) -> Option<Error> {
     } else {
         None
     }
-}
-
-/// Link speed negotiated by the PHY after a bus reset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Speed {
-    Full,
-    High,
 }
 
 /// How a connection ended.
@@ -114,8 +105,18 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         self.ring.connected() && self.presence.present()
     }
 
-    /// Speed negotiated by the PHY. Valid after USBSTS.URI was seen.
-    pub fn speed(&self) -> Result<Speed, Error> {
+    /// Wait for the port change before sampling the negotiated speed.
+    pub fn speed(&mut self) -> Result<Speed, Error> {
+        if !self
+            .timer
+            .wait(|| !self.link() || self.regs.read(USB_STATUS) & PORT_CHANGE != 0)
+        {
+            return Err(Error::Timeout);
+        }
+        if !self.link() {
+            return Err(Error::Disconnected);
+        }
+        self.regs.write(USB_STATUS, PORT_CHANGE);
         match (self.regs.read(SPEED) >> SPEED_SHIFT) & SPEED_MASK {
             FULL_SPEED => Ok(Speed::Full),
             HIGH_SPEED => Ok(Speed::High),
@@ -130,9 +131,7 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
             return Err(Error::Disconnected);
         }
         let packet = self.packet();
-        let mut bus = Controller::claim(self.regs, self.timer, self.ring, packet, self.presence)?;
-        bus.observe_events = true;
-        Ok(bus)
+        Controller::claim(self.regs, self.timer, self.ring, packet, self.presence)
     }
 
     /// Stop the selected queues after a confirmed flush.
@@ -231,7 +230,11 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         if !self.link() {
             return Err(Error::Disconnected);
         }
-        if let Some(reason) = pending(self.regs) {
+        // A new SETUP can be visible together with the preceding status ACK.
+        // Consume a completed status before servicing that next request.
+        if let Some(reason) = pending(self.regs)
+            && (reason == Error::Reset || self.regs.read(COMPLETE) & mask == 0)
+        {
             return Err(reason);
         }
         if !done {
@@ -271,8 +274,8 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
             return Err(Error::Unavailable);
         }
         self.reply(&[])?;
-        if let Some(reason) = pending(self.regs) {
-            return Err(reason);
+        if pending(self.regs) == Some(Error::Reset) {
+            return Err(Error::Reset);
         }
         self.regs
             .write(ADDRESS, u32::from(address) << ADDRESS_SHIFT);

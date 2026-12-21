@@ -75,6 +75,7 @@ impl<'a> Session<'a> {
         if !valid_product(product.as_bytes())
             || product.len() > REPLY_PACKET - PREFIX
             || ram.is_empty()
+            || ram.len() > crate::loader::stage::LIMIT as usize
             || digest == [0; 32]
         {
             return None;
