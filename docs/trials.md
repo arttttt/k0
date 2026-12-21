@@ -196,6 +196,18 @@ The format assumes that writing one sector leaves the other record
 intact and that flush is honest. It does not detect a replay of both
 records together with their plan.
 
+#### Reference records
+
+`tests/vectors/k0try-v2` holds a plan signed with a test-only key, its
+public key and the fresh, spent and confirmed sectors for that plan.
+[The encoder](../tests/k0try_vectors.py) builds them from this section
+without product code. [The test](../tests/k0try.rs) compares the loader
+with these bytes, including every invalid pair and every changed byte.
+
+```sh
+python3 -B tests/k0try_vectors.py
+```
+
 ### Watchdog handoff in the ARM model
 
 After the durable write and readback, the [Tegra124 driver](../src/drivers/watchdog/tegra124.rs)
