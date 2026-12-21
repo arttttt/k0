@@ -122,6 +122,12 @@ class BootReport(unittest.TestCase):
             raw[81] = 0
             self.assertEqual(run_reader("-", data=raw).returncode, 1)
 
+    def test_working_cannot_reuse_the_trial_manifest(self):
+        for reason in (1, 4, 6, 7, 8, 9):
+            raw = report(reason, 1, 2)
+            raw[16:48] = raw[88:120]
+            self.assertEqual(run_reader("-", data=raw).returncode, 1)
+
     def test_missing_and_invalid_input(self):
         with tempfile.TemporaryDirectory() as work:
             missing = run_reader(Path(work) / "absent")

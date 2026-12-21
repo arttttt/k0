@@ -88,6 +88,11 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
         timer: &T,
         #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
     ) -> Result<Checked<'b, 'ram>, Failure> {
+        #[cfg(feature = "split")]
+        if self.request.signed_plan && self.request.bootargs.and_then(args::platform).is_none() {
+            report.reason(k0::loader::release::report::Reason::Plan);
+            return Err(Failure::Fetch);
+        }
         let firmware = self.request.bootargs.ok_or(Failure::Fetch)?;
         let policy = Policy {
             key: include_bytes!(env!("K0_PUBLIC_KEY")),

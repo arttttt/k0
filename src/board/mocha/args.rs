@@ -21,6 +21,23 @@ pub fn compose<'a>(
     if base != expected {
         return None;
     }
+    let [mem, lp0, serial] = platform(firmware)?;
+    let parts = [base, mem, lp0, serial];
+    let size = parts.iter().map(|s| s.len()).sum::<usize>() + parts.len() - 1;
+    let dst = out.get_mut(..size)?;
+    let mut pos = 0;
+    for part in parts {
+        if pos != 0 {
+            dst[pos] = b' ';
+            pos += 1;
+        }
+        dst[pos..pos + part.len()].copy_from_slice(part.as_bytes());
+        pos += part.len();
+    }
+    core::str::from_utf8(dst).ok()
+}
+
+pub fn platform(firmware: &str) -> Option<[&str; 3]> {
     let (mut mem, mut lp0, mut serial) = (None, None, None);
     let (mut fb, mut tsec, mut tzram, mut dump) = (None, None, None, None);
     for arg in firmware.split([' ', '\t']) {
@@ -56,18 +73,5 @@ pub fn compose<'a>(
             return None;
         }
     }
-
-    let parts = [base, mem?, lp0?, serial?];
-    let size = parts.iter().map(|s| s.len()).sum::<usize>() + parts.len() - 1;
-    let dst = out.get_mut(..size)?;
-    let mut pos = 0;
-    for part in parts {
-        if pos != 0 {
-            dst[pos] = b' ';
-            pos += 1;
-        }
-        dst[pos..pos + part.len()].copy_from_slice(part.as_bytes());
-        pos += part.len();
-    }
-    core::str::from_utf8(dst).ok()
+    Some([mem?, lp0?, serial?])
 }

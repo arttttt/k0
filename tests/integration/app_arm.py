@@ -11,6 +11,7 @@ from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_A
                                UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR)
 
 import normal_boot
+from unittest.mock import patch
 import watchdog
 from pack_split import field, public_key
 from plan_boot import REQUEST, boot_result, encode, v2_result
@@ -19,6 +20,7 @@ from ram_pair import overlay, repack
 from split_kit import prepare_kits, signed_record
 from trial_arm import compile_model, BASE, END, DISK
 import release
+from k0br import decode
 
 MIB = 1024 * 1024
 SIZE = 64 * MIB
@@ -26,7 +28,7 @@ A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
 (BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE,
  READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT,
- V2_BOOT, OTHER_V2, UNCERTAIN, CLOSE_FAILED, LATE_COMMIT) = range(19)
+ V2_BOOT, OTHER_V2, UNCERTAIN, CLOSE_FAILED, LATE_COMMIT, WORKING_IO) = range(20)
 REPORT_BYTES = 176
 WATCHDOG_REGS = struct.Struct("<III")
 OTHER_SECONDS = 12
@@ -78,6 +80,11 @@ def check_profiles(tmp, control, payload, image, plan, disk, dev_kit):
         chosen = overlay(tree, props)
         (tmp / "control.img").write_bytes(repack(control, kernel, chosen))
         (tmp / "k0.img").write_bytes(repack(control, payload, chosen))
+        if dev and dev_kit:
+            for args in (b"", b"mem=bad\0"):
+                with patch.object(normal_boot, "BOOTARGS", args):
+                    normal_boot.exercise(tmp, tmp, image, disk, "bad-firmware", None, split=True,
+                                         full=True, result=boot_result(None, 0, 2, kernel, dev))
         valid = dev == dev_kit
         # The physical port always uses the read-only policy.
         reason = (6 if dev else 0) if valid else 5
@@ -176,6 +183,7 @@ def run(tmp, control):
             else:
                 assert registers == ((watchdog.ENABLE if operation == NO_WATCHDOG else 0), 0, 0)
             assert result[:5] == b"K0BR" + bytes([2 if operation == V2_BOOT else 1])
+            decode(result)
             print(f"operation={operation} armed={flag} role={result[6]} reason={result[7]}", flush=True)
         return flag, after, result
 
@@ -237,6 +245,7 @@ def run(tmp, control):
     boot(initial, 0, 9, READBACK, after=attempt)
     torn = fresh, spent[:256] + fresh[256:]
     boot(initial, 1, 9, TORN, after=torn)
+    boot(initial, 0, 3, WORKING_IO, after=torn)
     boot(torn, 1, 6)
     boot((confirmed, fresh), 1, 6)
     boot(initial, 1, 6, patch=(1024+4, struct.pack("<I", SIZE//4096)))

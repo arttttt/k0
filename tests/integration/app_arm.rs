@@ -59,6 +59,7 @@ const OTHER_V2: u32 = 15;
 const UNCERTAIN: u32 = 16;
 const CLOSE_FAILED: u32 = 17;
 const LATE_COMMIT: u32 = 18;
+const WORKING_IO: u32 = 19;
 const HALTED: u32 = 2;
 // Faults of the state medium, passed above the operation number.
 const WRITE_LOST: u32 = 1;
@@ -115,7 +116,7 @@ impl ReadBlocks for Disk<'_> {
         }
         *out = *self.data.get(index).ok_or(())?;
         if self.flushed.get() {
-            if self.op == READBACK_FAILED {
+            if self.op == READBACK_FAILED || (self.op == WORKING_IO && self.readback.get() == 3) {
                 return Err(());
             }
             self.readback.set(
@@ -142,7 +143,7 @@ impl StateIo for Disk<'_> {
         if self.fault == WRITE_LOST {
             return Err(());
         }
-        if self.op == TORN_WRITE || self.fault == WRITE_TORN {
+        if matches!(self.op, TORN_WRITE | WORKING_IO) || self.fault == WRITE_TORN {
             self.data[index][..256].copy_from_slice(&data[..256]);
         } else {
             self.data[index] = *data

@@ -21,8 +21,8 @@ PROFILES = ("public", "dev")
 REASONS = {
     0: "Selected the requested kit.",
     1: "Local override selected working.",
-    2: "Plan unavailable or invalid, or filesystem rejected.",
-    3: "Storage or controller session failed.",
+    2: "Plan unavailable or invalid, or firmware input or filesystem rejected.",
+    3: "Storage or controller session failed or has insufficient time.",
     4: "Trial kit missing, corrupt or incompatible.",
     5: "Working kit missing, corrupt or incompatible.",
     6: "Automatic trial accounting unavailable or invalid.",
@@ -99,6 +99,8 @@ def decode(data):
         raise ValueError("missing plan generation or requested kit identity")
     if r.reason == 0 and (r.source != DISK or r.role != r.requested or r.actual_hash != r.requested_hash):
         raise ValueError("selected kit does not match the request")
+    if r.role == WORKING and r.requested == TRIAL and r.actual_hash == r.requested_hash:
+        raise ValueError("working and trial identities must differ")
     if r.attempt:
         if r.reason or r.role != TRIAL or r.attempt > r.limit or not r.watchdog_ms:
             raise ValueError("inconsistent pending trial")

@@ -189,6 +189,9 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     assert pc == (KERNEL if direct else embedded), (case, hex(pc))
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
     assert cpu.reg_read(UC_ARM_REG_R2) == (dt if direct else IN_TREE)
+    if case == "bad-firmware":
+        assert not card.commands and not card.reads
+        return set()
     reads = card.check(trace)
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,

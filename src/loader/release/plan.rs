@@ -337,13 +337,11 @@ pub fn load<D: Session, O>(
         report.reason(Reason::Media);
         return Ok(None);
     }
-    // A later transport failure describes working, not an earlier debit.
-    let working = check(
-        disk,
-        plan.working,
-        report.kit(Role::Working, plan.working.record),
-    )
-    .inspect_err(|_| report.reason(Reason::Media))?;
+    // Freeze the fallback reason in the candidate tree. Any failure to
+    // read or close this session now belongs to working, not to the debit.
+    let bytes = report.kit(Role::Working, plan.working.record);
+    report.reason(Reason::Media);
+    let working = check(disk, plan.working, bytes)?;
     if working.is_none() {
         report.reason(Reason::InvalidWorking);
     }
