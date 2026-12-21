@@ -21,6 +21,9 @@ import release
 from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, USB_INITRD
 
 
+WATCHDOG_STOP = 8  # boot::Error::Watchdog in the ARM return ABI
+
+
 def check_entry(payload):
     """Run the firmware entry with no writable RAM and no mapped peripherals."""
     for name, mask in (("MMU", 1), ("D-cache", 4)):
@@ -42,6 +45,17 @@ def check_entry(payload):
         cpu.hook_add(UC_HOOK_CODE, control, begin=mrc, end=mrc)
         cpu.emu_start(BASE, stop, count=24)
         assert cpu.reg_read(UC_ARM_REG_PC) == stop, name
+
+    # Resume at the board_main return site with the same status produced
+    # by the trial ARM model on uncertain START or an unsuccessful close.
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.mem_map(BASE, 4096)
+    cpu.mem_write(BASE, payload[:4096])
+    after = payload.index(struct.pack("<I", 0xe3510000), 0, 128)
+    cpu.reg_write(UC_ARM_REG_R0, WATCHDOG_STOP)
+    cpu.reg_write(UC_ARM_REG_R1, 0)
+    cpu.emu_start(BASE + after, stop, count=8)
+    assert cpu.reg_read(UC_ARM_REG_PC) == stop
 
 
 class BootDisplay(logo.Head):

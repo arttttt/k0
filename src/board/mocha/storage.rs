@@ -70,8 +70,8 @@ pub(super) fn run<R: Port, T: Timer>(
             }
         }
         #[cfg(feature = "split")]
-        if matches!(result, Err(Failure::Stop)) {
-            return Destination::Stop;
+        if let Err(Failure::Stop(error)) = result {
+            return Destination::Stop(error);
         }
         if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
@@ -89,7 +89,7 @@ pub(super) fn run<R: Port, T: Timer>(
                     }
                 }
                 #[cfg(feature = "split")]
-                Err(Failure::Stop) => return Destination::Stop,
+                Err(Failure::Stop(_)) => {} // Returned before tracing.
                 Err(Failure::Fetch | Failure::Read(_)) => {
                     trace.release_progress(ReleaseStep::Requested)
                 }

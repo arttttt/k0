@@ -181,11 +181,16 @@ pub enum WatchdogState {
 pub struct Exit(WatchdogState);
 
 impl Exit {
-    pub fn must_stop(&self, selected: bool) -> bool {
+    /// Only a checked entry surviving card shutdown can inherit a live
+    /// watchdog. Keep a terminal stop distinct from a recoverable I/O error.
+    pub fn finish<T, E>(
+        self,
+        outcome: Result<Option<T>, E>,
+    ) -> Result<Result<Option<T>, E>, crate::boot::Error> {
         match self.0 {
-            WatchdogState::Off => false,
-            WatchdogState::Armed => !selected,
-            WatchdogState::Uncertain => true,
+            WatchdogState::Off => Ok(outcome),
+            WatchdogState::Armed if matches!(outcome, Ok(Some(_))) => Ok(outcome),
+            _ => Err(crate::boot::Error::Watchdog),
         }
     }
 }
@@ -274,7 +279,14 @@ pub fn load<D: Session, O>(
         Selection::Override(p) => (p, true),
         Selection::Signed(p) => (p, false),
     };
-    report.requested(&plan);
+    let (role, requested) = plan.requested();
+    report.requested(
+        plan.generation(),
+        plan.digest(),
+        role,
+        requested,
+        plan.limit(),
+    );
     report.reason(Reason::Normal);
     if let Mode::Manual(trial) | Mode::Automatic { trial, .. } = plan.mode {
         let admission = if forced {
@@ -284,16 +296,15 @@ pub fn load<D: Session, O>(
         } else {
             control.inspect(disk, source, &plan)?
         };
-        if !matches!(admission, Admission::Skip(_))
-            && !fits(
-                disk.window(),
-                2,
-                matches!(admission, Admission::Pending { .. }),
-            )
-        {
-            report.reason(Reason::Media);
-            return Ok(None);
-        }
+        let admission = match admission {
+            Admission::Ready if !fits(disk.window(), 2, false) => {
+                Admission::Skip(Reason::InvalidTrial)
+            }
+            Admission::Pending { .. } if !fits(disk.window(), 2, true) => {
+                Admission::Skip(Reason::Unavailable)
+            }
+            other => other,
+        };
         // A pending ticket exists only in the staged tree. Failure drops
         // the checked entry, so it cannot reach Linux via a fallback.
         match admission {
@@ -310,21 +321,21 @@ pub fn load<D: Session, O>(
                     if let Some(target) = check(disk, trial, Some(bytes))? {
                         // A failed arm may still require the complete working kit.
                         if !fits(disk.window(), 1, true) {
-                            report.reason(Reason::Media);
-                            return Ok(None);
-                        }
-                        report.reason(Reason::Commit);
-                        match control.commit(disk, token, watchdog_ms.get())? {
-                            Commit::Armed => {
-                                exit.0 = WatchdogState::Armed;
-                                report.reason(Reason::Normal);
-                                return Ok(Some(target));
+                            report.reason(Reason::Unavailable);
+                        } else {
+                            report.reason(Reason::Commit);
+                            match control.commit(disk, token, watchdog_ms.get())? {
+                                Commit::Armed => {
+                                    exit.0 = WatchdogState::Armed;
+                                    report.reason(Reason::Normal);
+                                    return Ok(Some(target));
+                                }
+                                Commit::Uncertain => {
+                                    exit.0 = WatchdogState::Uncertain;
+                                    return Ok(None);
+                                }
+                                Commit::Inactive(reason) => report.reason(reason),
                             }
-                            Commit::Uncertain => {
-                                exit.0 = WatchdogState::Uncertain;
-                                return Ok(None);
-                            }
-                            Commit::Inactive(reason) => report.reason(reason),
                         }
                     }
                 } else {

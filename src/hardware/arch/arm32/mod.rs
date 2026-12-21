@@ -12,7 +12,7 @@ unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) ->
     match board::start(entry) {
         Ok(board::Destination::Embedded) => 0,
         #[cfg(feature = "split")]
-        Ok(board::Destination::Stop) => k0::boot::Error::Watchdog as u64,
+        Ok(board::Destination::Stop(error)) => error as u64,
         #[cfg(feature = "verify")]
         Ok(board::Destination::Release(target)) => {
             // AAPCS32 returns the low word in r0 and the high word in r1.
@@ -31,17 +31,6 @@ pub(crate) fn stack_used() -> u32 {
     // SAFETY: this entry owns the private stack. The leaf routine reads
     // only the aligned words between its link-time bottom and SP.
     unsafe { k0_stack_used() }
-}
-
-#[cfg(feature = "logo")]
-pub(crate) fn physical_access() -> bool {
-    let control: u32;
-    // SAFETY: the firmware entry runs privileged. Reading SCTLR only
-    // observes the current MMU and D-cache state.
-    unsafe {
-        core::arch::asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) control, options(nostack));
-    }
-    control & 5 == 0
 }
 
 #[cfg(feature = "logo")]

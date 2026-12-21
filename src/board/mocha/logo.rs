@@ -1,5 +1,5 @@
 //! Adopt only the linear boot window observed on Mocha's firmware path.
-use crate::hardware::{EntryMemory, physical_access};
+use crate::hardware::EntryMemory;
 use k0::{
     boot::Error,
     drivers::{
@@ -39,7 +39,7 @@ pub(super) fn show<'a, R: Registers, T: Timer>(
     }
     // Global MC fields can read as all ones on this entry. Require the
     // observed disabled DC ASID, and identity addressing from the CPU.
-    if translation[2] != 0 || !physical_access() {
+    if translation[2] != 0 {
         return Ok(0);
     }
     let (mut report, live) = display.present(super::memory::FRAMEBUFFER.start, TOP, || {

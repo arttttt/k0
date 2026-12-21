@@ -2,7 +2,7 @@
 //! storage location independently of the payload actually entered.
 use crate::{
     config::{request::Profile, source::BootSource},
-    formats::k0br::{self, Medium, V1_SIZE, V2_SIZE},
+    formats::k0br::{self, Medium, V1_SIZE, V2_SIZE, field},
 };
 use sha2::{Digest, Sha256};
 
@@ -12,7 +12,7 @@ pub struct Bytes([u8; V2_SIZE]);
 impl core::ops::Deref for Bytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        if self.0[4] == 1 {
+        if self.0[field::VERSION] == 1 {
             &self.0[..V1_SIZE]
         } else {
             &self.0
@@ -52,9 +52,9 @@ pub struct Report {
 impl Report {
     pub fn disabled(profile: Profile) -> Self {
         let mut bytes = [0; V2_SIZE];
-        bytes[..5].copy_from_slice(b"K0BR\x01");
-        bytes[7] = Reason::Media as u8;
-        bytes[82] = profile as u8;
+        bytes[field::HEADER].copy_from_slice(b"K0BR\x01");
+        bytes[field::REASON] = Reason::Media as u8;
+        bytes[field::PROFILE] = profile as u8;
         Self {
             bytes,
             enabled: false,
@@ -74,10 +74,10 @@ impl Report {
             V1_SIZE if k0br::legacy_source(medium, source.partition()) => {}
             V2_SIZE => {
                 let name = source.partition().as_bytes();
-                report.bytes[4] = 2;
-                report.bytes[V1_SIZE] = medium as u8;
-                report.bytes[V1_SIZE + 1] = name.len() as u8;
-                report.bytes[V1_SIZE + 2..][..name.len()].copy_from_slice(name);
+                report.bytes[field::VERSION] = 2;
+                report.bytes[field::MEDIUM] = medium as u8;
+                report.bytes[field::LABEL_SIZE] = name.len() as u8;
+                report.bytes[field::LABEL..][..name.len()].copy_from_slice(name);
             }
             _ => return None,
         }
@@ -89,36 +89,42 @@ impl Report {
         if !self.enabled {
             return true;
         }
-        if self.bytes[4] == 1 {
+        if self.bytes[field::VERSION] == 1 {
             return k0br::legacy_source(Medium::Emmc, partition);
         }
-        let len = self.bytes[V1_SIZE + 1] as usize;
-        self.bytes[V1_SIZE + 2..][..len] == *partition.as_bytes()
+        let len = self.bytes[field::LABEL_SIZE] as usize;
+        self.bytes[field::LABEL..][..len] == *partition.as_bytes()
     }
 
-    pub(super) fn requested(&mut self, plan: &super::plan::Plan<'_>) {
-        let (role, kit) = plan.requested();
-        self.bytes[8..16].copy_from_slice(&plan.generation().to_be_bytes());
-        self.bytes[48..80].copy_from_slice(&plan.digest());
-        self.bytes[81] = plan.limit();
-        self.bytes[83] = role as u8;
-        self.bytes[88..120].copy_from_slice(&kit);
+    pub(super) fn requested(
+        &mut self,
+        generation: u64,
+        digest: Hash,
+        role: Role,
+        kit: Hash,
+        limit: u8,
+    ) {
+        self.bytes[field::GENERATION].copy_from_slice(&generation.to_be_bytes());
+        self.bytes[field::PLAN].copy_from_slice(&digest);
+        self.bytes[field::LIMIT] = limit;
+        self.bytes[field::REQUESTED] = role as u8;
+        self.bytes[field::REQUESTED_HASH].copy_from_slice(&kit);
     }
     pub fn transport_error(&mut self) {
-        if self.bytes[7] != Reason::Commit as u8 {
+        if self.bytes[field::REASON] != Reason::Commit as u8 {
             self.reason(Reason::Media);
         }
     }
 
     pub fn reason(&mut self, reason: Reason) {
-        self.bytes[7] = reason as u8;
+        self.bytes[field::REASON] = reason as u8;
     }
 
     fn encode(&self, source: u8, role: Role, digest: Hash) -> Bytes {
         let mut out = self.bytes;
-        out[5] = source;
-        out[6] = role as u8;
-        out[16..48].copy_from_slice(&digest);
+        out[field::SOURCE] = source;
+        out[field::ROLE] = role as u8;
+        out[field::ACTUAL].copy_from_slice(&digest);
         Bytes(out)
     }
 
@@ -132,8 +138,8 @@ impl Report {
 
     pub(super) fn pending(&self, hash: Hash, watchdog_ms: u32) -> Option<Bytes> {
         let mut bytes = self.kit(Role::Trial, hash)?;
-        bytes.0[80] = 1;
-        bytes.0[84..88].copy_from_slice(&watchdog_ms.to_be_bytes());
+        bytes.0[field::ATTEMPT] = 1;
+        bytes.0[field::WATCHDOG_MS].copy_from_slice(&watchdog_ms.to_be_bytes());
         Some(bytes)
     }
 

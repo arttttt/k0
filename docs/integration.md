@@ -57,6 +57,9 @@ python3 "$MKBOOTIMG" --header_version 0 --base 0x10000000 --pagesize 2048 \
 ## Firmware contract
 
 - Enter the first byte in privileged ARM state with MMU and D-cache off.
+  With either bit set the entry code halts before using the stack or
+  accessing memory through the supplied addresses. This includes embedded
+  boots. No report, logo or recovery request is possible on invalid entry.
   Load the complete payload into writable, executable, 8-byte aligned RAM
   in `[0x80000000, 0x88000000)`. The stack is part of the payload.
 - The Mocha integration profile budgets 22 MiB from payload base

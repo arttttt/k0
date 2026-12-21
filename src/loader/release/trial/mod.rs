@@ -81,28 +81,46 @@ struct Record {
     spent: u8,
     confirmed: bool,
 }
+mod field {
+    use core::ops::{Range, RangeFrom, RangeTo};
+    pub const SPENT: usize = 17;
+    pub const CONFIRMED: usize = 18;
+    pub const MAGIC: RangeTo<usize> = ..8;
+    pub const GENERATION: Range<usize> = 8..16;
+    pub const STATE: Range<usize> = 16..19;
+    pub const PLAN: Range<usize> = 24..56;
+    pub const ARCHIVE: Range<usize> = 56..88;
+    pub const MANIFEST: Range<usize> = 88..120;
+    pub const SEQUENCE: Range<usize> = 120..128;
+    pub const PAYLOAD: RangeTo<usize> = ..508;
+    pub const CRC: RangeFrom<usize> = 508..;
+}
 impl Record {
     fn encode(self) -> Block {
         self.encode_layout(b"K0TRY\x01\0\0", 0)
     }
     fn encode_layout(self, magic: &[u8; 8], sequence: u64) -> Block {
         let mut bytes = [0; 512];
-        bytes[..8].copy_from_slice(magic);
-        bytes[8..16].copy_from_slice(&self.binding.generation.to_le_bytes());
-        bytes[16..19].copy_from_slice(&[self.binding.limit, self.spent, u8::from(self.confirmed)]);
-        bytes[24..56].copy_from_slice(&self.binding.plan);
-        bytes[56..88].copy_from_slice(&self.binding.trial.archive);
-        bytes[88..120].copy_from_slice(&self.binding.trial.descriptor);
-        bytes[120..128].copy_from_slice(&sequence.to_le_bytes());
-        let crc = !crc32(!0, &bytes[..508]);
-        bytes[508..].copy_from_slice(&crc.to_le_bytes());
+        bytes[field::MAGIC].copy_from_slice(magic);
+        bytes[field::GENERATION].copy_from_slice(&self.binding.generation.to_le_bytes());
+        bytes[field::STATE].copy_from_slice(&[
+            self.binding.limit,
+            self.spent,
+            u8::from(self.confirmed),
+        ]);
+        bytes[field::PLAN].copy_from_slice(&self.binding.plan);
+        bytes[field::ARCHIVE].copy_from_slice(&self.binding.trial.archive);
+        bytes[field::MANIFEST].copy_from_slice(&self.binding.trial.descriptor);
+        bytes[field::SEQUENCE].copy_from_slice(&sequence.to_le_bytes());
+        let crc = !crc32(!0, &bytes[field::PAYLOAD]);
+        bytes[field::CRC].copy_from_slice(&crc.to_le_bytes());
         bytes
     }
     fn decode(bytes: &Block, binding: Binding) -> Option<Self> {
         let record = Self {
             binding,
-            spent: bytes[17],
-            confirmed: bytes[18] == 1,
+            spent: bytes[field::SPENT],
+            confirmed: bytes[field::CONFIRMED] == 1,
         };
         (record.spent <= binding.limit
             && (!record.confirmed || record.spent > 0)

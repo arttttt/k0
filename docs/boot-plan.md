@@ -101,8 +101,10 @@ trial must leave room for working. A pending attempt also requires two
 seconds for the debit. These are minimum admission margins. They cannot
 guarantee that PIO or hashing will finish in time. k0 checks the clock
 during reads and hashing, before trying working and again before debit.
-Insufficient time selects recovery with reason 3. No new debit is issued
-on that path. An indeterminate watchdog start stops execution. An armed
+If only working fits, k0 skips an incompatible manual or confirmed
+trial (reason 4), or skips a pending debit (reason 6). When even working
+does not fit, k0 chooses recovery with reason 3. No new debit is issued
+on either path. An indeterminate watchdog start stops execution. An armed
 watchdog also blocks fallback if card teardown fails.
 
 ## Wire format

@@ -60,7 +60,6 @@ const UNCERTAIN: u32 = 16;
 const CLOSE_FAILED: u32 = 17;
 const LATE_COMMIT: u32 = 18;
 const WORKING_IO: u32 = 19;
-const HALTED: u32 = 2;
 // Faults of the state medium, passed above the operation number.
 const WRITE_LOST: u32 = 1;
 const WRITE_TORN: u32 = 2;
@@ -346,14 +345,18 @@ pub extern "C" fn simulate_trial(
             Ok(Some((result, prepared.digest)))
         },
     );
-    if exit.must_stop(op != CLOSE_FAILED && matches!(result, Ok(Some(_)))) {
-        assert_eq!(checks, 1);
-        config.watchdog = control.watchdog.snapshot();
-        return HALTED;
-    }
+    let closed = if op == CLOSE_FAILED { Err(()) } else { result };
+    let result = match exit.finish(closed) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            assert_eq!(checks, 1);
+            config.watchdog = control.watchdog.snapshot();
+            return error as u32;
+        }
+    };
     if op == LATE_COMMIT {
-        assert_eq!(checks, 1);
-        assert!(matches!(result, Ok(None)) && !disk.flushed.get());
+        assert_eq!(checks, 2);
+        assert!(matches!(result, Ok(Some(_))) && !disk.flushed.get());
         assert_eq!(control.watchdog.snapshot(), [0; 3]);
     }
     if op == NO_REPORT {

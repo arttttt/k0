@@ -51,7 +51,7 @@ pub(super) struct Details {
 
 pub(super) enum Failure {
     #[cfg(feature = "split")]
-    Stop,
+    Stop(k0::boot::Error),
     Fetch,
     Read(k0::drivers::mmc::emmc::Timing),
     Verify,
@@ -150,16 +150,17 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                             if disk.expired() {
                                 return Err(k0::drivers::mmc::Error::Timeout);
                             }
-                            Ok(target.map(|info| Checked { lease, info }))
+                            Ok(target
+                                .filter(|info| info.kernel.is_some())
+                                .map(|info| Checked { lease, info }))
                         },
                     )
                 })
                 .inspect_err(|_| report.transport_error());
-            if exit.must_stop(matches!(&checked, Ok(Some(target)) if target.info.kernel.is_some()))
-            {
-                return Err(Failure::Stop);
-            }
-            return checked?.ok_or(Failure::Fetch);
+            return exit
+                .finish(checked)
+                .map_err(Failure::Stop)??
+                .ok_or(Failure::Fetch);
         }
         let mut lease = self.ram.acquire().ok_or(Failure::Fetch)?;
         let mut ram = lease.grant().ok_or(Failure::Fetch)?.lend();

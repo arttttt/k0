@@ -158,7 +158,7 @@ def run(tmp, control):
         flag = cpu.reg_read(UC_ARM_REG_R0)
         registers = WATCHDOG_REGS.unpack(cpu.mem_read(CONFIG+len(key)+REPORT_BYTES, WATCHDOG_REGS.size))
         if operation in (UNCERTAIN, CLOSE_FAILED):
-            assert flag == 2 and result == bytes(128)
+            assert flag == normal_boot.WATCHDOG_STOP and result == bytes(128)
             assert registers[0] and registers[1] and registers[2] == int(operation == CLOSE_FAILED)
             return after
         if operation in (OTHER_PORT, OTHER_V2):
@@ -220,7 +220,7 @@ def run(tmp, control):
         assert flag == int(pending) and stored == (after or before)
         return result, stored
 
-    boot(initial, 0, 3, operation=LATE_COMMIT)
+    boot(initial, 1, 6, operation=LATE_COMMIT)
     for op in (UNCERTAIN, CLOSE_FAILED):
         assert start(initial, op) == attempt
     boot(initial, 2, operation=V2_BOOT, after=attempt, pending=True)

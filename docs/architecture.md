@@ -46,7 +46,7 @@ library
                       boot::buffers, storage, config::source, fs, ed25519-dalek
     plan            → split, manifest, report, config::source, storage, fs,
                       boot::buffers, ed25519-dalek
-    report          → plan::Plan, config::{request, source}, formats::k0br, sha2
+    report          → config::{request, source}, formats::k0br, sha2
     trial (model)   → plan, report, config::{request, source}, storage, fs
   config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
