@@ -9,6 +9,9 @@ import tempfile
 from probe_image import unpack
 
 
+REPORT_BYTES = 176
+
+
 def signed_request(report_bytes):
     return ('k0,signed-plan; k0,boot-source = "APP", "/kernels/boot-plan.bin"; k0,handoff = <2>;'
             + 'k0,boot-result = [' + '00 ' * report_bytes + '];')

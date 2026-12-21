@@ -56,6 +56,10 @@ def run(tmp, control, trees=None):
         normal_boot.exercise(tmp, fallback, base, disk, "bad-plan", frame, split=True,
                              full=True, result=boot_result(None, 0, 2, kernel, dev=dev))
 
+    without_report = overlay(marked_tree, REQUEST.split("k0,boot-result")[0])
+    fallback = pair_at("embedded-no-report", without_report)
+    normal_boot.exercise(tmp, fallback, base, disk, "bad-plan", frame, split=True, full=True)
+
     pair = pair_at("split", overlay(tree, REQUEST))
     root = tmp / "root"
     plan = encode(root, key, 1, "APP", working.path)

@@ -230,6 +230,11 @@ make BOARD=mocha MODULES= ZIMAGE="$ZIMAGE"
 python3 -B tests/integration/package.py "$K0" "$ZIMAGE" "$DTB" out/mocha/k0.bin
 ```
 
+For a signed-plan package, keep the same board preset, public key,
+logo and version as the package build. Omit `MODULES=` from the direct
+build and use the matching ZIP in the same test. This also checks the
+report metadata and rejects an obsolete 128-byte request before MMIO.
+
 The test compares the packaged output with the directly linked image
 and runs the ARM entry at two load addresses without mapped peripherals.
 It checks the Linux entry registers, unchanged tree and kernel, and

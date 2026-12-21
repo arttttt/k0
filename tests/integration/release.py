@@ -16,6 +16,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 from probe_image import sections, unpack
+from ram_pair import REPORT_BYTES
 from emmc import ARCHIVE, FILE, gpt, output_offset, staged_ranges
 
 
@@ -376,7 +377,7 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
     if nonce is not None:
         expected.append(f'k0,probe = "1-{nonce}";')
     if result is not None:
-        assert len(result) == 176 and blob.count(result) == 1
+        assert len(result) == REPORT_BYTES and blob.count(result) == 1
         prop = chosen[len(expected)].strip()
         assert prop.startswith("k0,boot-result = <") and prop.endswith(">;")
         words = prop.split("<")[1][:-2].split()

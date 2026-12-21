@@ -49,7 +49,7 @@ pub struct Report {
 impl Report {
     pub fn disabled(profile: Profile) -> Self {
         let mut bytes = [0; SIZE];
-        bytes[field::HEADER].copy_from_slice(b"K0BR\x02");
+        bytes[field::HEADER].copy_from_slice(k0br::HEADER);
         bytes[field::REASON] = Reason::Media as u8;
         bytes[field::PROFILE] = profile as u8;
         Self {

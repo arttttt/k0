@@ -621,10 +621,10 @@ fn signed_result_needs_an_exclusive_zeroed_field_and_embedded_fallback() {
 #[test]
 fn mocha_report_checks_the_medium_and_partition_without_pinning_a_path() {
     use k0::formats::k0br::SIZE as RESULT_SIZE;
-    for (location, device) in [
-        (b"APP\0/new/plan\0".as_slice(), b"emmc\0".as_slice()),
-        (b"OS-B\0/boot/next\0", b"emmc\0"),
-        (b"APP\0/new/plan\0", b"sd\0"),
+    for (location, device, medium) in [
+        (b"APP\0/new/plan\0".as_slice(), b"emmc\0".as_slice(), 1),
+        (b"OS-B\0/boot/next\0", b"emmc\0", 1),
+        (b"APP\0/new/plan\0", b"sd\0", 2),
     ] {
         if device == b"sd\0" && !cfg!(feature = "sd") {
             continue;
@@ -642,7 +642,16 @@ fn mocha_report_checks_the_medium_and_partition_without_pinning_a_path() {
             let mut blob = tree(&props);
             let before = blob.clone();
             let inputs = parse(&mut blob).unwrap();
-            reporting::for_request(&inputs).unwrap();
+            let output = reporting::for_request(&inputs).unwrap();
+            assert_eq!(inputs.boot_result.is_some(), report);
+            if report {
+                use k0::formats::k0br::field;
+                let bytes = output.embedded(b"kernel");
+                let label = location.split(|b| *b == 0).next().unwrap();
+                assert_eq!(bytes[field::MEDIUM], medium);
+                assert_eq!(usize::from(bytes[field::LABEL_SIZE]), label.len());
+                assert_eq!(&bytes[field::LABEL..][..label.len()], label);
+            }
             assert_eq!(blob, before);
         }
     }

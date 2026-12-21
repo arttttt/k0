@@ -1,5 +1,6 @@
 //! K0BR v2 wire layout and source identifiers.
 pub const PROPERTY: &core::ffi::CStr = c"k0,boot-result";
+pub const HEADER: &[u8; 5] = b"K0BR\x02";
 pub const SIZE: usize = 176;
 pub const DISK: u8 = 1;
 pub const EMBEDDED: u8 = 2;
@@ -13,7 +14,7 @@ pub enum Medium {
 
 pub mod field {
     use core::ops::Range;
-    pub const HEADER: Range<usize> = 0..5;
+    pub const HEADER: Range<usize> = 0..super::HEADER.len();
     pub const SOURCE: usize = 5;
     pub const ROLE: usize = 6;
     pub const REASON: usize = 7;

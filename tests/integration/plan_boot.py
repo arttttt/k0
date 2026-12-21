@@ -8,14 +8,11 @@ from unittest.mock import patch
 from kit_choice import extents, sign
 import normal_boot
 from probe_image import unpack
-from ram_pair import overlay, repack, signed_request
+from ram_pair import REPORT_BYTES, overlay, repack, signed_request
 import release
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from boot_plan import encode, publish
-
-
-REPORT_BYTES = 176
 
 
 def boot_result(plan, role, reason, embedded, dev=False, *, label="APP", medium=1):

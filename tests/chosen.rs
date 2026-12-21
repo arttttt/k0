@@ -167,7 +167,7 @@ fn dev_requires_one_exact_stdout_path_and_no_prior_result() {
     use k0::linux::chosen::{inspect_with_stdout, prepare_with};
     let stdout = Some(c"serial0:115200n8");
     let path = ("stdout-path", b"serial0:115200n8\0".as_slice());
-    let report = [0x55; 176];
+    let report = [0x55; k0::formats::k0br::SIZE];
     let write = |blob: &mut [u8]| {
         prepare_with(
             blob,
