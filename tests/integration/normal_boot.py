@@ -119,6 +119,11 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         initial = "live" if display_case == "lost-clock" else display_case
         head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame)
         head.reg[logo.CAR + 0x10] |= 1 << 15
+        # The display model supplies a locked PLLP. SDMMC4 now samples
+        # its drive group and pinmux. Unrouted inputs forbid fast timings.
+        apb_misc, pinmux = 0x70000000, 0x70003000
+        for base in (apb_misc, pinmux):
+            cpu.mem_map(base, 4096, UC_PROT_READ)
         for base in (logo.DC, logo.CAR, logo.TIMER, logo.PMC, logo.MC):
             cpu.mmio_map(base, 0x4000 if base == logo.DC else 4096,
                          head.read, base, head.write, base)

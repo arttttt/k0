@@ -206,9 +206,9 @@ manifest on fallback. Embedded handoff identifies the embedded kernel.
 | 1 | Trial | As signed | Working | Local override |
 | 2 | Unknown | 0 | Embedded | Invalid firmware arguments, unavailable plan or rejected filesystem |
 | 3 | Any, including unknown | As signed or 0 | Embedded | Media, controller, cleanup or session budget failure |
-| 4 | Trial | As signed | Working | Trial missing, corrupt or incompatible |
+| 4 | Trial | As signed | Working | Trial missing, corrupt, incompatible or over budget |
 | 5 | Working or trial | As signed | Embedded | Working missing, corrupt or incompatible |
-| 6 | Trial | Positive | Working | Automatic accounting unavailable or invalid |
+| 6 | Trial | Positive | Working | Automatic accounting unavailable, invalid or over budget |
 | 7 | Trial | Positive | Working | Attempt consumed without confirmation |
 | 8 | Trial | Positive | Working | Watchdog unavailable or confirmed inactive |
 | 9 | Trial | Positive | Working or embedded | State write, flush or readback failed |

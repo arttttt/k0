@@ -157,6 +157,13 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                     )
                 })
                 .inspect_err(|_| report.transport_error());
+            let checked = checked.map_err(|error| {
+                if exit.may_retry() {
+                    Failure::from(error)
+                } else {
+                    Failure::Fetch
+                }
+            });
             return exit
                 .finish(checked)
                 .map_err(Failure::Stop)??

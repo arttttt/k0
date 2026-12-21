@@ -178,16 +178,24 @@ pub enum WatchdogState {
 /// Lives outside the storage lease, so a failed session close cannot
 /// discard the decision taken after a durable state change.
 #[derive(Default)]
-pub struct Exit(WatchdogState);
+pub struct Exit {
+    watchdog: WatchdogState,
+    debit_started: bool,
+}
 
 impl Exit {
+    /// An error after the first possible state write cannot safely repeat
+    /// selection, even if the device reports that no data was written.
+    pub fn may_retry(&self) -> bool {
+        !self.debit_started && self.watchdog == WatchdogState::Off
+    }
     /// Only a checked entry surviving card shutdown can inherit a live
     /// watchdog. Keep a terminal stop distinct from a recoverable I/O error.
     pub fn finish<T, E>(
         self,
         outcome: Result<Option<T>, E>,
     ) -> Result<Result<Option<T>, E>, crate::boot::Error> {
-        match self.0 {
+        match self.watchdog {
             WatchdogState::Off => Ok(outcome),
             WatchdogState::Armed if matches!(outcome, Ok(Some(_))) => Ok(outcome),
             _ => Err(crate::boot::Error::Watchdog),
@@ -263,8 +271,8 @@ pub fn load<D: Session, O>(
     control: &mut impl Control<D>,
     mut check: impl FnMut(&mut D, Slot<'_>, Option<Bytes>) -> Result<Option<O>, D::Error>,
 ) -> Result<Option<O>, D::Error> {
-    if exit.0 != WatchdogState::Off {
-        exit.0 = WatchdogState::Uncertain;
+    if !exit.may_retry() {
+        exit.watchdog = WatchdogState::Uncertain;
         return Ok(None);
     }
     let mut raw = [0; SIZE];
@@ -324,14 +332,15 @@ pub fn load<D: Session, O>(
                             report.reason(Reason::Unavailable);
                         } else {
                             report.reason(Reason::Commit);
+                            exit.debit_started = true;
                             match control.commit(disk, token, watchdog_ms.get())? {
                                 Commit::Armed => {
-                                    exit.0 = WatchdogState::Armed;
+                                    exit.watchdog = WatchdogState::Armed;
                                     report.reason(Reason::Normal);
                                     return Ok(Some(target));
                                 }
                                 Commit::Uncertain => {
-                                    exit.0 = WatchdogState::Uncertain;
+                                    exit.watchdog = WatchdogState::Uncertain;
                                     return Ok(None);
                                 }
                                 Commit::Inactive(reason) => report.reason(reason),

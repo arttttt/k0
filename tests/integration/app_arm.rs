@@ -60,6 +60,7 @@ const UNCERTAIN: u32 = 16;
 const CLOSE_FAILED: u32 = 17;
 const LATE_COMMIT: u32 = 18;
 const WORKING_IO: u32 = 19;
+const WORKING_ONLY_BUDGET: u32 = 20;
 // Faults of the state medium, passed above the operation number.
 const WRITE_LOST: u32 = 1;
 const WRITE_TORN: u32 = 2;
@@ -83,7 +84,9 @@ struct Disk<'a> {
 impl k0::storage::Session for Disk<'_> {
     fn window(&self) -> k0::storage::Window {
         k0::storage::Window {
-            remaining_us: if self.op == LATE_COMMIT && self.reads >= 2048 {
+            remaining_us: if self.op == WORKING_ONLY_BUDGET
+                || (self.op == LATE_COMMIT && self.reads >= 2048)
+            {
                 28_000_000
             } else {
                 58_000_000
@@ -345,6 +348,17 @@ pub extern "C" fn simulate_trial(
             Ok(Some((result, prepared.digest)))
         },
     );
+    if matches!(
+        op,
+        WORKING_IO | READBACK_FAILED | FLUSH_FAILED | CLOSE_FAILED | UNCERTAIN
+    ) {
+        assert!(!exit.may_retry());
+    }
+    if op == WORKING_ONLY_BUDGET {
+        assert_eq!(checks, 1);
+        assert!(exit.may_retry() && !disk.flushed.get());
+        assert_eq!(control.watchdog.snapshot(), [0; 3]);
+    }
     let closed = if op == CLOSE_FAILED { Err(()) } else { result };
     let result = match exit.finish(closed) {
         Ok(outcome) => outcome,
