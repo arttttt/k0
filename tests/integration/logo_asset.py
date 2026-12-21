@@ -30,17 +30,24 @@ def convert(source, work):
 
 def check_logo(work):
     data = convert(ROOT / "assets/k0.svg", work)
-    assert pixel(data, 97, 100) == b"\xff" * 4
-    assert pixel(data, 366, 50) == b"\x74\xf4\xd4\xff"
-    for point in [(0, 0), (511, 255), (366, 124), (316, 174), (416, 74)]:
-        assert pixel(data, *point) == BLACK
+    # Sample the stem and both arms of the k, then the split zero.
+    white = b"\xff" * 4
+    mint = b"\x74\xf4\xd4\xff"
+    for point in [(115, 100), (219, 84), (218, 205)]:
+        assert pixel(data, *point) == white, point
+    for point in [(337, 45), (278, 150), (396, 106)]:
+        assert pixel(data, *point) == mint, point
+    diagonal_gaps = [(278, 185), (396, 71)]
+    for point in [(0, 0), (511, 255), (337, 128), *diagonal_gaps]:
+        assert pixel(data, *point) == BLACK, point
     # Ignore faint antialiasing when measuring the visible bounds.
     visible = [i for i, green in enumerate(data[1::4]) if green > 127]
     left = min(i % 512 for i in visible)
     right = max(i % 512 for i in visible)
     top, bottom = visible[0] // 512, visible[-1] // 512
-    assert 370 <= right - left + 1 <= 390 and 182 <= bottom - top + 1 <= 194
-    assert abs(left + right - 511) <= 24 and abs(top + bottom - 255) <= 16
+    # The artwork spans 310 × 190 pixels on the 512 × 256 canvas.
+    assert abs(right - left + 1 - 310) <= 2 and abs(bottom - top + 1 - 190) <= 2
+    assert abs(left + right - 511) <= 2 and abs(top + bottom - 255) <= 2
 
 
 def check_png(work):

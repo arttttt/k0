@@ -1,0 +1,3 @@
+# Signed APP boot with an embedded fallback and the firmware display.
+CONFIG_BOARD := mocha
+CONFIG_MODULES := handoff split logo

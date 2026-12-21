@@ -3,11 +3,65 @@
 ## Selection on Mocha
 
 A [signed plan](boot-plan.md) can select a split kit on disk. A working
-override takes precedence over a manual trial. Mode 2 always chooses
+override takes precedence over either trial mode. Mode 2 always chooses
 working on Mocha. The board has no writer for automatic trial state.
-Failures use the embedded path or the requested stock recovery.
+An unusable trial falls back to the signed working kit in the same
+healthy session. If working fails, k0 uses the embedded path or stock
+recovery. A storage transport error ends selection immediately.
 
-### Host-selected RAM images
+## APP tail model
+
+The [ARM test](../tests/integration/app_arm.py) creates both console
+profiles, temporary signed kits and a memory-backed disk. The
+[single-attempt model](../src/loader/release/trial/app.rs) uses two
+K0TRY v2 records outside ext4 in the final 1 MiB of APP. It verifies
+that the loader commits the attempt before arming the watchdog and
+that only a timely confirmation for the running kit changes the next
+boot. Mocha stays read-only even with `k0,trial-state = "app-tail-v1";`.
+
+The model supplies the allowed GPT label and watchdog period together.
+The request and signed plan must both match that label. A second model
+uses `OS-B` and 12 seconds. The legacy K0BR v1 request cannot describe
+that source and is rejected before I/O. With K0BR v2 the test checks
+the entire selection path on a synthetic disk, including the attempt
+debit, watchdog registers, exact ticket bytes and confirmation.
+The Tegra124 timer accepts whole seconds from 1 through 255. The model
+checks this before admitting a pending attempt. An unsupported period
+leaves both records intact.
+
+Use the [split test inputs](../tools/mocha/README.md#split-kit-model),
+LLVM, LLD and a plain Android v0 RAM control image with a distinct initramfs.
+
+```sh
+python3 -B tests/integration/app_arm.py "$CONTROL"
+```
+
+### Watchdog handoff in the ARM model
+
+After the durable write and readback, the [Tegra124 driver](../src/drivers/watchdog/tegra124/handoff.rs)
+programs simulated TMR5 and WDT0 registers. It requires exclusive access
+to an idle pair. A rejected configuration consumes the attempt and allows
+working only after verifying that the pair is inactive. An ambiguous
+START stops the model before either OS can run.
+
+| Register | Expected value at handoff |
+| --- | --- |
+| TMR5 PTV | `0xc003d090` (periodic, reload 250000) |
+| WDT0 CFG | `0x81e5` (source 5, period 30, PMC2CAR reset) |
+| WDT0 STATUS | bit 0 set (enabled) |
+
+The OS should issue START immediately after checking the pending report
+and live registers. The 30000 ms in K0BR is a nominal period measured
+from START in k0. Time spent entering Linux consumes that budget.
+A ping restarts the watchdog counter and leaves the health deadline intact.
+
+The [timing test](../tests/integration/watchdog.py) uses Tegra K1 TRM
+DP-06905-001 v03p §§7.7–7.10. At 1 MHz the timer ticks every 250001 µs.
+The fourth expiration occurs on tick 120. The model varies the phase of
+the first tick, checks an early and a last-tick ping, and rejects a ping
+at reset. It does not execute Linux or measure the hardware reset path.
+
+## Host-selected RAM images
 
 The operator [selects one role](../tools/mocha/README.md#manual-kit-selection)
 when packaging a temporary RAM image. k0 verifies the selected kit and
@@ -21,17 +75,17 @@ Both roles in `kits.toml` use the same format and distinct directories.
 | Format | `sha256` | `kit_sha256` |
 | --- | --- | --- |
 | ZIP | SHA-256 of the entire original `kernel.zip` | Omitted |
-| Split | SHA-256 of the ZIP used to produce this kit | SHA-256 of all 512 bytes of the signed `kit.bin` |
+| Split | SHA-256 of the ZIP used to produce this kit | SHA-256 of all 512 bytes of the signed `kernel-manifest.bin` |
 
 The ZIP digests must differ between `working` and `trial`. Two descriptions
 of one ZIP cannot stand in for two releases. Split roles also require
-distinct descriptor digests. The [descriptor](kit-layouts.md#experimental-kitbin-v1)
+distinct descriptor digests. The [descriptor](kit-layouts.md#kernel-manifest-v1)
 signature covers the first 448 bytes. The descriptor digest covers those
 bytes **and** the 64-byte signature. For split kits, k0 compares the
 trusted ZIP digest to the value in the signed descriptor. It reads the
 three files directly without opening the ZIP.
 
-## Automatic trials on a synthetic disk
+## Earlier K0STATE experiment on a synthetic disk
 
 The [policy model](../tests/trial.rs) exercises decisions and deadlines.
 The [loader implementation](../src/loader/release/trial/mod.rs) uses a
@@ -149,3 +203,13 @@ boots. On Mocha the first observed USB identity after a temporary RAM
 test was Mi Pad Charging. USB observation alone does not establish
 whether the watchdog expired, when reset occurred, which path caused it,
 or whether Linux can take over servicing. Keep automatic trials disabled.
+
+The experiment and the trial model share one
+[register map](../src/drivers/watchdog/tegra124/mod.rs) and have separate
+contracts. The [handoff](../src/drivers/watchdog/tegra124/handoff.rs)
+passes a running counter to the OS. The
+[experiment](../src/drivers/watchdog/tegra124/diagnostic.rs) never enters
+an OS. It may send one more START between one and two seconds after the
+first and waits nine seconds for the reset, which is due three seconds
+after the last START. Each refuses a timer or watchdog which is in use.
+The model tests check this arithmetic, not the reset path of the board.

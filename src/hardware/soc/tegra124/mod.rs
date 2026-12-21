@@ -28,6 +28,9 @@ type Pmc = Mmio<0x7000e400, 0x400>;
 pub type Sdmmc3 = Mmio<{ sdmmc::SD_BASE }, { sdmmc::SIZE }>;
 #[cfg(feature = "storage")]
 pub type Sdmmc4 = Mmio<{ sdmmc::BASE }, { sdmmc::SIZE }>;
+// APB_MISC_GP_GMACFGPADCTRL, Tegra K1 TRM 18.1.3.24.
+#[cfg(feature = "storage")]
+type Gma = Mmio<0x7000_0900, 4>;
 #[cfg(feature = "display")]
 type DisplayA = Mmio<0x54200000, 0x4000>;
 
@@ -75,7 +78,12 @@ impl Clocks {
                     Mmio::<0x6000_5100, 0x10>::take(),
                 )
             };
-            k0::drivers::watchdog::tegra124::expire(&mut timer5, &mut watchdog, clock, service);
+            k0::drivers::watchdog::tegra124::diagnostic::expire(
+                &mut timer5,
+                &mut watchdog,
+                clock,
+                service,
+            );
         });
     }
 
@@ -94,14 +102,13 @@ impl Clocks {
 
     #[cfg(feature = "sd")]
     pub fn with_sd<O>(&mut self, host: Sdmmc, run: impl FnOnce(&mut Sdmmc3) -> O) -> Option<O> {
-        const SDMMC3_GATE: u32 = 69;
         const BANK_U: u32 = 64;
-        if host.gate() != SDMMC3_GATE
+        if host.gate() != gates::SDMMC3_GATE
             || !gates::live(
                 &self.car,
                 gates::GATES_U,
                 gates::RESET_U,
-                1 << (SDMMC3_GATE - BANK_U),
+                1 << (gates::SDMMC3_GATE - BANK_U),
             )
             || self.car.read(gates::SDMMC3_SOURCE) != gates::SDMMC_PLLP_51MHZ
         {
@@ -109,7 +116,7 @@ impl Clocks {
         }
         // SAFETY: the CAR gate and reset of the fixed SDMMC3 window are live.
         let mut io = unsafe { Sdmmc3::take() };
-        k0::drivers::mmc::tegra::sd_ready(&io).then(|| run(&mut io))
+        k0::drivers::mmc::sdhci::sd_ready(&io).then(|| run(&mut io))
     }
 
     pub fn snapshot(&self) -> [u32; 6] {
@@ -127,18 +134,43 @@ impl Clocks {
     pub fn with_sdmmc<O>(
         &mut self,
         host: Sdmmc,
-        run: impl FnOnce(&mut Sdmmc4, bool) -> O,
+        timer: &Counter,
+        routed: impl FnOnce(k0::drivers::mmc::tegra::Signals) -> bool,
+        run: impl FnOnce(
+            &mut k0::drivers::mmc::tegra::Sdmmc4<'_, Sdmmc4, Car, Counter, Gma>,
+            bool,
+            Option<k0::drivers::mmc::tegra::Signals>,
+        ) -> O,
     ) -> Option<O> {
-        if host.gate() == 15
+        if host.gate() == gates::SDMMC4_GATE
             && gates::live(&self.car, gates::GATES_L, gates::RESET_L, 1 << host.gate())
         {
             // SAFETY: SDMMC4 is clocked and out of reset. Active reads
             // additionally require the 51 MHz source assumed by the divider.
             let mut io = unsafe { Sdmmc4::take() };
-            Some(run(
+            let ready = self.car.read(gates::SDMMC4_SOURCE) == gates::SDMMC_PLLP_51MHZ;
+            // SAFETY: this exclusive lease covers only SDMMC4's drive
+            // register. The display's APB_MISC borrow has already ended.
+            let drive = k0::drivers::mmc::tegra::DriveGroup::new(unsafe { Gma::take() });
+            let signals = (ready && gates::PllP::read(&self.car).fixed_rate()).then(|| {
+                // SAFETY: always-on pinmux, sampled read-only for routing.
+                let mux = unsafe { Mmio::<0x7000_3000, 0x1000>::take() };
+                k0::drivers::mmc::tegra::Signals::read(drive.read(), &mux)
+            });
+            let mut wiring = host.wiring;
+            if !signals.is_some_and(routed) {
+                wiring.hs200_hz = 0;
+                wiring.ddr_hz = 0;
+            }
+            let mut port = k0::drivers::mmc::tegra::Sdmmc4::new(
                 &mut io,
-                self.car.read(gates::SDMMC4_SOURCE) == gates::SDMMC_PLLP_51MHZ,
-            ))
+                &mut self.car,
+                timer,
+                host.width,
+                wiring,
+                drive,
+            );
+            Some(run(&mut port, ready, signals))
         } else {
             None
         }

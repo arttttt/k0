@@ -30,11 +30,26 @@ pub enum ReleaseMode {
     Kit,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TrialState {
+    AppTailV1,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Profile {
+    #[default]
+    Public = 0,
+    Dev = 1,
+}
+
 #[non_exhaustive]
 pub struct Verification<'a> {
     pub mode: ReleaseMode,
     pub kernel_version: Option<&'a str>,
     pub signed_plan: bool,
+    pub profile: Profile,
+    pub trial_state: Option<TrialState>,
     pub manifest: &'a str,
     pub archive_sha256: Option<[u8; 32]>,
     pub kit_sha256: Option<[u8; 32]>,
@@ -51,6 +66,7 @@ pub enum BootDevice {
 
 pub struct Handoff<'a> {
     pub verification: Option<Verification<'a>>,
+    pub boot_result: Option<&'a mut [u8]>,
     pub initrd: Option<Range<u32>>,
     pub source: Option<BootSource<'a>>,
     pub device: BootDevice,
@@ -95,6 +111,9 @@ struct Fields {
     kernel_version: Option<Range<usize>>,
     verify: Option<Range<usize>>,
     signed_plan: bool,
+    profile: Option<Profile>,
+    trial_state: Option<TrialState>,
+    boot_result: Option<Range<usize>>,
     manifest: Option<Range<usize>>,
     archive_sha256: Option<[u8; 32]>,
     kit_sha256: Option<[u8; 32]>,
@@ -188,6 +207,31 @@ impl Fields {
                     return None;
                 }
                 self.kit_sha256 = Some(data.try_into().ok()?);
+            }
+            b"k0,trial-state" => {
+                if self.trial_state.is_some() || data != b"app-tail-v1\0" {
+                    return None;
+                }
+                self.trial_state = Some(TrialState::AppTailV1);
+            }
+            b"k0,profile" => {
+                if self.profile.is_some() {
+                    return None;
+                }
+                self.profile = Some(match data {
+                    b"dev\0" => Profile::Dev,
+                    b"public\0" => Profile::Public,
+                    _ => return None,
+                });
+            }
+            b"k0,boot-result" => {
+                if self.boot_result.is_some()
+                    || !crate::formats::k0br::supported_size(data.len())
+                    || data.iter().any(|&v| v != 0)
+                {
+                    return None;
+                }
+                self.boot_result = Some(offset..offset + data.len());
             }
             b"k0,signed-plan" => {
                 if !cfg!(feature = "split") || self.signed_plan || !data.is_empty() {
@@ -360,6 +404,15 @@ impl Fields {
         if self.recovery && (!kit || self.marker.is_some()) {
             return Err(Error::Tree);
         }
+        if self.trial_state.is_some() && self.boot_result.is_none() {
+            return Err(Error::Tree);
+        }
+        if (self.profile.is_some() || self.boot_result.is_some()) && !self.signed_plan {
+            return Err(Error::Tree);
+        }
+        if self.boot_result.is_some() && self.recovery {
+            return Err(Error::Tree);
+        }
         if self.signed_plan {
             if !kit
                 || self.manifest.is_some()
@@ -466,6 +519,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         _path,
         _member,
         _result,
+        boot_result,
         source,
     ] = blob
         .get_disjoint_mut([
@@ -484,6 +538,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             fields.path.unwrap_or(0..0),
             fields.member.unwrap_or(0..0),
             fields.result.unwrap_or(0..0),
+            fields.boot_result.unwrap_or(0..0),
             fields.source.unwrap_or(0..0),
         ])
         .map_err(|_| Error::Tree)?;
@@ -493,7 +548,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         Some(boot_source(source).ok_or(Error::Tree)?)
     };
     // A verified standalone source requires both pins. Archive requests
-    // and ordinary file probes cannot consume a kit.bin digest.
+    // and ordinary file probes cannot consume a kernel-manifest.bin digest.
     if fields.signed_plan
         && source
             .as_ref()
@@ -540,6 +595,8 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         Some(Verification {
             mode: fields.mode,
             signed_plan: fields.signed_plan,
+            profile: fields.profile.unwrap_or_default(),
+            trial_state: fields.trial_state,
             kernel_version: match fields.mode {
                 ReleaseMode::Kit if fields.signed_plan => None,
                 ReleaseMode::Kit => Some(core::str::from_utf8(version).map_err(|_| Error::Tree)?),
@@ -562,6 +619,7 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
         device: fields.device.unwrap_or_default(),
         recovery: fields.recovery,
         watchdog: fields.watchdog,
+        boot_result: (!boot_result.is_empty()).then_some(boot_result),
         verification,
         initrd,
         source,

@@ -76,7 +76,15 @@ fn firmware_arguments_and_package_match_the_physical_profile() {
         fb.start
     );
     let command = "rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet";
-    assert!(args::compose(command, &args, &mut [0; 512]).is_some());
+    assert!(
+        args::compose(
+            k0::config::request::Profile::Public,
+            command,
+            &args,
+            &mut [0; 512]
+        )
+        .is_some()
+    );
     let board = include_str!("../src/board/mocha/board.mk");
     assert!(board.contains(&format!("INITRD_BASE := {:#x}", memory::USB_INITRD.start)));
     assert!(board.contains(&format!("PAYLOAD_BASE := {:#x}", IMAGE.start)));

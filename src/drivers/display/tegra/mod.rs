@@ -46,7 +46,7 @@ pub struct Mode {
 #[cfg(feature = "logo")]
 mod scanout;
 #[cfg(feature = "logo")]
-pub use scanout::Presentation;
+pub use scanout::{Presentation, Scanout};
 
 // DC_WIN and DC_WINBUF word indices from ardisplay.h.
 mod window {

@@ -1,6 +1,6 @@
 use super::Trace;
 use crate::config::request::PartitionProbe;
-use crate::drivers::mmc::tegra::Observation;
+use crate::drivers::mmc::sdhci::Observation;
 use crate::storage::{Block, ReadBlocks, gpt};
 
 #[cfg(feature = "ext4")]
@@ -217,21 +217,78 @@ pub fn read<D: ReadBlocks>(
 }
 
 impl Trace<'_> {
+    pub fn calibration(&mut self, sample: [u32; 5]) {
+        self.record_many(35, sample);
+    }
+
+    pub fn emmc_signals(&mut self, pins: crate::drivers::mmc::tegra::Signals) {
+        self.record_many(29, [pins.drive, pins.clock, pins.command]);
+        self.record_many(32, pins.data);
+    }
+
     pub fn storage(&mut self, observation: Observation, sectors: u32) {
         if let Some(initial) = observation.initial {
             self.record_many(7, initial);
         }
+        // A storage-only probe can use the unused display sample slots.
+        let available = self.0[12 * 9..20 * 9]
+            .as_chunks::<9>()
+            .0
+            .iter()
+            .all(|s| s[0] == b'-');
         let Some(transfer) = observation.transfer else {
+            if available && let Some(registers) = observation.passive {
+                self.record_many(12, registers);
+            }
             return;
         };
         let status = transfer.status;
+        if available {
+            use crate::drivers::mmc::{
+                emmc::{Timing, Width},
+                sdhci::Cleanup,
+            };
+            let code = |timing| match timing {
+                Timing::Legacy => 0,
+                Timing::HighSpeed => 1,
+                Timing::Ddr52 => 2,
+                Timing::Hs200 => 3,
+            };
+            if let Some((timing, why)) = status.rejected {
+                self.record_many(18, [code(timing), why as u32]);
+            }
+            if let Some(setting) = status.setting {
+                let lanes = match setting.width {
+                    Width::One => 1,
+                    Width::Four => 4,
+                    Width::Eight => 8,
+                };
+                self.record_many(
+                    12,
+                    [lanes, code(setting.timing), setting.hz, status.multiple],
+                );
+            }
+            if let Err(error) = transfer.result
+                && let Some(cleanup) = error.cleanup
+            {
+                let cause = match cleanup {
+                    Cleanup::Reset => 1,
+                    Cleanup::Card => 2,
+                    Cleanup::Controller => 3,
+                };
+                self.record(16, cause);
+                if let Some(command) = status.cleanup_command {
+                    self.record(17, command);
+                }
+            }
+        }
         self.record(29, transfer.timing);
         self.record_many(
             21,
             [
                 match transfer.result {
                     Ok(()) => 1,
-                    Err(error) if error.reset_unconfirmed => 2,
+                    Err(error) if error.cleanup.is_some() => 2,
                     Err(_) => 0,
                 },
                 status.command,

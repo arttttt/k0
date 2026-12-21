@@ -1,8 +1,13 @@
-# k0
+<p align="center">
+  <img src="docs/images/k0.svg" alt="k0 logo" width="128" height="128">
+</p>
 
-A small, modular bootloader that starts Linux directly. k0 uses
-freestanding Rust with no allocator or intermediate Linux instance.
-The default build has no external Rust dependencies.
+<h1 align="center">k0</h1>
+
+<p align="center">
+  A small, modular bootloader that starts <strong>Linux</strong> directly<br>
+  Freestanding Rust &nbsp;·&nbsp; No allocator &nbsp;·&nbsp; No intermediate kernel
+</p>
 
 k0 supports the **Xiaomi Mi Pad** (`mocha`, ARMv7-A). Firmware
 loads k0, a standalone zImage, an initramfs and a device tree into RAM.
@@ -30,6 +35,24 @@ your image builder.
 
 ## Build
 
+For a signed APP boot with a logo and embedded fallback, select the
+[Mocha configuration](configs/mocha_defconfig) on the Linux build host.
+
+```sh
+make mocha_defconfig
+export K0_PUBLIC_KEY=/absolute/path/to/public.raw
+make integration
+```
+
+This saves the board and modules in `out/.config`. The selection also
+applies to `make ZIMAGE=/path/to/zImage`, `make lint` and `make host-test`.
+A command-line `MODULES=...` replaces the module list for one invocation.
+Remove `out/.config` to return to the defaults. Reselect after a preset
+update to refresh the local copy. Keep keys, version and image paths
+outside the preset. Storage builds compile the board DTS with `dtc` (or `DTC=/path/to/dtc`). The firmware DTB constrains live hardware and supplies the
+[boot request](docs/boot-plan.md) at runtime.
+
+Without a saved selection the default build has no external Rust dependencies.
 Use GNU Make, stable Rust with Cargo (tested with Rust 1.100.1) and
 `llvm-objcopy` and Python 3 for the build record. Rust supplies the linker.
 
@@ -75,8 +98,12 @@ inspect a stored member without buffering the archive. The optional
 checks section boundaries on either byte source. The Mocha probes can
 [read a complete member](tools/mocha/README.md#full-member-read) or
 [plan RAM destinations](tools/mocha/README.md#placement-check).
-The optional `fast-emmc` module changes the host divider after card
-identification when the inherited source and card permit it.
+The [eMMC reader](docs/mocha.md#card-read-clock) negotiates its mode
+automatically. Mocha tries HS200, DDR52, then SDR. On one Mocha with
+an SDW16G, k0 read the GPT header over eight lines at 81.6 MHz in HS200
+and 40.8 MHz in DDR52. Both results matched Linux byte for byte.
+Older build commands can keep `fast-emmc` as a compatibility
+alias for `storage`.
 The optional `sd` reader supports an already powered SDHC slot on Mocha.
 It has been exercised on a model only.
 
@@ -117,13 +144,33 @@ explicit `K0_DEV_REVISION` append a short commit ID.
 ## Boot source
 
 The optional [boot source](tools/mocha/README.md#boot-source) lives in
-the DTB. A single binary accepts a partition label, a path and an optional
-archive member. The default operation validates the location. The optional
+the incoming DTB under `/chosen/k0,boot-source`. For example, the
+[Mocha packaging layout](docs/mocha.md#partition-and-file-selection)
+uses `"APP", "/kernels/boot-plan.bin"` for a signed plan. A single binary
+accepts a GPT partition label, an absolute path and an optional archive member.
+The default operation validates the location. The optional
 [staging diagnostic](tools/mocha/README.md#stage-sections-in-ram)
 copies sections into checked RAM and reports SHA-256 digests before
 starting the embedded kernel. The experimental [release path](tools/mocha/README.md#signed-release)
 can verify a signed archive. A separate `handoff` feature and explicit
 DTB request are both required to enter its kernel.
+
+## Read a boot report
+
+The standalone [K0BR reader](tools/k0br.py) needs Python 3.9+ and the
+standard library. Run it on Linux to read the device tree property, or
+give it a saved 176-byte K0BR v2 or 128-byte v1 report on any host.
+See [report layout and compatibility](docs/boot-plan.md#boot-report).
+
+```sh
+python3 tools/k0br.py
+python3 tools/k0br.py boot-result
+python3 tools/k0br.py - < boot-result
+```
+
+The [K0BR report](docs/boot-plan.md#boot-report) describes the handoff decision. It cannot establish whether
+Linux later started successfully. Invalid or missing reports exit with
+status 1. The reader never writes to the boot device.
 
 ## Development status
 
@@ -149,7 +196,7 @@ both its signed manifest and the digest supplied in the RAM image.
 An optional [split reader](tools/mocha/README.md#split-kit-model) loads
 a standalone zImage, initramfs and DTB directly into their destinations.
 The trusted selection pins both the original ZIP and the signed
-`kit.bin`. The two-role example uses a temporary key in an ARM model.
+`kernel-manifest.bin`. The two-role example uses a temporary key in an ARM model.
 These storage experiments are independent of the integration package.
 
 There is no persistent installation or rollback state. Invalid mandatory

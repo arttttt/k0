@@ -14,6 +14,9 @@ const BINDING: Binding = Binding {
         descriptor: [2; 32],
     },
 };
+impl DedicatedState for Disk {
+    const STATE_LABEL: &'static str = "K0STATE";
+}
 const FIRST: usize = 8;
 const LAST: usize = 45;
 const SECTORS: usize = 64;
@@ -44,7 +47,7 @@ impl Disk {
         entry[16] = 2;
         entry[32] = FIRST as u8;
         entry[40] = LAST as u8;
-        for (i, c) in b"K0STATE".iter().enumerate() {
+        for (i, c) in Self::STATE_LABEL.as_bytes().iter().enumerate() {
             entry[56 + i * 2] = *c;
         }
         for (here, peer, table) in [(1, 63, 2), (63, 1, 62)] {

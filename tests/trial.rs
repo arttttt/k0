@@ -4,7 +4,7 @@
 type Digest = [u8; 32];
 
 // Inputs from verification. For split kits, kit_sha256 covers all 512 bytes
-// of kit.bin, including the signature. sha256 always identifies the ZIP.
+// of kernel-manifest.bin, including the signature. sha256 always identifies the ZIP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Kit {
     sha256: Digest,

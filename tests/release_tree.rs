@@ -11,7 +11,7 @@ mod tree;
 #[ignore = "requires a release DTB"]
 fn prepare_mocha_tree() {
     let original = std::fs::read(std::env::var("K0_TEST_DTB").unwrap()).unwrap();
-    assert!(tree::compatible(&original));
+    assert!(tree::compatible(&original, None));
     for field in [
         b"xiaomi,mocha".as_slice(),
         b"arm,psci-0.2",
@@ -21,12 +21,13 @@ fn prepare_mocha_tree() {
         let mut bad = original.clone();
         let pos = bad.windows(field.len()).position(|s| s == field).unwrap();
         bad[pos] ^= 1;
-        assert!(!tree::compatible(&bad));
+        assert!(!tree::compatible(&bad, None));
     }
     let mut copy = original.clone();
     copy.resize(copy.len() + 16 * 1024, 0);
     let mut buffer = [0; 512];
     let command = args::compose(
+        k0::config::request::Profile::Public,
         "rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet",
         "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST root=/ignore",
         &mut buffer,

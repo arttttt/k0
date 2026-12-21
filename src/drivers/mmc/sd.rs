@@ -1,6 +1,18 @@
 //! Read-only SD v2 high-capacity cards with a bounded legacy SDR clock.
 use super::{Command::*, Error, Host, UserArea};
 
+pub(super) fn read(
+    host: &mut impl Host,
+    lba: u32,
+    blocks: &mut [crate::storage::Block],
+) -> Result<(), Error> {
+    for (i, b) in blocks.iter_mut().enumerate() {
+        let sector = lba.checked_add(i as u32).ok_or(Error::OutOfRange)?;
+        host.command(Read, sector, Some(b))?;
+    }
+    Ok(())
+}
+
 pub trait SdHost: Host {
     fn transfer_clock(&mut self, max_hz: u32) -> Result<(), Error>;
     /// Bits 69..48 of the last R2 response, after removing SDHCI padding.
@@ -60,7 +72,12 @@ pub fn identify<H: SdHost>(host: &mut H) -> Result<UserArea<'_, H>, Error> {
         return Err(Error::NotReady);
     }
     host.transfer_clock(DEFAULT_MAX_HZ)?;
-    Ok(UserArea { host, sectors })
+    Ok(UserArea {
+        host,
+        sectors,
+        protocol: super::Protocol::Sd,
+        failed: None,
+    })
 }
 
 #[cfg(test)]
@@ -88,10 +105,6 @@ mod tests {
     impl Host for Card {
         fn delay(&self, _: u32) -> Result<(), Error> {
             Ok(())
-        }
-        #[cfg(feature = "fast-emmc")]
-        fn set_read_clock(&mut self, _: u32) -> Result<(), Error> {
-            panic!("eMMC divider on SD")
         }
         fn command(
             &mut self,

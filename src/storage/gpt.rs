@@ -65,6 +65,19 @@ impl<D: ReadBlocks> ReadBlocks for Partition<'_, D> {
         // The inclusive last LBA was checked against the disk at open time.
         self.disk.read(self.start + offset, out).map_err(Error::Io)
     }
+
+    fn read_blocks(&mut self, offset: u32, out: &mut [Block]) -> Result<(), Self::Error> {
+        let left = self.count.checked_sub(offset).ok_or(Error::Range)?;
+        if out.len() > left as usize {
+            return Err(Error::Range);
+        }
+        if out.is_empty() {
+            return Ok(());
+        }
+        self.disk
+            .read_blocks(self.start + offset, out)
+            .map_err(Error::Io)
+    }
 }
 
 fn header<E>(block: &mut Block, here: u32, other: u32) -> Result<u32, Error<E>> {
@@ -269,6 +282,31 @@ mod tests {
             assert_eq!(open(self, "APP").err(), Some(expected));
             assert!(self.reads.iter().all(|n| matches!(n, 1..=3 | 4093..=4095)));
         }
+    }
+
+    #[test]
+    fn failed_run_never_reads_beyond_the_first_error() {
+        let mut disk = Disk::new();
+        disk.fail = Some(103);
+        let mut part = open(&mut disk, "APP").unwrap();
+        let mut blocks = [[0; 512]; 3];
+        assert_eq!(part.read_blocks(0, &mut blocks), Err(Error::Io(())));
+        assert!(disk.reads.ends_with(&[102, 103]));
+        assert_eq!(blocks[2], [0; 512]);
+    }
+
+    #[test]
+    fn preflight_the_whole_run_before_reading_any_sector() {
+        let mut disk = Disk::new();
+        let mut part = open(&mut disk, "APP").unwrap();
+        let mut pair = [[0; 512]; 2];
+        for offset in [3, 4, u32::MAX] {
+            assert_eq!(part.read_blocks(offset, &mut pair), Err(Error::Range));
+        }
+        assert_eq!(pair, [[0; 512]; 2]);
+        part.read_blocks(4, &mut []).unwrap();
+        part.read_blocks(2, &mut pair).unwrap();
+        assert_eq!(pair, [[104; 512], [105; 512]]);
     }
 
     #[test]

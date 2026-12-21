@@ -15,7 +15,7 @@ BASE, END, DISK, CONFIG, TICKET = 0x100000, 0x200000, 0x300000, 0x310000, 0x3110
 FIRST, LAST = 8, 45
 
 
-def compile_model(tmp):
+def compile_model(tmp, source=Path(__file__).with_suffix(".rs")):
     target = "armv7a-none-eabi"
     build = tmp / "target"
     output = subprocess.check_output(["cargo", "build", "--locked", "--release", "--lib",
@@ -29,8 +29,8 @@ def compile_model(tmp):
     deps = sorted({f"-Ldependency={path.parent}" for path in libs.values()})
     # Also emit an rlib to retain the public Rust entry symbol without
     # requiring an unsafe export attribute or a hand-written trampoline.
-    obj = tmp / "libtrial_arm.a"
-    subprocess.run(["rustc", Path(__file__).with_suffix(".rs"), "--edition=2024", "-Cpanic=abort",
+    obj = tmp / f"lib{source.stem}.a"
+    subprocess.run(["rustc", source, "--edition=2024", "-Cpanic=abort",
                     "-Copt-level=s", "--crate-type=rlib", "--target", target, "--crate-type=staticlib",
                     *deps, "--extern", f"k0={libs['k0']}",
                     "--out-dir", tmp], check=True)

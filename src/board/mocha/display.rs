@@ -1,4 +1,4 @@
-//! A temporary frame and the kernel share staging RAM. Release it before storage.
+//! The port keeps the boot frame live until the storage session finishes.
 use super::{LEFT_HOST, RESOLUTION, pins};
 use crate::hardware::{EntryMemory, soc::tegra124::Clocks};
 use k0::{
@@ -8,10 +8,14 @@ use k0::{
     probe::Trace,
 };
 
-pub(super) fn run(
+#[cfg(feature = "logo")]
+use k0::drivers::display::tegra::Scanout;
+
+pub(super) fn run<'a>(
     clocks: &mut Clocks,
     timer: &impl Timer,
-    _ram: &mut EntryMemory<'_>,
+    _ram: &mut EntryMemory<'a>,
+    #[cfg(feature = "logo")] held: &mut Option<Scanout<'a>>,
     request: DisplayRequest,
     release: bool,
     mut trace: Option<&mut Trace<'_>>,
@@ -36,7 +40,7 @@ pub(super) fn run(
         trace.panel_state(inputs, head, pins, stream);
         return Ok(());
     }
-    if request == DisplayRequest::Off && trace.is_none() {
+    if request == DisplayRequest::Off && (release || trace.is_none()) {
         return Ok(());
     }
     // A combined boot reserves the shared trace slots for release verification.
@@ -44,10 +48,15 @@ pub(super) fn run(
         let display = Display::new(io, timer, RESOLUTION);
         #[cfg(feature = "logo")]
         if request == DisplayRequest::Logo && dsi {
-            let observer = if release { None } else { trace.as_deref_mut() };
-            return super::logo::show(display, soc.display_translation(), _ram, observer);
+            use super::logo::{Mode, show};
+            let mode = if release {
+                Mode::Boot(held)
+            } else {
+                Mode::Probe(trace.as_deref_mut().ok_or(Error::Tree)?)
+            };
+            return show(display, soc.display_translation(), _ram, mode);
         }
-        if let Some(t) = trace.as_deref_mut() {
+        if !release && let Some(t) = trace.as_deref_mut() {
             if request == DisplayRequest::Inspect {
                 k0::probe::display::window(display, soc.display_translation(), t);
             } else {
@@ -76,4 +85,20 @@ pub(super) fn run(
         t.boot_logo(stage);
     }
     Ok(())
+}
+
+#[cfg(all(feature = "logo", feature = "storage"))]
+pub(super) fn retire(
+    clocks: &mut Clocks,
+    timer: &impl Timer,
+    live: Scanout<'_>,
+) -> Result<(), Error> {
+    let stopped = clocks.with_display(timer, |io, dsi, _| {
+        dsi && Display::new(io, timer, RESOLUTION).retire(live)
+    });
+    if matches!(stopped, Ok(true)) {
+        Ok(())
+    } else {
+        Err(Error::Scanout)
+    }
 }

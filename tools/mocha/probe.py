@@ -253,7 +253,7 @@ def valid_path(path):
                     for c in parts[1:]))
 
 
-def select_kit(path, role, split=False):
+def select_kit(path, role, split=False, legacy=False):
     if sys.version_info < (3, 11):
         raise ValueError("--kits requires Python 3.11 or later")
     import tomllib
@@ -263,7 +263,8 @@ def select_kit(path, role, split=False):
     roles = ("working", "trial")
     if set(config) != {"partition", *roles} or not isinstance(config["partition"], str):
         raise ValueError("expected partition and both working and trial tables")
-    longest = "/initramfs.cpio.gz" if split else "/latest.json"
+    manifest = "/kit.bin" if legacy else "/kernel-manifest.bin"
+    longest = max(manifest, "/initramfs.cpio.gz", key=len) if split else "/latest.json"
     hashes = ("sha256", "kit_sha256") if split else ("sha256",)
     for name in roles:
         entry = config[name]
@@ -284,7 +285,7 @@ def select_kit(path, role, split=False):
     archive = bytes.fromhex(selected["sha256"])
     if split:
         source = [config["partition"], base + "/zImage"]
-        return source, base + "/kit.bin", archive, bytes.fromhex(selected["kit_sha256"])
+        return source, base + manifest, archive, bytes.fromhex(selected["kit_sha256"])
     source = [config["partition"], base + "/kernel.zip", "boot.img"]
     return source, base + "/latest.json", archive, None
 
@@ -309,7 +310,8 @@ def main():
                         help="validate a boot source: PARTITION PATH [MEMBER]")
     parser.add_argument("--kits", type=Path, help="trusted TOML file describing a pair of signed kits")
     parser.add_argument("--select", choices=("working", "trial"), help="select one kit from --kits")
-    parser.add_argument("--split", action="store_true", help="use a signed kit.bin and three sibling files")
+    parser.add_argument("--split", action="store_true", help="use a signed kernel-manifest.bin and three sibling files")
+    parser.add_argument("--legacy-manifest", action="store_true", help="use kit.bin with --split")
     entry = parser.add_mutually_exclusive_group()
     entry.add_argument("--handoff", action="store_true", help="enter the verified kernel with the USB test initramfs")
     entry.add_argument("--kit-handoff", metavar="VERSION",
@@ -344,6 +346,8 @@ def main():
                 or (not combined and (args.boot_source or args.kits))):
             parser.error("--panel-state, --logo and --display-info each require a standalone display probe")
         args.trace = not args.no_probe
+    if args.legacy_manifest and not args.split:
+        parser.error("--legacy-manifest requires --split")
     pin = kit_pin = None
     if args.kits is not None or args.select is not None or args.split:
         if not args.kits or not args.select:
@@ -351,7 +355,7 @@ def main():
         if args.boot_source or args.verify is not None or args.release_control:
             parser.error("--kits conflicts with --boot-source, --verify and --release-control")
         try:
-            args.boot_source, args.verify, pin, kit_pin = select_kit(args.kits, args.select, args.split)
+            args.boot_source, args.verify, pin, kit_pin = select_kit(args.kits, args.select, args.split, args.legacy_manifest)
         except (OSError, ValueError) as error:
             parser.error(f"invalid kit configuration: {error}")
     if args.release_control:

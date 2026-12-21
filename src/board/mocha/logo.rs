@@ -4,7 +4,10 @@ use k0::{
     boot::Error,
     drivers::{
         Registers, Timer,
-        display::{Band, Frame, tegra::Display},
+        display::{
+            Band, Frame,
+            tegra::{Display, Scanout},
+        },
     },
     probe::Trace,
 };
@@ -20,13 +23,18 @@ const HEIGHT: u16 = SCREEN_HEIGHT - BOTTOM_MARGIN - TOP;
 const BLACK: u32 = u32::from_ne_bytes([0, 0, 0, 255]);
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rle"));
 
-pub(super) fn show<R: Registers, T: Timer>(
+pub(super) enum Mode<'call, 'trace, 'ram> {
+    Probe(&'call mut Trace<'trace>),
+    Boot(&'call mut Option<Scanout<'ram>>),
+}
+
+pub(super) fn show<'a, R: Registers, T: Timer>(
     mut display: Display<'_, R, T>,
     translation: [u32; 3],
-    ram: &mut EntryMemory<'_>,
-    mut trace: Option<&mut Trace<'_>>,
+    ram: &mut EntryMemory<'a>,
+    mut mode: Mode<'_, '_, 'a>,
 ) -> Result<u32, Error> {
-    if let Some(t) = trace.as_deref_mut() {
+    if let Mode::Probe(t) = &mut mode {
         t.display_state(display.snapshot(), translation);
     }
     // Global MC fields can read as all ones on this entry. Require the
@@ -34,7 +42,7 @@ pub(super) fn show<R: Registers, T: Timer>(
     if translation[2] != 0 || !physical_access() {
         return Ok(0);
     }
-    let report = display.show(super::memory::FRAMEBUFFER.start, TOP, || {
+    let (mut report, live) = display.present(super::memory::FRAMEBUFFER.start, TOP, || {
         let bands = [
             Band {
                 top: 0,
@@ -47,10 +55,19 @@ pub(super) fn show<R: Registers, T: Timer>(
                 runs: VERSION,
             },
         ];
-        let surface = ram.scratch_words(u32::from(WIDTH) * u32::from(HEIGHT), BLACK)?;
+        let surface = ram.scanout_words(u32::from(WIDTH) * u32::from(HEIGHT), BLACK)?;
         Frame::compose(WIDTH, HEIGHT, &bands, BLACK, surface)
     });
-    if let Some(t) = trace {
+    if let Some(live) = live {
+        match mode {
+            Mode::Probe(_) => display.probe(live, &mut report),
+            Mode::Boot(held) => {
+                *held = Some(live);
+                return Ok(report.stage);
+            }
+        }
+    }
+    if let Mode::Probe(t) = mode {
         t.presentation(&report);
     }
     if report.stage != 0 && !report.restored {

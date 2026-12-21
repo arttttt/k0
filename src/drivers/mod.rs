@@ -17,7 +17,7 @@ pub mod pmic;
 pub mod power;
 #[cfg(feature = "handoff")]
 pub mod reset;
-#[cfg(feature = "handoff")]
+#[cfg(any(feature = "trial-model", feature = "wdt-probe"))]
 pub mod watchdog;
 
 pub trait Registers {

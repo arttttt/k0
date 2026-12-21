@@ -1,3 +1,27 @@
+# Select a board in a separate invocation, before evaluating build rules.
+ifneq ($(filter %_defconfig,$(MAKECMDGOALS)),)
+ifneq ($(words $(MAKECMDGOALS)),1)
+$(error Run make <board>_defconfig separately)
+endif
+PRESETS := $(notdir $(wildcard configs/*_defconfig))
+.PHONY: $(PRESETS)
+$(PRESETS): %: configs/%
+	@mkdir -p out
+	@cp "$<" out/.config.tmp && mv out/.config.tmp out/.config
+	@echo "Selected $< in out/.config"
+else
+ifneq ($(wildcard out/.config),)
+include out/.config
+ifneq ($(words $(CONFIG_BOARD)),1)
+$(error Invalid out/.config. Reselect a board with make <board>_defconfig)
+endif
+BOARD ?= $(CONFIG_BOARD)
+ifneq ($(BOARD),$(CONFIG_BOARD))
+$(error BOARD conflicts with out/.config. Reselect a board with make <board>_defconfig)
+endif
+MODULES ?= $(CONFIG_MODULES)
+endif
+
 BOARD ?= $(notdir $(patsubst %/board.mk,%,$(wildcard src/board/*/board.mk)))
 ifeq ($(MAKECMDGOALS),integration)
 ifneq ($(strip $(ZIMAGE)),)
@@ -73,3 +97,4 @@ lint:
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --locked --lib --tests --no-default-features --features "$(FEATURES)" -- -D warnings
 	$(CARGO) clippy --locked --release --target $(TARGET) --no-default-features --features "$(BOARD) $(FEATURES)" --bin k0 -- -D warnings
+endif

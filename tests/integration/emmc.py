@@ -1,4 +1,4 @@
-"""Run the ARM image against a single-block SDMMC4 register model."""
+"""Run the ARM image against a counted SDMMC4 register model."""
 
 import argparse
 import hashlib
@@ -194,7 +194,9 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
           broken=False, speed=0x32, *, stuck_reset=False, sd=None, base=0x80a00000, initrd=0x82000000):
     directory = args.directory
     # Test fixtures use 0x32 (25 MHz), 0x69 (6 MHz) and reserved codes.
-    switch = (args.fast or bool(sd)) and speed == 0x32 and fault not in ("ext", "area")
+    # Unqualified inherited delays select one-lane SDR. No HS or width switches.
+    switch = speed != 0xff and fault not in ("ext", "area")
+    divider = 0x0800 if speed == 0x69 else 0x0400
     kernel, tree = sections(directory / "control.img")
     payload, _ = sections(directory / "k0.img")
     plan = b"k0,plan\0" in tree
@@ -281,7 +283,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     assert not stream or (file and archived and not inspect)
     assert not late or stream
     assert not stage_fault or stage
-    check_file = (file or stage) and (not fault or late or stage_fault) and not (corrupt or mismatch)
+    check_file = switch and (file or stage) and (not fault or late or stage_fault) and not (corrupt or mismatch)
     if check_file:
         path = ARCHIVE if archived else (IMAGE if inspect else FILE)
         assert (app or stage) and b"/" + path.encode() + b"\0" in tree
@@ -308,6 +310,9 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     irq = now = depth = 0
     injected = None
     resets = []
+    pending = []
+    declared = 0
+    requested = 0
 
     def stack(cpu, access, addr, size, value, data):
         nonlocal depth
@@ -315,7 +320,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         depth = max(depth, entry - addr)
 
     def io(cpu, access, addr, size, value, data):
-        nonlocal now, irq, fifo, injected
+        nonlocal now, irq, fifo, injected, declared, requested
         offset = addr - mmc
         if access == UC_MEM_READ:
             if addr == timer:
@@ -338,13 +343,13 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
                 fifo = fifo[4:]
                 if not fifo:
                     irq |= 2
-                    if stage_fault and commands[-1] == 17 and reads[-1] == stage_target:
+                    if stage_fault and commands[-1] in (17, 18) and reads[-1] == stage_target:
                         # The ZIP directory can share this sector. Require a
                         # partly written destination before failing the read.
                         if injected is None and cpu.mem_read(destination, 64) == part[:64]:
                             injected = len(reads)
                             irq |= 0x00208000
-                    if late and commands[-1] == 17 and injected is None:
+                    if late and commands[-1] in (17, 18) and injected is None:
                         # The directory may share the last payload sector.
                         # Wait for the stream to reach its midpoint first.
                         if fault == "timeout" and reads[-1] == middle and reads.count(middle) == 1:
@@ -357,6 +362,10 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
                                 now += 30_000_000
                             else:
                                 irq |= 0x00208000  # Data CRC at transfer complete.
+                    if pending and not irq & 0x8000:
+                        irq = 32
+                        reads.append(pending.pop(0))
+                        fifo = blocks[reads[-1]]
             return
         if offset == 0x30:
             irq &= ~value
@@ -369,12 +378,17 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
                 assert reg(0x2c) & 0xffff == 0x0403
         elif offset == 0x2f:
             resets.append(value)
+            pending.clear()
+            fifo = b""
         elif offset == 0x0c:
             cmd = value >> 24
             commands.append(cmd)
             assert reg(0x3c) >> 16 == 0
-            clock = 0x0405 if switch and cmd == 17 else 0x4005
-            assert reg(0x2c) & 0xfffd == clock
+            clock = reg(0x2c) & 0xfffd
+            if cmd in (17, 18, 23):
+                assert clock == divider | 5
+            elif cmd not in (8, 13):
+                assert clock == 0x4005
             assert reg(0x28) & 0x3e == 0
             assert not fifo and not irq
             put(mmc + 0x10, 0xc0ff8080 if cmd == 1 else 0x900)
@@ -392,16 +406,23 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
                 put(mmc + 0x18, (speed << 24) | 0x123400)
                 put(mmc + 0x1c, 0x00401200 if sd else 0x00901200)
             irq = 1
-            if cmd == 17 or (cmd == 8 and not sd):
-                assert value & 0xffff == 0x10  # PIO read, no DMA
-                assert reg(0x04) == 0x10200
+            if cmd == 23:
+                declared = reg(8)
+                assert not sd and 2 <= declared <= 128
+            if cmd in (17, 18) or (cmd == 8 and not sd):
+                assert (cmd == 18) == bool(declared)
+                assert value & 0xffff == (0x32 if declared else 0x10)
+                assert reg(4) == ((declared or 1) << 16) | 512
                 lba = reg(0x08)
-                if cmd == 17:
+                if cmd in (17, 18):
+                    requested += declared or 1
+                    pending.extend(range(lba + 1, lba + declared))
+                    declared = 0
                     reads.append(lba)
                     assert lba in blocks
                 else:
                     assert lba == 0
-                if (fault == "ext" and cmd == 8) or (fault == "read" and cmd == 17):
+                if (fault == "ext" and cmd == 8 and commands.count(0) == 1) or (fault == "read" and cmd == 17):
                     irq = 0x00608021
                 else:
                     fifo = ext if cmd == 8 else blocks[lba]
@@ -441,15 +462,24 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         else:
             assert len(extra) <= 256
     else:
-        assert reads == ([] if fault else expected), reads
+        assert reads == ([] if fault or not switch else expected), reads
     identify = [0, 8, 55, 41, 2, 3, 9, 7, 13] if sd else [0, 1, 2, 3, 9, 7, 13, 8]
-    assert commands == identify + [17] * len(reads), commands
+    if not sd and fault in ("ext", "read") and not stuck_reset:
+        assert commands[-len(identify):] == identify and commands.count(0) == 2
+    assert commands[:len(identify)] == identify
+    assert commands.count(23) == commands.count(18)
+    for i, cmd in enumerate(commands):
+        if cmd == 18:
+            assert commands[i-1] == 23 and commands[i+1] == 13
     change = []
     if switch:
-        change = [0, 0x0401] if fault == "clock" else [0, 0x0401, 0x0405]
-    assert clocks == [0, 0x4001, 0x4005] + change + [0, 0x0101], clocks
-    assert not fifo and not irq
-    assert resets == ([6] if fault else [])
+        change = [0, divider | 1]
+        if fault != "clock":
+            change.append(divider | 5)
+    start_clock = [0, 0x4001, 0x4005]
+    assert clocks == start_clock + change + start_clock * (commands.count(0)-1) + [0, 0x0101], clocks
+    assert not fifo and not irq and not pending
+    assert resets == [6] * (2 if fault == "clock" else int(bool(fault or not switch))), resets
     assert reg(0x28) == 0xf20 and reg(0x3c) == 4 << 16
     assert reg(0x2c) & 0xffff == 0x103
     assert reg(0x34) == reg(0x38) == 0
@@ -457,7 +487,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     if stream or stage:
         start = tree.index(b"-------- " * 40)
         trace = result[start:start + 360].split()
-        assert int(trace[32], 16) == len(reads)
+        assert int(trace[32], 16) == requested
     if stage:
         assert cpu.reg_read(UC_ARM_REG_R0) == 0
         assert cpu.reg_read(UC_ARM_REG_R1) == 0x1234
@@ -476,7 +506,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
             for (start, end), part in zip(STAGE_RANGES, STAGE_PARTS):
                 guard[start - low:end - low] = part if valid else bytes(len(part))
         assert cpu.mem_read(low, len(guard)) == guard, (fault, broken, initrd)
-    if fault in ("clock", "area"):
+    if fault in ("area", "clock") or speed == 0xff:
         assert sector not in result and b"00000000 00000008 00000002" in result
     elif fault == "read":
         status = b"00000002" if stuck_reset else b"00000000"
@@ -484,9 +514,9 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
     elif fault == "ext":
         assert sector not in result and b"00000000 00000008 00608021" in result
     elif stage_fault:
-        assert trace[22:24] == [b"00000011", b"00208002"]
+        assert int(trace[22], 16) in (17, 18) and trace[23] == b"00208002"
     elif late:
-        assert sector in result and trace[21:23] == [b"00000000", b"00000011"]
+        assert sector in result and trace[21] == b"00000000" and int(trace[22], 16) in (17, 18)
         assert trace[23] == (b"00000002" if fault == "timeout" else b"00208002")
     elif (corrupt or mismatch) and not stage:
         assert sector not in result
@@ -494,7 +524,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         assert f"00000000 -------- -------- {code:08x} --------".encode() in result
     else:
         assert stage or sector in result
-        assert b"00000001 00000011 00000002 00000900 0747c000" in result
+        assert any(b"00000001 %08x %08x 00000900 0747c000" % (cmd, event) in result for cmd, event in [(17, 2), (13, 1)])
         if app:
             assert b"00000001 00000800 00001000 00000000 0000ef53" in result
     if file:
@@ -528,7 +558,7 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("label", nargs="?", default="APP")
     parser.add_argument("--sd", action="store_true", help="exercise removable SD on a stage pair")
-    parser.add_argument("--fast", action="store_true", help="expect the fast-emmc feature")
+    parser.add_argument("--fast", action="store_true", help="also test slow and unsupported transfer clocks")
     args = parser.parse_args()
     tree = sections(args.directory / "control.img")[1]
     depth = max(check(args, fault) for fault in (None, "ext", "read"))
@@ -542,7 +572,7 @@ if __name__ == "__main__":
         depth = max(depth, check(args, "clock"), check(args, "area"))
         for speed in (0x69, 0xff):
             depth = max(depth, check(args, speed=speed))
-        print("Read divider, stabilization timeout and slow/unknown CSD fallback verified")
+        print("Read divider, stabilization timeout and slow/unknown CSD handling verified")
     if b"k0,app\0" in tree:
         depth = max(depth, check(args, corrupt=True))
         depth = max(depth, check(args, count=29))
@@ -569,5 +599,5 @@ if __name__ == "__main__":
         depth = max(depth, check(args, broken=True))
         for fault in ("middle", "last", "timeout"):
             depth = max(depth, check(args, fault))
-        print("Full member CRC, CMD17 count, late failures and session deadline verified")
+        print("Full member CRC, sector count, late failures and session deadline verified")
     print(f"eMMC read and error cleanup verified, deepest stack write {depth} bytes")

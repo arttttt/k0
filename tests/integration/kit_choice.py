@@ -22,7 +22,7 @@ import release
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(tmp, zimage, modules="handoff display fast-emmc"):
+def build(tmp, zimage, modules="handoff display"):
     """Keep the one-off signing identity and every build artifact under tmp."""
     key = tmp / "test.pem"
     subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
@@ -33,6 +33,8 @@ def build(tmp, zimage, modules="handoff display fast-emmc"):
 
     for name in ("src", "tools"):
         shutil.copytree(ROOT / name, tmp / name)
+    if "logo" in modules.split():
+        shutil.copytree(ROOT / "assets", tmp / "assets")
     (tmp / ".cargo").mkdir()
     for name in ("Makefile", "Cargo.toml", "Cargo.lock", "build.rs", ".cargo/config.toml"):
         shutil.copyfile(ROOT / name, tmp / name)
@@ -103,7 +105,7 @@ class Kit:
         return tmp / "root" / self.path.lstrip("/")
 
     def record_digest(self, tmp):
-        record = (self.folder(tmp) / "kit.bin").read_bytes()
+        record = (self.folder(tmp) / "kernel-manifest.bin").read_bytes()
         assert len(record) == 512
         return hashlib.sha256(record).digest()
 

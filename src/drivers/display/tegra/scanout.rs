@@ -23,6 +23,15 @@ struct Window {
     address: u32,
 }
 
+/// Keeps the frame alive across storage. A successful retirement is the
+/// only point at which the CPU may hand its RAM to the next stage.
+#[must_use]
+pub struct Scanout<'a> {
+    original: Window,
+    visible: Window,
+    _frame: Frame<'a>,
+}
+
 impl Window {
     fn position(mode: u32, width: u32, height: u32, top: u16) -> Option<u32> {
         let x = (mode & 0xffff).checked_sub(width)? / 2;
@@ -121,15 +130,16 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         })
     }
 
-    /// The caller must keep the frame reserved until restoration is confirmed.
-    pub fn show<'a>(
+    /// A failed activation must still return to a confirmed safe window.
+    pub fn present<'a>(
         &mut self,
         expected: u32,
         top: u16,
         render: impl FnOnce() -> Option<Frame<'a>>,
-    ) -> Presentation {
+    ) -> (Presentation, Option<Scanout<'a>>) {
         let mut result = Presentation::default();
         let header = self.io.read(HEADER);
+        let mut live = None;
         let timer = self.timer;
         let timed_render = || {
             let start = timer.now();
@@ -149,22 +159,61 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
             logo.program(dc);
             if commit(dc, self.timer, GENERAL_AND_A) && logo.matches(dc) {
                 result.stage = 2;
-                if (0..300).all(|_| self.timer.delay(10_000)) {
-                    result.stage = 3;
-                }
-            }
-
-            // Do not release scanout RAM on the strength of a shadow read.
-            for _ in 0..2 {
-                original.program(dc);
-                if commit(dc, self.timer, GENERAL_AND_A) && original.matches(dc) {
-                    result.restored = true;
-                    break;
-                }
+                live = Some(Scanout {
+                    original,
+                    visible: logo,
+                    _frame: frame,
+                });
+            } else {
+                result.restored = self.restore(original);
             }
         }
         self.io.write(HEADER, header);
-        result
+        (result, live)
+    }
+
+    fn restore(&self, original: Window) -> bool {
+        let dc = &*self.io;
+        (0..2).any(|_| {
+            original.program(dc);
+            commit(dc, self.timer, GENERAL_AND_A) && original.matches(dc)
+        })
+    }
+
+    /// The standalone visual probe deliberately restores the firmware image.
+    pub fn probe(&self, live: Scanout<'_>, result: &mut Presentation) {
+        let dc = &*self.io;
+        let header = dc.read(HEADER);
+        dc.write(HEADER, window::SELECT_A);
+        if (0..300).all(|_| self.timer.delay(10_000)) {
+            result.stage = 3;
+        }
+        result.restored = self.restore(live.original);
+        dc.write(HEADER, header);
+    }
+
+    /// Retire the borrowed window in a single frame-boundary update.
+    /// Restore its geometry *disabled*, leaving only the black background.
+    pub fn retire(&self, live: Scanout<'_>) -> bool {
+        let dc = &*self.io;
+        if !self.continuous() || active(dc, BACKGROUND) != 0 || dc.read(BACKGROUND) != 0 {
+            return false;
+        }
+        let header = dc.read(HEADER);
+        dc.write(HEADER, window::SELECT_A);
+        let released = live.visible.matches(dc)
+            && active(dc, OPTIONS) == ENABLE
+            && dc.read(OPTIONS) == ENABLE
+            && (0..2).any(|_| {
+                dc.write(OPTIONS, 0);
+                live.original.program(dc);
+                commit(dc, self.timer, GENERAL_AND_A)
+                    && active(dc, OPTIONS) == 0
+                    && dc.read(OPTIONS) == 0
+                    && live.original.matches(dc)
+            });
+        dc.write(HEADER, header);
+        released
     }
 }
 

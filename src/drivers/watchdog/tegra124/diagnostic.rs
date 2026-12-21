@@ -1,24 +1,35 @@
-//! Opt-in RAM diagnostic. The caller has already selected stock fastboot
-//! as the reset destination. Never return a live counter to an OS.
-use super::Deadline;
+//! Opt-in RAM experiment: run the pair and wait for the hardware reset.
+//! The caller has already selected stock fastboot as the reset destination.
+//! Never return a live counter to an OS.
+use super::{CFG, COMMAND, COUNTER, EXPIRATIONS, PTV, START, STATUS, TICK, config, idle};
 use crate::drivers::{Registers, Timer};
 
-const PTV: usize = 0;
-const ENABLE: u32 = 1 << 31;
-const PERIODIC: u32 = 1 << 30;
-const QUARTER_SECOND: u32 = 250_000;
-const CFG: usize = 0;
-const STATUS: usize = 4;
-const COMMAND: usize = 8;
-const TIMER5: u32 = 5;
-const PERIOD_SHIFT: u32 = 4;
-const PMC_RESET: u32 = 1 << 15;
-const START: u32 = 1;
-const EXPIRATIONS: u32 = 3 << 12;
-const COUNTER: u32 = 0xff << 4;
 const SECOND: u32 = 1_000_000;
 const PERIOD_SECONDS: u32 = 3;
 const POLL_LIMIT: u32 = 100_000_000;
+
+/// Permits a ping only within `limit_us` of the start. Once that budget is
+/// missed or the board suspends, a live feeder cannot extend it.
+struct Deadline {
+    start: u32,
+    limit_us: u32,
+    stopped: bool,
+}
+
+impl Deadline {
+    fn new(start: u32, limit_us: u32) -> Self {
+        Self {
+            start,
+            limit_us,
+            stopped: false,
+        }
+    }
+
+    fn may_service(&mut self, now: u32, suspended: bool) -> bool {
+        self.stopped |= suspended || now.wrapping_sub(self.start) >= self.limit_us;
+        !self.stopped
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -31,31 +42,31 @@ pub enum Failure {
 
 /// Only for an exclusive, quiescent WDT0/TIMER5 pair. On any return
 /// the caller must perform a software reset or halt without entering Linux.
+///
+/// The one optional ping falls between one and two seconds after the start.
+/// The hardware expires three seconds after the last start, well inside the
+/// nine seconds this function waits before it gives up.
 pub fn expire(
     timer5: &mut impl Registers,
     wdt: &mut impl Registers,
     clock: &impl Timer,
     service: bool,
 ) -> Failure {
-    if timer5.read(PTV) & ENABLE != 0
-        || wdt.read(CFG) != 0
-        || wdt.read(STATUS) & (EXPIRATIONS | COUNTER) != 0
-    {
+    if !idle(timer5, wdt) {
         return Failure::Busy;
     }
-    let period = ENABLE | PERIODIC | QUARTER_SECOND;
-    timer5.write(PTV, period);
-    if timer5.read(PTV) != period {
+    timer5.write(PTV, TICK);
+    if timer5.read(PTV) != TICK {
         return Failure::Clock;
     }
-    let config = PMC_RESET | (PERIOD_SECONDS << PERIOD_SHIFT) | TIMER5;
-    wdt.write(CFG, config);
-    if wdt.read(CFG) != config {
+    let setting = config(PERIOD_SECONDS);
+    wdt.write(CFG, setting);
+    if wdt.read(CFG) != setting {
         return Failure::Configure;
     }
     wdt.write(COMMAND, START);
     let start = clock.now();
-    let mut deadline = Deadline::new(start, 2 * SECOND).unwrap();
+    let mut deadline = Deadline::new(start, 2 * SECOND);
     let mut pinged = false;
     let mut advanced = false;
     let mut previous = wdt.read(STATUS);
@@ -86,17 +97,21 @@ pub fn expire(
 
 #[cfg(test)]
 mod tests {
+    use super::super::ENABLED;
     use super::*;
     use core::cell::Cell;
+
     #[derive(Default)]
-    struct Bank {
+    struct Bank<'a> {
         value: Cell<u32>,
         starts: Cell<u32>,
         lost: bool,
         moving: bool,
         status: Cell<u32>,
+        clock: Option<&'a Cell<u32>>,
+        started_at: [Cell<u32>; 2],
     }
-    impl Registers for Bank {
+    impl Registers for Bank<'_> {
         fn read(&self, reg: usize) -> u32 {
             if reg == STATUS {
                 if self.moving && self.starts.get() != 0 {
@@ -110,20 +125,36 @@ mod tests {
         fn write(&self, reg: usize, v: u32) {
             if reg == COMMAND {
                 assert_eq!(v, 1);
+                if let Some(clock) = self.clock {
+                    self.started_at[self.starts.get() as usize].set(clock.get());
+                }
                 self.starts.set(self.starts.get() + 1);
             } else if !self.lost {
                 self.value.set(v);
             }
         }
     }
+    const STEP: u32 = 100_000;
     struct Clock(Cell<u32>);
     impl Timer for Clock {
         fn now(&self) -> u32 {
             let time = self.0.get();
-            self.0.set(time.wrapping_add(100_000));
+            self.0.set(time.wrapping_add(STEP));
             time
         }
     }
+
+    #[test]
+    fn stall_suspend_and_wrap_do_not_renew_a_lease() {
+        let mut d = Deadline::new(u32::MAX - 4, 10);
+        assert!(d.may_service(4, false));
+        assert!(!d.may_service(5, false));
+        assert!(!d.may_service(0, false));
+        let mut d = Deadline::new(0, 100);
+        assert!(!d.may_service(1, true));
+        assert!(!d.may_service(2, false));
+    }
+
     #[test]
     fn busy_and_unconfirmed_counters_never_get_a_ping() {
         for expected in [
@@ -164,6 +195,41 @@ mod tests {
                 assert_eq!(wdt.value.get(), 0x8035);
                 assert_eq!(timer.value.get(), 0xc003_d090);
             }
+        }
+    }
+
+    #[test]
+    fn an_enabled_watchdog_is_busy_even_without_a_setting() {
+        let mut timer = Bank::default();
+        let mut wdt = Bank::default();
+        wdt.status.set(ENABLED);
+        let clock = Clock(Cell::new(0));
+        assert_eq!(expire(&mut timer, &mut wdt, &clock, true), Failure::Busy);
+        assert_eq!((timer.value.get(), wdt.value.get()), (0, 0));
+        assert_eq!(wdt.starts.get(), 0);
+    }
+
+    #[test]
+    fn the_wait_outlasts_the_period_after_the_last_start() {
+        for service in [false, true] {
+            let clock = Clock(Cell::new(0));
+            let mut timer = Bank::default();
+            let mut wdt = Bank {
+                moving: true,
+                clock: Some(&clock.0),
+                ..Bank::default()
+            };
+            assert_eq!(
+                expire(&mut timer, &mut wdt, &clock, service),
+                Failure::DidNotReset
+            );
+            assert_eq!(wdt.starts.get(), 1 + u32::from(service));
+            // The clock already points one step past the sample it returned.
+            let last = wdt.started_at[usize::from(service)].get();
+            if service {
+                assert!((SECOND..2 * SECOND).contains(&(last - STEP)));
+            }
+            assert!(clock.0.get() - last > PERIOD_SECONDS * SECOND);
         }
     }
 }

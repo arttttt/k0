@@ -10,6 +10,8 @@ use crate::{
 use ed25519_dalek::{Signature, VerifyingKey};
 
 const KERNEL: &str = "/zImage";
+pub(super) const MANIFEST: &str = "/kernel-manifest.bin";
+pub(super) const LEGACY_MANIFEST: &str = "/kit.bin";
 
 struct Header<'a> {
     command: &'a str,
@@ -125,7 +127,12 @@ pub fn fetch<'a, D: ReadBlocks>(
     let Some(dir) = source.path().strip_suffix(KERNEL) else {
         return Ok(None);
     };
-    if source.member().is_some() || path.strip_suffix("/kit.bin") != Some(dir) {
+    if source.member().is_some()
+        || path
+            .strip_suffix(MANIFEST)
+            .or_else(|| path.strip_suffix(LEGACY_MANIFEST))
+            != Some(dir)
+    {
         return Ok(None);
     }
     let mut part = match gpt::open(disk, source.partition()) {
@@ -160,7 +167,7 @@ pub fn fetch<'a, D: ReadBlocks>(
 }
 
 impl<'a> Download<'a> {
-    /// Run after closing the controller. Never hash the extra DTB edit space.
+    /// Never hash the extra DTB edit space.
     pub fn prepare(mut self, expired: impl Fn() -> bool) -> Option<Prepared<'a>> {
         let header = self.header;
         let valid = self.buffers.parts.iter().enumerate().all(|(i, part)| {

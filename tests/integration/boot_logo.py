@@ -1,0 +1,100 @@
+"""Model an inherited display from first frame to Linux on both storage paths."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+import logo
+import normal_boot
+from kit_choice import ROOT
+from plan_boot import REQUEST, boot_result, encode, v2_result
+from probe_image import unpack
+from ram_pair import kit_pair, overlay, repack
+import release
+from split_kit import prepare_kits
+
+
+def run(tmp, control):
+    base = control.read_bytes()
+    kernel, _, tree = unpack(base)
+    (tmp / "zImage").write_bytes(kernel)
+    key, working, trial = prepare_kits(tmp, tmp, modules="handoff split logo")
+    binary = tmp / "out/mocha/k0.bin"
+    raw = tmp / "reference.rgba"
+    subprocess.run([sys.executable, "-B", ROOT / "tools/logo.py", ROOT / "assets/k0.svg",
+                    raw, "--screen-height", "2048"], check=True)
+    frame = raw.read_bytes()[896 * 2048:1984 * 2048]
+
+    def pair_at(name, source):
+        pair = tmp / name / "1234abcd"
+        pair.mkdir(parents=True, exist_ok=True)
+        chosen = overlay(source, "k0,display = <3>;")
+        for filename, image in (("control.img", kernel), ("k0.img", binary.read_bytes())):
+            (pair / filename).write_bytes(repack(base, image, chosen))
+        return pair
+
+    probe = 'k0,probe = "0-1234abcd"; k0,trace = "' + '-------- ' * 40 + '";'
+    pair = pair_at("probe", overlay(tree, probe))
+    logo.main(SimpleNamespace(pair=pair, raw_rgba=raw, capture=None))
+
+    pair = pair_at("split", overlay(tree, REQUEST.replace("00 " * 128, "00 " * 176)))
+    root = tmp / "root"
+    plan = encode(root, key, 1, "APP", working.path)
+    path = root / "kernels/boot-plan.bin"
+    path.write_bytes(plan)
+    for case, signed, role, reason in (("valid", plan, 1, 0), ("bad-plan", None, 0, 2)):
+        if signed is None:
+            path.unlink()
+        disk = release.make_volume(tmp, sectors=131072)
+        normal_boot.exercise(tmp, pair, working.image, disk, case, frame, split=True,
+                             full=True, result=v2_result(boot_result(signed, role, reason, kernel)))
+
+    # No plan. Losing DC access must stop Linux but never suppress a requested reset.
+    normal_boot.exercise(tmp, pair, working.image, disk, "bad-plan", frame, split=True,
+                         full=True, display_case="lost-clock")
+    request = REQUEST.split("k0,boot-result")[0] + 'k0,on-failure = "bootloader";'
+    recovery_pair = pair_at("reset", overlay(tree, request))
+    for display in ("live", "lost-clock"):
+        normal_boot.exercise(tmp, recovery_pair, working.image, disk, "recovery", frame,
+                             split=True, full=True, display_case=display)
+
+    both = encode(root, key, 2, "APP", working.path, trial.path)
+    path.write_bytes(both)
+    (trial.folder(tmp) / "board.dtb").unlink()
+    normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
+                         "valid", frame, split=True, full=True,
+                         result=v2_result(boot_result(both, 1, 4, kernel)))
+
+    # Installed images still request the original APP filenames and a v1 report.
+    pair = pair_at("installed", overlay(tree, REQUEST.replace("boot-plan.bin", "plan.bin")))
+    old = working.folder(tmp) / "kit.bin"
+    old.write_bytes(old.with_name("kernel-manifest.bin").read_bytes())
+    installed = encode(root, key, 3, "APP", working.path, legacy=True)
+    path.with_name("plan.bin").write_bytes(installed)
+    disk = release.make_volume(tmp, sectors=131072)
+    for display in ("live", "inactive"):
+        normal_boot.exercise(tmp, pair, working.image, disk, "valid", frame, split=True,
+                             full=True, result=boot_result(installed, 1, 0, kernel),
+                             display_case=display)
+
+    (working.folder(tmp) / "latest.json").write_bytes(working.manifest)
+    (working.folder(tmp) / "kernel.zip").write_bytes(working.archive)
+    disk = release.make_volume(tmp, sectors=131072)
+    for marked in (False, True):
+        name = "marked" if marked else "archive"
+        kit_pair(tmp / name, control, binary, working, None, True, not marked, True)
+        source = unpack((tmp / name / "1234abcd/control.img").read_bytes())[2]
+        pair = pair_at(name, source)
+        cases = ("valid",) if marked else ("valid", "io", "retry-restore", "stuck-restore")
+        for case in cases:
+            normal_boot.exercise(tmp, pair, working.image, disk, case, frame, marked=marked, full=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("control", type=Path)
+    with tempfile.TemporaryDirectory() as work:
+        run(Path(work), parser.parse_args().control)

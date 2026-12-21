@@ -94,7 +94,7 @@ With the [signed fixture variables](#signed-release) set, use the same
 procedure to exercise a boot from eMMC. Replace `PAIR` after packaging.
 
 ```sh
-make MODULES="handoff fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="handoff" ZIMAGE="$BUILD/zImage"
 python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --no-probe \
     --handoff --verify /kernels/kernel-1/latest.json \
     --boot-source APP /kernels/kernel-1/kernel.zip boot.img
@@ -390,11 +390,11 @@ image ID, target compatibility or release signature.
 ### Full member read
 
 Use the paired procedure with the following options. Include the same
-module list in host tests and lint. The default card speed is suitable
-for small probes. Full reads on Mocha need the optional faster clock.
+module list in host tests and lint. The eMMC driver selects the bus
+mode automatically after identification.
 
 ```sh
-make MODULES="ext4 zip android fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="ext4 zip android" ZIMAGE="$BUILD/zImage"
 python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
     --read-app --file /kernels/kernel-1/kernel.zip --member boot.img --stream
 python3 -B tests/integration/emmc.py "out/probe/$NONCE" --fast
@@ -422,8 +422,7 @@ The gap after the kernel includes 128 KiB for decompression. The last
 range includes 16 KiB for later DTB edits. All zeros mean that
 no plan was issued. This probe does not copy bytes to those destinations.
 The ARM test uses `dtc` and `fdtoverlay` on PATH to model the firmware's
-initramfs properties. Use `--fast` with the eMMC model whenever the
-`fast-emmc` module is enabled.
+initramfs properties. Use `--fast` to include additional rate and clock failure cases.
 
 ### Stage sections in RAM
 
@@ -433,7 +432,7 @@ the proposed destinations. Check the [port layout](../../docs/mocha.md)
 against firmware measurements before using it on a different device.
 
 ```sh
-make MODULES="stage display fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="stage display" ZIMAGE="$BUILD/zImage"
 python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
     --stage --boot-source APP /kernels/kernel-1/kernel.zip boot.img
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
@@ -478,7 +477,7 @@ export K0_PUBLIC_KEY="$PWD/out/release/public.raw"
 export K0_TEST_KEY="$K0_PUBLIC_KEY"
 export K0_TEST_MANIFEST="$RELEASE/components/kernel-1/latest.json"
 export K0_TEST_ARCHIVE="$RELEASE/components/kernel-1/kernel.zip"
-export MODULES="verify display fast-emmc"
+export MODULES="verify display"
 make host-test
 make lint ZIMAGE="$BUILD/zImage"
 make ZIMAGE="$BUILD/zImage"
@@ -488,8 +487,18 @@ python3 tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --acm \
 python3 -B tests/integration/arm_handoff.py "out/probe/$NONCE"
 python3 -B tests/integration/acm.py "out/probe/$NONCE"
 python3 -B tests/integration/emmc_tree.py "out/probe/$NONCE"
+python3 -B tests/integration/emmc_faults.py "out/probe/$NONCE"
 python3 -B tests/integration/release.py "out/probe/$NONCE"
 ```
+
+For high-speed mode and fallback coverage, run
+`python3 -B tests/integration/emmc_modes.py "$K0_CONTROL"` with the
+test manifest and archive above. Supply a plain Android control image
+with the Mocha firmware tree and a standalone kernel. The test builds
+a temporary image and signs its own fixtures. It checks both fast modes,
+power and calibration constraints, CMD21, a fresh SDR retry after CMD18
+failure, restoration, trace and K0BR. Use `--rails-only` for the
+supply-provider matrix. The model omits physical elapsed time.
 
 The eMMC tree test watches all four host windows in the ARM model.
 It simulates an unpowered card and checks which registers the loader
@@ -556,7 +565,7 @@ does not establish that the watchdog is armed. The sleep files report
 available modes only.
 
 For the direct-entry **ARM model**, repeat the build with
-`MODULES="handoff display fast-emmc"`, add `--handoff` to the packaging
+`MODULES="handoff display"`, add `--handoff` to the packaging
 command, and run `release.py` with the new pair and `--handoff`. The
 model stops at the first Linux instruction. It checks registers, kernel
 bytes, USB initramfs bounds, tree contents, failure paths and controller
@@ -689,7 +698,7 @@ To package a model input with the [manual selection](#manual-kit-selection)
 file and the expected version of kernel-1, run
 
 ```sh
-make MODULES="handoff split display fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="handoff split display" ZIMAGE="$BUILD/zImage"
 python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" --no-probe \
     --kits kits.toml --select working --kit-handoff 7.3.9-smoke-f4277af8b3ed
 # Set PAIR to the printed output directory. Use the original signed ZIP fixture.
@@ -700,7 +709,7 @@ For separate files add `--split` and use the two-digest tables described
 below. The version is a single NUL-terminated ASCII string of 1–63
 characters. It starts with a letter or digit and also permits dots,
 underscores and hyphens. The selected archive digest is mandatory.
-The version must match the signed `latest.json` payload or `kit.bin`
+The version must match the signed `latest.json` payload or `kernel-manifest.bin`
 field exactly. The release producer is responsible for matching the
 kernel and modules to this version. k0 never installs modules.
 
@@ -720,6 +729,32 @@ userspace. The test substitutes the working ramdisk into the trial
 directory, checks fallback and then boots the working selection from
 the same disk.
 
+### Storage recovery
+
+With a plain control image in `K0_CONTROL`, build `handoff split` using
+its exact zImage. This exercises the one-line path through a failed first
+EXT_CSD or GPT read, including a lost reset response and both fallback
+policies. It checks the complete embedded K0BR record or the PMC request.
+
+```sh
+python3 -B tests/integration/storage_recovery.py "$K0_CONTROL" out/mocha/k0.bin
+```
+
+### Maximum-size signed handoff
+
+With the signed kernel-1 inputs exported, pass an ordinary control
+image without any k0 request. The test generates a temporary signing
+key, fills two 20 MiB split kits and damages the last trial DTB byte.
+
+```sh
+python3 -B tests/integration/large_kit.py "$K0_CONTROL"
+for candidate in 1 2; do
+    for recovery in embedded bootloader; do
+        python3 -B tests/integration/large_kit.py "$K0_CONTROL" "$candidate" "$recovery"
+    done
+done
+```
+
 ### Split kit model
 
 Use the original `K0_TEST_MANIFEST`, `K0_TEST_ARCHIVE` and `K0_TEST_KEY`
@@ -731,7 +766,7 @@ The test builds in a temporary directory with a fresh test public key.
 python3 -B tests/integration/split_kit.py "$BUILD" "$MKBOOTIMG"
 ```
 
-The test builds `MODULES="handoff split display fast-emmc"`. It packages
+The test builds `MODULES="handoff split"`. It packages
 both `working` and `trial` using one binary and two trusted request trees.
 The synthetic trial changes the gzip timestamps of both the kernel
 and ramdisk while preserving their decompressed bytes. The same binary also handles the original ZIP.
@@ -749,7 +784,7 @@ to use the original two-field tables and reject the extra field.
 | TOML key | Trusted input in `/chosen` | SHA-256 covers |
 | --- | --- | --- |
 | `sha256` | `k0,archive-sha256` | Original ZIP |
-| `kit_sha256` | `k0,kit-sha256` | All 512 bytes of the signed `kit.bin` |
+| `kit_sha256` | `k0,kit-sha256` | All 512 bytes of the signed `kernel-manifest.bin` |
 
 Both properties contain 32 raw bytes. Use trusted host inputs for both
 digests. Repackage older split requests that only contain a ZIP digest.
@@ -758,7 +793,8 @@ request whose disk record fails verification falls back to the embedded
 kernel.
 
 The working example uses `APP` and `/kernels/kernel-1/zImage` with no
-member. The manifest is `/kernels/kernel-1/kit.bin`. A successful report
+member. The manifest is `/kernels/kernel-1/kernel-manifest.bin`.
+For old layouts, add `--legacy-manifest` to `--split` to request `kit.bin`. A successful report
 still contains the original ZIP digest. USB control stops in the model
 at zImage entry. Full kit handoff also checks decompression as above.
 
@@ -808,7 +844,7 @@ both roles and select one explicitly. Use the same trusted key and
 build inputs as in [Signed release](#signed-release).
 
 ```sh
-make MODULES="handoff display fast-emmc" ZIMAGE="$BUILD/zImage"
+make MODULES="handoff display" ZIMAGE="$BUILD/zImage"
 for role in working trial; do
     python3 -B tools/mocha/probe.py "$BUILD" "$MKBOOTIMG" \
         --kits kits.toml --select "$role" --handoff --out "out/$role"
@@ -852,13 +888,39 @@ that the corresponding measurement was skipped.
 | --- | --- |
 | 0–6 | Clock gates L, reset L, gates H and U, power domains, SDMMC4 source, start time in microseconds |
 | 7–11 | SDHCI present state, host/power, clock, interrupt status, vendor clock |
-| 12–19 | Display command, power, state access, state control, window selector, outputs, active size, background |
+| 12–16 with passive storage only | Vendor misc, pad control, auto-calibration configuration, interval and status (0x120, 0x1e0, 0x1e4, 0x1e8, 0x1ec) |
+| 12–17 with active storage and free display slots | Data lines, timing (0 legacy, 1 HS SDR, 2 DDR52, 3 HS200), card clock in Hz, CMD18 count, cleanup failure (1 reset, 2 card, 3 controller) and last command issued during cleanup (blank if none, 0 for CMD0) |
+| 18–19 with active storage and free display slots | First rejected timing and reason, or failed timing and reason 10 after a full SDR retry |
+| 12–19 with display | Display command, power, state access, state control, window selector, outputs, active size, background |
 | 20 | Time after display checks |
-| 21–25 | Transport success (1), failure (0) or unconfirmed CMD/DAT reset (2), last command (11 hex for CMD17), interrupt status, card response, sector count |
+| 21–25 | Transport success (1), failure (0) or unconfirmed cleanup (2), last command (11 hex for CMD17), interrupt status, card response, sector count |
 | 26–29 | Final present state, clock, end time, initial auto-command status and host control 2 |
 | 30–34 with `--display` | Enabled window mask, two active colors, restore success (1), last display stage (3 for both holds) |
-| 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, CMD17 count, stack watermark in bytes for full member reads |
-| 35–39 | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
+| 30–33 with storage only | Raw CSD TRAN_SPEED, faster clock active, requested sector count, stack watermark in bytes for full member reads |
+| 29–39 with passive storage, fixed PLLP and SDMMC4 source 0x0e | GMA drive control, pinmux for CLK, CMD, DAT0 through DAT7 |
+| 35–39 with only a sector read | Calibration stage, pad control, config, status and elapsed microseconds before restoration |
+| 35–39 with partition probe | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
+
+For a single-sector probe, calibration stages are 1 (comparator power),
+2 (waiting for ACTIVE), 3 (busy), 4 (checking codes), 5 (readback) and
+6 (ready). A blank stage means calibration was never attempted. A GMA
+readback error takes precedence over that sample. Stage 7 means the drive
+profile failed to apply and 8 means restoration failed. In these two cases
+words 36–39 hold the original GMA, requested GMA, observed GMA and zero.
+
+For a passive snapshot use `MODULES=storage` and `--trace` alone.
+Word 29 is the inherited GMA register. Decode UP at bits 24–20, DN at
+18–14 and HSM at bit 2. A passive probe issues no SDMMC command and
+leaves GMA unchanged. For an active probe, stage 6 requires a confirmed
+board drive profile before calibration. Check word 21 separately for
+the outcome of the transfer and cleanup.
+
+Display probes have priority over slots
+12–19. An active probe reports the last session's counters. A rejection
+can describe a wider attempt at the same timing. Reason 1 means card
+capabilities, 2 host, 3 wiring or rate limit, 4 clock, 5 calibration,
+6 power class, 7 transition, 8 tuning, 9 transfer-rate verification
+and 10 a data read followed by a fresh SDR attempt.
 
 GPT results are 0 for success, 1 for header format, 2 for header CRC,
 3 for geometry, 4 for array CRC, 5 for range, 6 for overlap, 7 for a
@@ -934,20 +996,25 @@ MMIO writes and checks the disabled-domain paths.
 
 ## Boot logo
 
-For a combined boot, build `MODULES="handoff logo fast-emmc"` and
+For a combined boot, build `MODULES="handoff logo"` and
 add `--logo` to the [verified boot command](#boot-without-diagnostics).
-This sets `k0,display = <3>`. The logo must release the staging window
-before k0 opens the card. An unavailable head skips the logo. Failure
-to confirm restoration stops before either kernel can run.
+This sets `k0,display = <3>`. An unavailable head skips the logo. On a
+supported head k0 reads the card with the logo visible, without a timed
+hold. Immediately before entering either kernel k0 disables window A and
+leaves the background black. Failure to confirm disable stops handoff.
 
 Omit `--no-probe` to package a second pair with release diagnostics.
 The release owns the shared trace slots. Slot 38 alone reports the logo
 stage for this combination. Zero means skipped, 1 means programming
-started, 2 means the frame was confirmed and 3 means the hold completed.
-An error during restoration can prevent any trace from reaching Linux.
+started and 2 means the frame was confirmed. A failed disable can
+prevent any trace from reaching Linux.
 With the reference frame generated below, run both pairs through
 `python3 -B tests/integration/normal_boot.py "$PAIR" --logo out/expected.rgba --marked-pair "$MARKED_PAIR"`.
-The test also keeps the card unmapped during a simulated failed restore.
+The test checks every card command while the logo is active. To exercise
+both ZIP and split handoff with a temporary test key and a plain v0
+control, set `K0_TEST_MANIFEST` and `K0_TEST_ARCHIVE` as for the split
+tests, pin `K0_VERSION`, then run
+`python3 -B tests/integration/boot_logo.py "$K0_CONTROL"`.
 
 ### Standalone display probes
 

@@ -49,15 +49,18 @@ It constructs `Display` with the panel size of 1536 × 2048.
 | Is the head accessible? | [Tegra124 clocks](../src/hardware/soc/tegra124/mod.rs) | Check DISP1, the display domain and HOST1X reset. Temporarily enable HOST1X if necessary. |
 | Which operation was requested? | [Board](../src/board/mocha/display.rs) | Dispatch the DTB request to inspection, colors or the optional logo. |
 | Can the controller use our scratch RAM? | [Logo](../src/board/mocha/logo.rs) and [entry](../src/hardware/entry.rs) | Check addressing and borrow a bounded buffer outside the live inputs. |
-| Can the current window be changed? | [Scanout](../src/drivers/display/tegra/scanout.rs) | Check both register banks and require a known linear window. Restore and verify it after presentation. |
+| Can the current window be changed? | [Scanout](../src/drivers/display/tegra/scanout.rs) | Check both register banks and require a known linear window. Check the active window after presentation and after release. |
 | Can RAM be reused? | [Board](../src/board/mocha/display.rs) | Stop before Linux if the display might still be reading the buffer. |
 
 The register borrow ends before HOST1X returns to its original state.
 The color check can run alongside SDMMC4. Window inspection, panel
 diagnostics and a standalone logo each skip storage. An explicit verified
-handoff can request a logo first. The frame and the kernel share staging
-RAM. An unconfirmed restore stops the boot before opening eMMC or handing
-any memory to Linux. A disabled head can skip presentation safely.
+handoff can request a logo first. The frame occupies the last 2.125 MiB
+of staging RAM while storage uses the remaining space. After closing the
+card, k0 disables window A and checks that the controller has stopped
+reading the frame before handing RAM to Linux. A requested fastboot reset
+after storage failure never enters Linux and skips that display step. A disabled head can skip
+presentation safely.
 [Panel diagnostics](../src/hardware/soc/tegra124/panel.rs) read the
 [Mocha pins](../src/board/mocha/pins.rs) and both DSI banks when the
 power and clock checks permit it. The [Tegra124 pin table](../src/drivers/gpio/tegra/tegra124.rs)
@@ -145,12 +148,66 @@ the observed framebuffer and upper firmware reservations.
 and checks the complete span, including gaps and tree growth. Addresses
 in the Android header have no role in this calculation.
 
+## Partition and file selection
+
+The packer places the request in the outer boot image's firmware DTB.
+On the inherited entry EBT passes that tree in r2. For example, the
+signed-plan layout uses these properties inside `/chosen`.
+
+```dts
+k0,boot-device = "emmc";
+k0,boot-source = "APP", "/kernels/boot-plan.bin";
+k0,signed-plan;
+k0,handoff = <2>;
+```
+
+Omitting `k0,boot-device` selects eMMC. There is no implicit partition
+or plan path. The board DTS describes the controller. A plain embedded
+boot with no request never looks for a plan.
+
+| Selection | Source |
+| --- | --- |
+| Medium, GPT label and absolute plan path | Incoming [request](../src/config/request.rs) |
+| First sector and length | Matching entry in the checked [GPT](../src/storage/gpt.rs) |
+| Expected GPT label and directories for both roles | [Signed plan](boot-plan.md#wire-format) |
+| Local working override | Plan path with `.working` appended |
+| Files within each directory | New plans use `kernel-manifest.bin`, `zImage`, `initramfs.cpio.gz` and `board.dtb` |
+| Embedded fallback | Kernel in the loaded payload, initramfs and tree supplied at entry |
+
+Moving the plan within a partition requires updating the incoming path
+and moving any override with it. Changing the label or kit directories
+also requires signing a matching plan. Neither change requires recompiling
+the generic reader. Keep the packer and installer in sync. k0 never
+opens a partition named `LNX` for fallback. Linux userspace selects its
+own root filesystem.
+
+The [Mocha port](../src/board/mocha/reporting.rs) selects the report
+format before any peripheral access. [K0BR v2](boot-plan.md#boot-report)
+records the selected medium and GPT label. A 128-byte v1 request still
+requires eMMC `APP`. Both versions support embedded fallback.
+
 ## Finding eMMC
 
-The [Mocha port](../src/board/mocha/mod.rs) requests eMMC from the
-[firmware tree](../src/linux/fdt.rs) before borrowing the probe buffers in
-`/chosen`. The release DTB is still on disk at that point. The existing
-`k0,boot-source` only locates bytes on the selected medium.
+The [Mocha port](../src/board/mocha/mod.rs) has three distinct trees.
+
+| Tree | Available | Use |
+| --- | --- | --- |
+| [k0 board tree](../src/board/mocha/mocha.dts) | Compiled into storage builds | CAR and soldered eMMC wiring and limits |
+| Firmware DTB | ARM entry register r2 from EBT | Live host constraints, boot request, initramfs bounds and embedded Linux inputs |
+| Signed kit DTB | After reading APP and verifying the kit | Linux hardware description and edited handoff properties |
+
+For the stock Mocha layout the outer Android boot image contains its
+DTB in the legacy `--dt` section. EBT reads that section, adds firmware
+arguments and initramfs bounds to the copy and passes its address in r2.
+
+The inherited entry requires both hardware descriptions to agree on the
+controller and provider. Use the narrower bus and lower ceiling. Firmware
+can restrict the board resources. It cannot grant an extra eMMC host.
+Removable SD still requires the separate inherited socket description.
+The k0 tree contains no Linux policy and never replaces the Linux DTB.
+An independent entry will need to establish powered hardware, supply
+boot inputs and obtain a Linux tree without EBT. Embedding the board
+description alone does not provide that entry.
 
 | Tegra124 host | Board connection | Access by k0 |
 | --- | --- | --- |
@@ -161,7 +218,7 @@ The [Mocha port](../src/board/mocha/mod.rs) requests eMMC from the
 
 The [Tegra124 adapter](../src/hardware/soc/tegra124/sdmmc.rs) accepts a
 single root-bus host with the SDMMC4 window at `0x700b0600` of size
-`0x200`. It checks the compatible string, status, eight wired data lines
+`0x200`. It checks the compatible string, status, one, four or eight wired data lines
 and `non-removable`. The Wi-Fi controller also has `non-removable`.
 Reordering the `mmcN` aliases has no effect.
 
@@ -173,11 +230,134 @@ storage checks and preserve the embedded path.
 
 ## Card read clock
 
-The inherited SDMMC4 source must match 51 MHz. Identification uses
-the /128 divider in one-bit SDR. With `fast-emmc` the host switches to
-/8 (6.375 MHz) after EXT_CSD if CSD TRAN_SPEED permits it. Unknown or
-slower encodings keep /128. A failed clock readback aborts the session.
-The host restores the original clock and timing before Linux entry.
+The port starts with the firmware's 51 MHz SDMMC4 input and identifies
+the card on one line at /128 (398.44 kHz). The [board description](../src/board/mocha/mocha.dts)
+sets independent limits for each timing. The [board policy](../src/board/mocha/card.rs)
+tries each timing in order, widest supported bus first.
+
+| Timing | Lines | Card clock | Additional requirements |
+| --- | --- | --- | --- |
+| HS200 | 8 or 4 | 81.6 MHz | eMMC 4.5+, HS52 and HS200 at 1.8 V, confirmed CMD21 window |
+| DDR52 | 8 or 4 | 40.8 MHz | eMMC 4.4+, HS52 and DDR at 1.8 V, DDR width switch |
+| High-speed SDR | 8, 4 or 1 | Up to 25.5 MHz | TAP 0, TRIM 4, timeout field 0xe and HS support |
+| Legacy SDR | 8, 4 or 1 | Limited by CSD and port | Other inherited delays or short timeout restrict SDR to one line at up to 6.375 MHz |
+
+The [Tegra124 adapter](../src/hardware/soc/tegra124/sdmmc.rs) checks
+the incoming bus width and frequency ceiling. Both fast timings need
+unambiguous, enabled, always-on supplies with equal minimum and maximum
+values of 1.8 V for VCCQ and 3.3 V for VCC. A `no-1-8-v` property rules
+them out. HS200 needs `mmc-hs200-1_8v` in the firmware tree. Mocha's own
+board tree grants DDR52 independently. Either `mmc-ddr-1_8v` or
+`mmc-hs200-1_8v` in the firmware tree identifies the fixed 1.8 V bus for
+this grant. The latter alone says nothing about DDR support on the card.
+Eight lines require the SDHCI capability bit in every timing.
+
+The [SDMMC4 driver](../src/drivers/mmc/tegra/sdmmc4.rs) checks a locked
+fixed PLLP and the initial SDMMC4 source. The chainloaded port still
+requires powered rails, configured pinmux, a live controller out of reset,
+a stable internal clock and the 51 MHz source. An autonomous entry must
+establish those prerequisites. k0 leaves the PLL and rails unchanged.
+
+The [pad driver](../src/drivers/mmc/tegra/pads.rs) takes the pull-up
+and pull-down offsets from the [board DTS](../src/board/mocha/mocha.dts).
+On this fixed 1.8 V bus, `k0,calibration-offsets` uses bits 6:0 for
+pull-up and 14:8 for pull-down, as in R24.1 `calib-1v8-offsets`.
+Tegra124 uses VREF 7 and a 1 µs calibration step.
+
+Clock delays are independent of pad calibration. The built-in SDMMC4
+node supplies `k0,tap-delay` (8 bits), `k0,trim-delay` and
+`k0,ddr-trim-delay` (5 bits each). Missing or out-of-range values
+invalidate that board host. The host also requires `max-frequency`,
+`k0,sdr-max-hz`, `k0,calibration-offsets` and `k0,max-power-class`.
+DDR support requires `k0,ddr-max-hz`. The incoming tree can limit the
+bus width and clock but cannot replace the board profile.
+
+The board checks CLK, CMD and all eight data pins before granting fast
+timings. Mismatched routing restricts the session to SDR. k0 does not
+rewrite the pinmux. The SoC adapter lends the [drive group](../src/drivers/mmc/tegra/drive.rs)
+one register for the duration of the session.
+
+The built-in node requires `k0,drive-ohms` (33 or 50 at 1.8 V).
+The boolean `k0,high-speed-mode` selects HSM. Mocha uses 50 ohms with
+HSM enabled, as in R24.1 `drive_gma`. The static codes from K1 TRM
+table 63 are UP 2 and DN 1. They are independent of the calibration
+offsets. The group must already select the low-impedance driver,
+fastest slew and disabled Schmitt trigger.
+
+With SDCLK gated and the internal clock stable, k0 checks the drive
+settings before powering the comparator. If the calibration engine is
+disabled, k0 saves the original word, applies only the UP, DN and HSM
+fields if needed and checks the result. An enabled engine requires the
+existing drive settings to match. Passive probes never write this group.
+
+For each fast transition k0 gates the card clock while keeping the internal
+clock running, saves the writable controls, sets VREF 7, powers the
+comparator and triggers calibration with offsets 2/2. It waits at most
+10 ms with a separate poll limit. The driver requires ACTIVE to assert
+and then clear, checks the configuration and four nonzero, nonsaturated
+codes, then powers down the comparator. Missing that pulse rejects the
+transition. An enabled engine with the same profile also gets a fresh
+cycle. For a live engine, the voltage reference and offsets must match
+the board. A fresh code measured with different settings cannot serve
+the original profile after handoff. A disabled engine requires no such
+match. Periodic calibration, overrides and busy hardware rule out this path.
+
+On exit k0 restores and checks the writable controls. Generated codes
+are read-only. They remain refreshed for an enabled profile and have
+no effect once auto-calibration is disabled. A stuck calibration retains
+the internal clock with SDCLK gated. If calibration stays busy or the
+original pad controls cannot be confirmed, k0 leaves GMA at the applied
+profile. If the GMA write itself fails to restore, its state is unknown.
+In either case the embedded kernel may inherit changed drive settings.
+An unconfirmed restoration bars further card access, including an SDR retry.
+
+PLLP /5 is
+a Tegra12 tuning point in the same minimum voltage column as 51 MHz in
+R24.1 `tegra12_dvfs.c`. The higher 136 MHz point would need a separate
+core voltage check. Both modes use an 81.6 MHz input. The integer
+BASE_CLK_FREQ field reports 82 MHz. Divider calculations use the exact
+input. The vendor clock follows the R24.1 Tegra12 quirks with PADPIPE
+override enabled and SPI override cleared during the session.
+
+CMD6 can change only volatile BUS_WIDTH, HS_TIMING and POWER_CLASS.
+For wide SDR the power class must be zero at the qualified VCC, or
+zero in both voltage tables if VCC is unknown. The fast modes read the
+width-specific class from EXT_CSD for the device supply. Mocha caps it
+at 13, the class observed on SDW16G under Linux. k0 verifies any nonzero
+class by reading it back. A class retained after CMD0 is cleared and
+checked on the one-line identification bus.
+
+The host checks CMD13 after switching and compares stable EXT_CSD
+fields after changing width and again at transfer speed. BUS_WIDTH is
+write-only. DDR52 uses TAP 4 and TRIM 0. HS200 starts at TAP 4 and TRIM 4,
+then tests taps 11 through 255. Each CMD21 uses 128 bytes on eight lines
+or 64 bytes on four. A passing sample requires Buffer Read Ready, no
+error, Execute Tuning clear and Sampling Clock Select set. The host
+keeps SDCLK running for 1 ms after a corrupt command response. It
+rechecks the point three quarters across the widest passing window of
+at least six taps. A failed transition requires reidentification and
+matching card fields before the next candidate.
+
+Single sectors use CMD17. A contiguous extent can use up to 128 sectors
+per request. CMD23 gives the card the same nonzero count as SDHCI
+(JESD84-B51 §6.6.7.1). CMD18 uses PIO, a buffer-ready event per block,
+transfer completion and a TRAN check. A successful counted read ends
+itself. On interruption, query the state and issue CMD12 only in DATA.
+Even a failed stop gets a bounded reidentification attempt. A failed
+read never resumes midway or starts another candidate on that lease.
+
+See [storage session failure](#storage-session-failure) for shutdown
+order, recovery checks and the one permitted SDR retry.
+
+A passive fastboot probe on one Mocha with an SDW16G found calibration
+disabled and GMA at 0x00108040. Two RAM boots read LBA 1 over eight
+lines. All 512 bytes matched Linux in both modes. The HS200 probe at
+81.6 MHz spent 46 µs in pad calibration. The DDR52 probe at 40.8 MHz
+spent 45 µs. The second probe restricted the incoming tree to DDR,
+which also limited the embedded Linux kernel. These measurements cover
+the pad calibration step only. They exclude CMD21 and card transfers.
+See the [trace fields](../tools/mocha/README.md#trace-fields) for the actual
+mode and the first rejection.
 
 ## Temporary release entry
 
@@ -193,12 +373,9 @@ USB control (`k0,handoff = <1>`) preserves the temporary initramfs at
 `0x82000000` and limits its end to `0x83400000`. Full kit handoff
 (`k0,handoff = <2>`) uses the verified initramfs at its staged address.
 The firmware initramfs remains available for the embedded fallback.
-The release tree receives bootargs and both initrd bounds in
-its empty chosen node. Only a diagnostic boot adds a fourth property,
-the updated `k0,probe` marker.
-The [argument policy](../src/board/mocha/args.rs) checks the known release
-command line and imports only the firmware memory limit, LP0 vector and
-device serial number.
+The release tree receives bootargs and both initrd bounds. Diagnostics
+add the updated `k0,probe` marker. A [signed plan](boot-plan.md) can
+request a [boot report](boot-plan.md#boot-report).
 
 The assembly entry preserves the firmware machine ID. For freshly copied
 code it checks that the MMU and data cache are off, issues barriers and
@@ -206,15 +383,76 @@ invalidates the instruction cache. Linux receives zero in r0, the
 machine ID in r1 and the edited DTB address in r2, following the
 [ARM Linux entry protocol](https://docs.kernel.org/arch/arm/booting.html).
 
+### Console profiles
+
+For a signed plan, set `k0,profile = "dev";` under the firmware DTB's
+`/chosen` to enable UART. The default is `public`. The [board policy](../src/board/mocha/args.rs)
+requires an exact match between the profile, signed command and kit DTB.
+Changing an allowed signed command requires updating the corresponding
+k0 profile and deploying a compatible k0 build before switching kits.
+
+| Profile | Signed command | Required original APP DTB /chosen |
+| --- | --- | --- |
+| public | `rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet` | Empty |
+| dev | `rdinit=/init fbcon=font:TER16x32 console=tty0 console=ttyS0,115200n8 consoleblank=0 panic=10` | Only `stdout-path = "serial0:115200n8";` |
+
+Both profiles append the validated firmware arguments `mem=2006M@2048M`,
+`lp0_vec=2896@0xfdfff000` and `androidboot.serialno`. Embedded Linux keeps
+the firmware command line.
+
 ### Storage session failure
 
-A failed transfer returns its cause and a separate reset result. Trace
-word 21 is 1 on success, 0 on ordinary failure and 2 when the host never
-acknowledged CMD/DAT reset. Initialization after the first configuration
-write uses the same cleanup. The single-use PIO session cannot retry or
-publish a downloaded image on either failure. No DMA addresses are armed.
+A transfer error and the cleanup result are reported independently.
+Trace word 21 describes the last session, including the SDR session
+after a retry. It is 1 on success, 0 on ordinary failure and 2 when
+reset, card recovery or controller restoration could not be confirmed.
+When storage owns the diagnostic slots, word 16 identifies the first
+unrecovered step. Code 1 means the command/data line reset failed,
+2 means reselecting or checking the card failed, and 3 means the host
+could not restore its bus, PHY or controller state. Word 17 records the
+last command issued during recovery, including when the final register
+check fails. It stays blank (`--------`) if no command was issued.
+A zero means CMD0. Words 22–24 retain the original command, IRQ and response.
+
+After an eMMC error, mode change or counted read, the host recovers any
+interrupted transfer. For an orderly HS200 exit it first reduces the
+clock and switches the card to HS. On both fast paths it then gates
+SDCLK and restores the calibration controls. Once these are confirmed,
+it restores and reads back the original GMA word if changed. It also
+restores and verifies the SDMMC4 source in CAR, vendor clock and
+vendor misc, and clears the active signaling mode. It restarts at the
+identification clock on one line, sends CMD0 and reselects the card.
+Emergency recovery can reset the command and data lines and proceed
+directly to the identification bus. Finally the host gates SDCLK and
+checks the restored host width, timing and divider. Failures during
+initialization after the first configuration write also run cleanup.
+
+A failed session discards its download. Only a fast data read error
+with confirmed cleanup permits the release job to open one fresh SDR
+session. It restarts at the partition table, clears the previous report
+and repeats verification within the original work deadline. A signature
+failure or an unconfirmed cleanup cannot initiate a retry. No DMA
+addresses are armed.
+
 The embedded fallback can still start and Linux must initialize its own
-host. This policy does not cover future bus-master transfers.
+host. A configured stock bootloader fallback still takes precedence.
+This policy applies to read-only PIO. A future bus master or an armed
+watchdog needs a separate transfer-of-ownership contract.
+
+The storage job reserves the last 2 s of a 60 s budget for cleanup. Its
+58 s work deadline includes identification, reads and verification of
+both candidates in a signed plan. Checks run between blocks and hash
+chunks. These bounds cannot preempt a synchronous operation. The
+physical port uses `ReadOnly` and cannot commit or arm a trial.
+
+For two 20 MiB payloads the minimum data time alone is 52.63 s at
+6.375 MHz on one line and 1.64 s at 25.5 MHz on eight. At identification
+speed the same payload would need 842 s. The lower bounds exclude
+metadata, command overhead, CPU work, hashing and recovery. A late trial
+failure can exhaust the budget before working finishes. The embedded
+path remains available. The [ARM stress test](../tests/integration/large_kit.py)
+uses signed synthetic kits and models data clocks. It cannot establish
+a wall-clock bound on a physical board.
 
 The firmware reports 2006 MiB starting at 0x80000000, ending at
 0xfd600000. k0 stops its usable range 6 MiB earlier at 0xfd000000,

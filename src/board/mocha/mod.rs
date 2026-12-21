@@ -14,6 +14,8 @@ mod pins;
 mod args;
 #[cfg(feature = "verify")]
 mod release;
+#[cfg(feature = "split")]
+mod reporting;
 #[cfg(feature = "verify")]
 mod tree;
 
@@ -43,6 +45,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
     #[cfg(feature = "storage")]
     let describe = |tree: &[u8]| {
         crate::hardware::soc::tegra124::Sdmmc::discover(
+            include_bytes!(concat!(env!("OUT_DIR"), "/board.dtb")),
             tree,
             #[cfg(feature = "sd")]
             [CARD_DETECT_N.number(), SLOT_POWER.number()],
@@ -56,6 +59,8 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             use k0::{drivers::Timer, probe::Trace};
 
             let mut inputs = _inputs;
+            #[cfg(feature = "split")]
+            let mut report = reporting::for_request(&inputs)?;
             if inputs.verification.is_none() && inputs.probe.trace.is_none() {
                 return Ok(Destination::Embedded);
             }
@@ -73,15 +78,25 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
 
             #[cfg(feature = "display")]
             let mut _ram = _ram;
+            #[cfg(feature = "logo")]
+            let mut held = None;
             #[cfg(feature = "display")]
-            display::run(
-                &mut clocks,
-                &timer,
-                &mut _ram,
-                inputs.display,
-                inputs.verification.is_some(),
-                trace.as_mut(),
-            )?;
+            if inputs.display != k0::config::request::DisplayRequest::Off
+                || (inputs.probe.stage.is_none()
+                    && inputs.probe.sector.is_none()
+                    && inputs.probe.partition.is_none())
+            {
+                display::run(
+                    &mut clocks,
+                    &timer,
+                    &mut _ram,
+                    #[cfg(feature = "logo")]
+                    &mut held,
+                    inputs.display,
+                    inputs.verification.is_some(),
+                    trace.as_mut(),
+                )?;
+            }
             if let Some(t) = trace.as_mut() {
                 t.after_display(timer.now());
             }
@@ -89,6 +104,8 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
             {
                 #[cfg(feature = "handoff")]
                 let recovery = inputs.recovery;
+                #[cfg(feature = "split")]
+                let (output, embedded) = (inputs.boot_result.take(), _ram.embedded);
                 let destination = (|| {
                     #[cfg(feature = "sd")]
                     if inputs.device == k0::config::request::BootDevice::Sd {
@@ -104,9 +121,19 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         }
                         return clocks
                             .with_sd(host, |io| {
+                                let slot = card::sd_slot(&host);
                                 let controller =
-                                    k0::drivers::mmc::tegra::Controller::new(io, &timer);
-                                storage::run(controller, true, &timer, inputs, _ram, trace)
+                                    k0::drivers::mmc::sdhci::Controller::new(io, &timer, slot);
+                                storage::run(
+                                    controller,
+                                    true,
+                                    &timer,
+                                    inputs,
+                                    _ram,
+                                    trace,
+                                    #[cfg(feature = "split")]
+                                    &mut report,
+                                )
                             })
                             .unwrap_or(Destination::Embedded);
                     }
@@ -116,10 +143,28 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         && (inputs.verification.is_some() || !inputs.display.standalone())
                     {
                         return clocks
-                            .with_sdmmc(emmc, |io, ready| {
+                            .with_sdmmc(emmc, &timer, card::routed, |io, ready, signals| {
+                                if inputs.source.is_none()
+                                    && inputs.probe.sector.is_none()
+                                    && inputs.probe.partition.is_none()
+                                    && inputs.display == k0::config::request::DisplayRequest::Off
+                                    && let (Some(t), Some(signals)) = (trace.as_mut(), signals)
+                                {
+                                    t.emmc_signals(signals);
+                                }
+                                let slot = card::emmc_slot(io, &emmc);
                                 let controller =
-                                    k0::drivers::mmc::tegra::Controller::new(io, &timer);
-                                storage::run(controller, ready, &timer, inputs, _ram, trace)
+                                    k0::drivers::mmc::sdhci::Controller::new(io, &timer, slot);
+                                storage::run(
+                                    controller,
+                                    ready,
+                                    &timer,
+                                    inputs,
+                                    _ram,
+                                    trace,
+                                    #[cfg(feature = "split")]
+                                    &mut report,
+                                )
                             })
                             .unwrap_or(Destination::Embedded);
                     }
@@ -127,8 +172,18 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 })();
                 #[cfg(feature = "handoff")]
                 if recovery && matches!(destination, Destination::Embedded) {
+                    // A reset never lends staging to Linux. Display access may
+                    // already be lost and cannot be a prerequisite for recovery.
                     clocks.request_bootloader();
                     return Err(Error::Recovery);
+                }
+                #[cfg(feature = "logo")]
+                if let Some(live) = held {
+                    display::retire(&mut clocks, &timer, live)?;
+                }
+                #[cfg(feature = "split")]
+                if let (Destination::Embedded, Some(out)) = (&destination, output) {
+                    out.copy_from_slice(&report.embedded(embedded));
                 }
                 Ok(destination)
             }

@@ -1,14 +1,14 @@
 //! The selected release owns the boot decision. Diagnostics can only observe it.
 use super::{
     Destination,
-    card::{Card, Measurements},
+    card::{Card, MODES, Measurements},
 };
 use crate::hardware::EntryMemory;
 use k0::{
     config::request::Handoff,
     drivers::{
         Timer,
-        mmc::tegra::{Controller, Port},
+        mmc::sdhci::{Controller, Port},
     },
     probe::Trace,
 };
@@ -20,6 +20,7 @@ pub(super) fn run<R: Port, T: Timer>(
     inputs: Handoff<'_>,
     _ram: EntryMemory<'_>,
     trace: Option<Trace<'_>>,
+    #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
 ) -> Destination {
     let fields = inputs.probe;
     #[cfg(feature = "verify")]
@@ -29,21 +30,45 @@ pub(super) fn run<R: Port, T: Timer>(
         let (Some(source), Some(initrd)) = (inputs.source.as_ref(), inputs.initrd) else {
             return Destination::Embedded;
         };
-        let job = Job {
-            request,
-            marker: fields.marker,
-            source,
-            ram: _ram,
-            initrd,
-        };
+        let mut controller = controller;
+        let mut ram = _ram;
         let mut observation = trace.as_ref().map(|_| Measurements::default());
-        let card = Card {
-            device: inputs.device,
-            controller,
-            ready,
-            observer: observation.as_mut(),
+        #[cfg(feature = "split")]
+        let baseline = report.clone();
+        let mut attempt = |modes, measurements: &mut Option<Measurements>| {
+            let job = Job {
+                request: &request,
+                marker: fields.marker,
+                source,
+                ram: ram.lend(),
+                initrd: initrd.clone(),
+            };
+            let card = Card {
+                device: inputs.device,
+                controller: controller.lend(),
+                modes,
+                ready,
+                observer: measurements.as_mut(),
+            };
+            #[cfg(feature = "split")]
+            report.clone_from(&baseline);
+            job.check(
+                card,
+                _timer,
+                #[cfg(feature = "split")]
+                report,
+            )
         };
-        let result = job.check(card, _timer);
+        let mut result = attempt(MODES, &mut observation);
+        // Retry the entire authenticated read once. Never mix ranges across
+        // sessions, retry a signature error, or reuse an unconfirmed controller.
+        if let Err(Failure::Read(timing)) = result {
+            observation = trace.as_ref().map(|_| Measurements::default());
+            result = attempt(super::card::SDR, &mut observation);
+            if let Some(t) = observation.as_mut().and_then(|m| m.host.transfer.as_mut()) {
+                t.status.rejected = Some((timing, k0::drivers::mmc::emmc::Rejection::Read));
+            }
+        }
         if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
             trace.storage(observation.host, observation.sectors);
@@ -59,7 +84,9 @@ pub(super) fn run<R: Port, T: Timer>(
                         );
                     }
                 }
-                Err(Failure::Fetch) => trace.release_progress(ReleaseStep::Requested),
+                Err(Failure::Fetch | Failure::Read(_)) => {
+                    trace.release_progress(ReleaseStep::Requested)
+                }
                 Err(Failure::Verify) => trace.release_progress(ReleaseStep::Downloaded),
                 Err(Failure::PrepareTree) => trace.release_progress(ReleaseStep::Verified),
             }
@@ -80,6 +107,7 @@ pub(super) fn run<R: Port, T: Timer>(
         let card = Card {
             device: inputs.device,
             controller,
+            modes: MODES,
             ready,
             observer: Some(&mut observation),
         };
@@ -113,11 +141,18 @@ pub(super) fn run<R: Port, T: Timer>(
     let card = Card {
         device: inputs.device,
         controller,
+        modes: MODES,
         ready: active,
         observer: Some(&mut observation),
     };
+    let single_sector = fields.sector.is_some()
+        && fields.partition.is_none()
+        && inputs.display == k0::config::request::DisplayRequest::Off;
     let _sizes = card
         .read(|disk| k0::probe::storage::read(disk, fields.sector, fields.partition, &mut trace));
+    if single_sector && let Some(sample) = observation.host.calibration {
+        trace.calibration(sample);
+    }
     trace.storage(observation.host, observation.sectors);
     #[cfg(all(feature = "ext4", feature = "android"))]
     if let (Some(out), Some(initrd), Ok(Some(sizes))) = (fields.plan, inputs.initrd, _sizes)
