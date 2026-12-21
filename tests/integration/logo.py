@@ -198,6 +198,10 @@ def exercise(case, kernel, payload, tree, initrd, nonce, raw):
     cpu.ctl_exits_enabled(True)
     cpu.ctl_set_exits([embedded, stop])
     cpu.emu_start(BASE, 0, timeout=10_000_000)
+    if case == "dcache":
+        assert cpu.reg_read(UC_ARM_REG_PC) == stop
+        assert cpu.mem_read(IN_TREE, len(tree)) == tree and not head.commits
+        return None
     halted = case == "stuck-restore"
     pc = cpu.reg_read(UC_ARM_REG_PC)
     assert pc == (stop if halted else embedded), (case, hex(pc))

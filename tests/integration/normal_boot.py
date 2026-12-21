@@ -21,6 +21,29 @@ import release
 from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, USB_INITRD
 
 
+def check_entry(payload):
+    """Run the firmware entry with no writable RAM and no mapped peripherals."""
+    for name, mask in (("MMU", 1), ("D-cache", 4)):
+        cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
+        # Model SCTLR reads directly. Enabling translation in Unicorn itself
+        # would fault on the very first instruction before testing the guard.
+        from unicorn import UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_R3
+        cpu.mem_map(BASE, 4096)
+        cpu.mem_write(BASE, payload[:4096])
+        from unicorn import UC_PROT_EXEC
+        cpu.mem_protect(BASE, 4096, UC_PROT_READ | UC_PROT_EXEC)
+        mrc = BASE + payload.index(struct.pack("<I", 0xee113f10), 0, 64)
+        stop = BASE + payload.index(struct.pack("<II", 0xe320f003, 0xeafffffd), 0, 256)
+        def control(machine, address, size, data):
+            machine.reg_write(UC_ARM_REG_R3, mask)
+            machine.reg_write(UC_ARM_REG_PC, address + size)
+        cpu.hook_add(UC_HOOK_CODE, control, begin=mrc, end=mrc)
+        cpu.emu_start(BASE, stop, count=24)
+        assert cpu.reg_read(UC_ARM_REG_PC) == stop, name
+
+
 class BootDisplay(logo.Head):
     """The logo stays active across card access, then A is disabled."""
 
@@ -51,6 +74,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
              result=None, fault_block=None, label="APP", display_case="live", model=None):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
+    if marked or case == "valid":
+        check_entry(payload)
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
     on_disk = b"k0,signed-plan\0" in tree
     assert b"k0,handoff\0" in tree and (b"k0,manifest\0" in tree) != on_disk
