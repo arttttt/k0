@@ -27,6 +27,7 @@ pub mod field {
     pub const REQUESTED: usize = 83;
     pub const WATCHDOG_MS: Range<usize> = 84..88;
     pub const REQUESTED_HASH: Range<usize> = 88..120;
+    // The eight reserved bytes after REQUESTED_HASH must remain zero.
     pub const MEDIUM: usize = 128;
     pub const LABEL_SIZE: usize = MEDIUM + 1;
     pub const LABEL: usize = LABEL_SIZE + 1;
