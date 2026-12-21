@@ -51,7 +51,7 @@ class Narrow(Card):
 
     def check(self, trace=None):
         assert self.bus == {(0, 0, self.transfer_clock)}
-        assert self.commands.count(0) == 2 and self.commands[-1] == 8
+        assert self.commands.count(0) == 1 and self.commands[-1] in (17, 18, 13)
         assert not self.irq and not self.fifo
         assert self.word(0x2c) & 0xffff == 0x103
         return self.reads
@@ -110,7 +110,8 @@ def run(tmp, control, expire):
     for signed in (plan, single):
         (root / "kernels/boot-plan.bin").write_bytes(signed)
         slow = Narrow(make_volume(tmp, sectors=131072), slow=True)
-        storage_recovery.exercise(tmp, control, payload, False, slow, signed)
+        normal_boot.exercise(tmp, tmp, image, slow.disk, "insufficient-time", None, split=True,
+                             full=True, result=boot_result(signed, 0, 3, kernel), model=slow)
         assert slow.reads < 128 and slow.bus == {(0, 0, 0x4007)}
         print(f"/128 mode {signed[16]} stopped before kit reads", flush=True)
     read = normal_boot.exercise(tmp, tmp, image, disk, "valid", None, split=True,
