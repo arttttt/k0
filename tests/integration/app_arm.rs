@@ -71,11 +71,18 @@ const READ_RECORD: u32 = 16;
 const OTHER_LABEL: &str = "OS-B";
 const OTHER_PERIOD_MS: u32 = 12_000;
 
+#[repr(C)]
+#[derive(Default)]
+struct RecordReads {
+    before_write: u32,
+    total: u32,
+}
+
 struct Disk<'a> {
     data: &'a mut [Block; VOLUME + 4],
     op: u32,
     fault: u32,
-    record_reads: u32,
+    record_reads: &'a mut RecordReads,
     undo: Option<(usize, Block)>,
     reads: usize,
     flushed: &'a Cell<bool>,
@@ -110,8 +117,8 @@ impl ReadBlocks for Disk<'_> {
             _ => lba.checked_sub(APP).ok_or(())? as usize,
         };
         if index == VOLUME - 2048 || index == VOLUME - 1024 {
-            let number = self.record_reads;
-            self.record_reads += 1;
+            let number = self.record_reads.total;
+            self.record_reads.total += 1;
             if self.fault == READ_RECORD + number {
                 return Err(());
             }
@@ -141,6 +148,7 @@ impl StateIo for Disk<'_> {
         let index = lba.checked_sub(APP).ok_or(())? as usize;
         assert!(index == VOLUME - 2048 || index == VOLUME - 1024);
         assert!(!self.flushed.get());
+        self.record_reads.before_write = self.record_reads.total;
         self.undo = Some((index, self.data[index]));
         if self.fault == WRITE_LOST {
             return Err(());
@@ -175,6 +183,7 @@ pub struct Exchange {
     data: [u8; 32 + V2_SIZE],
     watchdog: [u32; 3],
     signed: [u8; plan::SIZE],
+    record_reads: RecordReads,
 }
 
 #[inline(never)]
@@ -194,11 +203,12 @@ pub extern "C" fn simulate_trial(
         kernel_version: None,
     };
     let readback = Cell::new(0);
+    config.record_reads = RecordReads::default();
     let mut disk = Disk {
         data,
         op,
         fault,
-        record_reads: 0,
+        record_reads: &mut config.record_reads,
         undo: None,
         reads: 0,
         flushed: &Cell::new(false),

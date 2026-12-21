@@ -44,6 +44,13 @@ Linux health service. `app-tail-v1` names the placement of the records.
 Each record is `K0TRY` version 2. In this repository only the test model
 writes them.
 
+Run the host checks for K0TRY v2 with Rust and Cargo, Python 3,
+OpenSSL and `mkfs.ext4` (e2fsprogs). The tests use disposable images.
+
+```sh
+make MODULES=trial-model host-test
+```
+
 #### Placement
 
 The port names the partition, APP on Mocha, and the signed plan must

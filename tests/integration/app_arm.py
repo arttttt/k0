@@ -1,5 +1,6 @@
 """Exercise console profiles and automatic trials with disposable signed kits."""
 from argparse import ArgumentParser
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 import struct
@@ -35,6 +36,22 @@ OTHER_SECONDS = 12
 # Faults of the state medium, combined with an operation by faulty().
 WRITE_LOST, WRITE_TORN, WRITE_APPLIED, FLUSH_LOST = range(1, 5)
 READ_RECORD = 16  # plus the number of the record read that fails
+STORAGE_FAILED = 3
+TRIAL_COMMIT_FAILED = 9
+
+
+@dataclass
+class RecordReads:
+    """A/B read ordinals measured on a successful run of the ARM model."""
+
+    before_write: int = 0
+    total: int = 0
+
+    def ordinals(self, pair, *, admission=False):
+        # Admission (debit only), pre-write check and readback each need both records.
+        assert self.before_write >= len(pair) * (2 if admission else 1)
+        assert self.total - self.before_write >= len(pair)
+        return range(self.total)
 
 
 def record(plan, sequence):
@@ -126,7 +143,7 @@ def run(tmp, control):
 
     binary, entry = compile_model(tmp, Path(__file__).with_suffix(".rs"))
 
-    def start(pair, operation=BOOT, payload=b"", patch=None):
+    def start(pair, operation=BOOT, payload=b"", patch=None, *, reads=None):
         cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         cpu.mem_map(BASE, END-BASE)
         cpu.mem_map(DISK, SIZE+4096)
@@ -157,6 +174,11 @@ def run(tmp, control):
         result = bytes(cpu.mem_read(CONFIG+32, REPORT_BYTES if operation in (V2_BOOT, OTHER_PORT, OTHER_V2) else 128))
         flag = cpu.reg_read(UC_ARM_REG_R0)
         registers = WATCHDOG_REGS.unpack(cpu.mem_read(CONFIG+len(key)+REPORT_BYTES, WATCHDOG_REGS.size))
+        if reads is not None:
+            # Exchange.record_reads follows the fixed-size signed plan.
+            offset = CONFIG + len(key) + REPORT_BYTES + WATCHDOG_REGS.size + len(plan)
+            counters = struct.Struct("<II")
+            reads.before_write, reads.total = counters.unpack(cpu.mem_read(offset, counters.size))
         if operation in (UNCERTAIN, CLOSE_FAILED):
             assert flag == normal_boot.WATCHDOG_STOP and result == bytes(128)
             assert registers[0] and registers[1] and registers[2] == int(operation == CLOSE_FAILED)
@@ -208,8 +230,8 @@ def run(tmp, control):
     attempt = fresh, spent
     accepted = confirmed, spent
 
-    def boot(before, role, reason=0, operation=BOOT, after=None, pending=False, patch=None):
-        flag, stored, result = start(before, operation, patch=patch)
+    def boot(before, role, reason=0, operation=BOOT, after=None, pending=False, patch=None, *, reads=None):
+        flag, stored, result = start(before, operation, patch=patch, reads=reads)
         expected = bytearray(boot_result(plan, role, reason, b"model", True))
         if pending:
             expected[80] = 1
@@ -230,9 +252,10 @@ def run(tmp, control):
     for op in (UNCERTAIN, CLOSE_FAILED):
         assert start(initial, op) == attempt
     boot(initial, 2, operation=V2_BOOT, after=attempt, pending=True)
-    result, charged = boot(initial, 2, after=attempt, pending=True)
+    debit, confirmation = RecordReads(), RecordReads()
+    result, charged = boot(initial, 2, after=attempt, pending=True, reads=debit)
     identity = result[48:80]+result[8:16]+result[80:81]+plan[448:480]+result[16:48]
-    ok, promoted, _ = start(charged, CONFIRM, identity)
+    ok, promoted, _ = start(charged, CONFIRM, identity, reads=confirmation)
     assert ok == 1 and promoted == accepted
     for i in (0, 32, 40, 41, 73):
         wrong = bytearray(identity)
@@ -247,11 +270,11 @@ def run(tmp, control):
     boot(initial, 1, 8, EXCESSIVE_PERIOD)
     boot(initial, 1, 6, NO_OPT_IN)
     boot(initial, 1, 8, ARM_FAILED, after=attempt)
-    boot(initial, 0, 9, FLUSH_FAILED, after=attempt)
-    boot(initial, 0, 9, READBACK, after=attempt)
+    boot(initial, 0, TRIAL_COMMIT_FAILED, FLUSH_FAILED, after=attempt)
+    boot(initial, 0, TRIAL_COMMIT_FAILED, READBACK, after=attempt)
     torn = fresh, spent[:256] + fresh[256:]
-    boot(initial, 1, 9, TORN, after=torn)
-    boot(initial, 0, 3, WORKING_IO, after=torn)
+    boot(initial, 1, TRIAL_COMMIT_FAILED, TORN, after=torn)
+    boot(initial, 0, STORAGE_FAILED, WORKING_IO, after=torn)
     boot(torn, 1, 6)
     boot((confirmed, fresh), 1, 6)
     boot(initial, 1, 6, patch=(1024+4, struct.pack("<I", SIZE//4096)))
@@ -274,21 +297,21 @@ def run(tmp, control):
     # is checked above: initial, attempt and torn.
     for fault, stored in ((WRITE_LOST, initial), (WRITE_TORN, torn),
                           (WRITE_APPLIED, attempt), (FLUSH_LOST, initial)):
-        boot(initial, 0, 9, faulty(BOOT, fault), after=stored)
-    # One debit reads A and B at admission, before the write and after it.
-    for number in range(6):
-        boot(initial, 0, 3 if number < 2 else 9, faulty(BOOT, READ_RECORD+number),
-             after=attempt if number >= 4 else initial)
+        boot(initial, 0, TRIAL_COMMIT_FAILED, faulty(BOOT, fault), after=stored)
+    for number in debit.ordinals(initial, admission=True):
+        reason = STORAGE_FAILED if number < len(initial) else TRIAL_COMMIT_FAILED
+        stored = initial if number < debit.before_write else attempt
+        boot(initial, 0, reason, faulty(BOOT, READ_RECORD + number), after=stored)
 
     half = confirmed[:256] + fresh[256:], spent
     for fault, stored in ((WRITE_LOST, attempt), (WRITE_TORN, half),
                           (WRITE_APPLIED, accepted), (FLUSH_LOST, attempt)):
         assert start(attempt, faulty(CONFIRM, fault), identity)[:2] == (2, stored)
-    # One confirmation reads A and B before the write and after it.
-    for number in range(4):
-        stored = attempt if number < 2 else accepted
-        operation = faulty(CONFIRM, READ_RECORD+number)
+    for number in confirmation.ordinals(attempt):
+        stored = attempt if number < confirmation.before_write else accepted
+        operation = faulty(CONFIRM, READ_RECORD + number)
         assert start(attempt, operation, identity)[:2] == (2, stored)
+    print(f"Injected A/B read errors on debit={debit.total}, confirmation={confirmation.total}", flush=True)
     # A torn confirmation is never completed and selects working.
     assert start(half, CONFIRM, identity)[:2] == (0, half)
     boot(half, 1, 6)
