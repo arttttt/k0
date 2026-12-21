@@ -1,6 +1,13 @@
 # Read the tree Linux actually received, including release trees where
 # k0,entry-map is absent. Only the original probe tree has that property.
 chosen=/proc/device-tree/chosen
+if [ -r "$chosen/k0,boot-result" ]; then
+    result=$("$bb" hexdump -v -e '1/1 "%02x"' "$chosen/k0,boot-result")
+    reply "data k0.result=$result"
+fi
+if [ -f /tunnel4.ko ]; then
+    field module.tunnel4 /sys/module/tunnel4/initstate
+fi
 # Count the raw property, including any NUL. Keep the arguments private.
 if [ -r "$chosen/bootargs" ]; then
     count=$("$bb" wc -c < "$chosen/bootargs") && reply "data dt.bootargs.bytes=$count"
