@@ -11,7 +11,7 @@ from plan_boot import REQUEST, boot_result
 from probe_image import unpack
 from ram_pair import overlay
 from recovery import BOOTLOADER, PMC
-from release import BASE, BOOTARGS, IN_TREE, Card, chosen_overlay, output_offset
+from release import BASE, BOOTARGS, IN_TREE, Card, chosen_overlay, output_offset, make_volume
 
 
 class NarrowCard(Card):
@@ -79,6 +79,14 @@ def check(tmp, control, payload, bootloader, fail_command, stuck):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
+        tmp = Path(work)
+        (tmp / "root").mkdir()
+        volume = make_volume(tmp)
+        volume[1024 + 96] |= 4  # ext4 needs_recovery
+        card = Card(volume, False)
+        exercise(tmp, Path(sys.argv[1]).read_bytes(), Path(sys.argv[2]).read_bytes(), True, card)
+        assert card.app_blocks == {2}
+        print("Dirty plan filesystem returned to bootloader after the superblock")
         for mode in (False, True):
             for cmd in (8, 17):
                 for lost in (False, True):

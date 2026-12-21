@@ -85,6 +85,9 @@ endif
 
 PYTHON ?= python3
 host-test:
+ifneq ($(filter trial-model,$(FEATURES)),)
+	$(PYTHON) -B tests/k0try_vectors.py
+endif
 	$(PYTHON) -B -m unittest discover -s tests -p test_k0br.py
 	$(CARGO) test --locked --lib --tests --no-default-features --features "$(FEATURES)"
 

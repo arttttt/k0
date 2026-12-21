@@ -61,17 +61,20 @@ following hold. They are checked before the pair is read and again
 before a record is written.
 
 - `N - 2048` is greater than 2.
-- Sector `N - 2048`, counted from the start of the disk, is a multiple
-  of 8. The tail therefore starts on a 4096-byte boundary.
+- The absolute sector `partition_start + N - 2048` is a multiple of 8.
+  The tail therefore starts on a 4096-byte boundary.
 - An ext4 filesystem starts with the partition and ends at or before
   sector `N - 2048`. The upper 32 bits of its block count are zero.
 - The filesystem passes the checks of the
   [ext4 reader](../src/fs/ext4.rs). Among other things it is marked
   clean and needs no journal replay.
 
-Otherwise automatic accounting is unavailable and the working kit is
-selected. Only a mode 2 plan uses the records. A mode 2 plan with an
-attempt limit other than 1 gets the same result.
+Only a mode 2 plan uses the records. If the plan is readable but the
+tail is unusable or the attempt limit differs from 1, k0 skips the
+trial and verifies working. If the filesystem needs journal recovery,
+k0 cannot read the plan or either kit. It follows the configured
+[recovery path](boot-plan.md#release-and-installation) before reading
+the records (K0BR v2 reason 10, v1 reason 2 on embedded handoff).
 
 #### Record layout
 

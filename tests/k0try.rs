@@ -175,11 +175,15 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 /// Both GPT copies with one partition from START to `end`.
 fn table(bytes: &mut [u8], end: u32) {
+    table_at(bytes, START, end);
+}
+
+fn table_at(bytes: &mut [u8], first: u32, end: u32) {
     let other = (bytes.len() / 512) as u32 - 1;
     let mut entry = [0; 128];
     entry[0] = 1;
     entry[16] = 2;
-    entry[32..36].copy_from_slice(&START.to_le_bytes());
+    entry[32..36].copy_from_slice(&first.to_le_bytes());
     entry[40..44].copy_from_slice(&end.to_le_bytes());
     entry[56..62].copy_from_slice(b"A\0P\0P\0");
     for (here, peer, table) in [(1, other, 2), (other, 1, other - 1)] {
@@ -475,9 +479,35 @@ fn the_tail_must_stay_outside_the_filesystem() {
 }
 
 #[test]
+fn the_tail_alignment_is_absolute() {
+    let mut disk = disk();
+    let first = START + 1;
+    let at = Disk::range(first).start;
+    disk.bytes
+        .copy_within(Disk::range(START).start..Disk::range(END).end, at);
+    table_at(&mut disk.bytes, first, END + 1);
+    // The relative offsets are aligned, but the physical sectors are not.
+    assert_eq!(inspect(&mut disk), UNAVAILABLE);
+    // Extend the partition up to the next absolute 4 KiB boundary.
+    let end = END + SPARE;
+    table_at(&mut disk.bytes, first, end);
+    disk.put(A + SPARE, FRESH);
+    disk.put(B + SPARE, FRESH);
+    assert_eq!(inspect(&mut disk), Seen::Pending(PERIOD_MS));
+    assert!(disk.events.is_empty());
+}
+
+#[test]
 fn a_failed_read_during_the_debit_never_arms() {
     let clean = disk();
     let signed = signed();
+    let mut reference = clean.with(None);
+    assert_eq!(
+        debit(&mut reference, &signed),
+        (Ok(Some(plan::Commit::Armed)), true)
+    );
+    // Only the final A and B readback follows the write and flush.
+    let readback = reference.reads - 2;
     for number in 0.. {
         let mut disk = clean.with(Some(Fault::Read(number)));
         let (result, armed) = debit(&mut disk, &signed);
@@ -488,6 +518,13 @@ fn a_failed_read_during_the_debit_never_arms() {
             break;
         }
         assert!(!armed, "read {number}");
+        if number < readback {
+            assert!(disk.events.is_empty(), "write before read {number}");
+            assert!(disk.bytes == clean.bytes);
+        } else {
+            assert_eq!(disk.events, [Some(B), None]);
+            assert_eq!(disk.sector(B), SPENT);
+        }
         only_changed(&clean, &disk, B);
         assert_ne!(restart(&disk), UNAVAILABLE, "read {number}");
     }
