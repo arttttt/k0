@@ -35,13 +35,33 @@ def expand(tmp, key, kit):
     return image
 
 
-class ExpiringCard(Card):
+class Narrow(Card):
+    """Single-line legacy path at /8 or /128, including session teardown."""
+
+    def __init__(self, disk, slow=False):
+        super().__init__(disk, False)
+        struct.pack_into("<I", self.reg, 0x100, 0x0004d00d)
+        self.transfer_clock = 0x4007 if slow else 0x0407
+
+    def command(self, value):
+        super().command(value)
+        if value >> 24 == 9 and self.transfer_clock == 0x4007:
+            # CSD TRAN_SPEED = 4 x 100 kbit/s.
+            self.reg[0x1b] = 0x48
+
+    def check(self, trace=None):
+        assert self.bus == {(0, 0, self.transfer_clock)}
+        assert self.commands.count(0) == 2 and self.commands[-1] == 8
+        assert not self.irq and not self.fifo
+        assert self.word(0x2c) & 0xffff == 0x103
+        return self.reads
+
+
+class ExpiringCard(Narrow):
     """Advance the clock during hashing, after all section data is in RAM."""
 
     def __init__(self, disk, candidate):
-        super().__init__(disk, False)
-        struct.pack_into("<I", self.reg, 0x100, 0x0004d00d)
-        self.transfer_clock = 0x0407
+        super().__init__(disk)
         self.minimum = candidate * LIMIT // 512
         self.ticks = self.at_expiry = 0
 
@@ -84,8 +104,17 @@ def run(tmp, control, expire):
         assert card.bus == {(0, 0, 0x0407)} and card.commands[-1] == 8
         print(f"Expired hashing candidate {candidate}, {card.reads} sectors, {recovery}")
         return
+    # A slow link cannot accommodate even one maximum kit. Exercise the
+    # actual session clock and make sure no kit is opened in either mode.
+    single = encode(root, signer, 2, "APP", working.path)
+    for signed in (plan, single):
+        (root / "kernels/boot-plan.bin").write_bytes(signed)
+        slow = Narrow(make_volume(tmp, sectors=131072), slow=True)
+        storage_recovery.exercise(tmp, control, payload, False, slow, signed)
+        assert slow.reads < 128 and slow.bus == {(0, 0, 0x4007)}
+        print(f"/128 mode {signed[16]} stopped before kit reads", flush=True)
     read = normal_boot.exercise(tmp, tmp, image, disk, "valid", None, split=True,
-                                full=True, result=boot_result(plan, 1, 4, kernel))
+                                full=True, result=boot_result(plan, 1, 4, kernel), model=Narrow(disk))
     assert len(read) >= 2 * LIMIT // 4096
     print("Both 20 MiB kits read, trial rejected and working selected")
 

@@ -82,8 +82,9 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
     #[cfg(feature = "sd")]
     pub(super) fn sd_clock(&mut self, max_hz: u32) -> Result<(), Error> {
         let clock = self.slot.clock(max_hz).ok_or(Error::NotReady)?;
+        let hz = clock.hz;
         self.program_clock(clock, false)?;
-        self.sd_hz = Some(clock.hz);
+        self.sd_hz = Some(hz);
         self.status.fast = true;
         Ok(())
     }
