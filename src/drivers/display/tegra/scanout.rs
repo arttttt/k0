@@ -29,18 +29,14 @@ struct Window {
 pub struct Scanout<'a> {
     original: Window,
     visible: Window,
+    fullscreen: Option<u32>,
     _frame: Frame<'a>,
 }
 
 impl Scanout<'_> {
-    /// A cropped boot logo is not a full, linear scanout.
-    pub fn fullscreen_address(&self, resolution: super::Resolution) -> Option<u32> {
-        let width = u32::from(resolution.width);
-        let height = u32::from(resolution.height);
-        (self.visible.position == 0
-            && self.visible.size == (height << 16 | width)
-            && self.visible.stride == width * 4)
-            .then_some(self.visible.address)
+    /// Only a complete, verified linear surface can be passed to another owner.
+    pub fn fullscreen_address(&self) -> Option<u32> {
+        self.fullscreen
     }
 }
 
@@ -171,7 +167,12 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
             logo.program(dc);
             if commit(dc, self.timer, GENERAL_AND_A) && logo.matches(dc) {
                 result.stage = 2;
+                // Confirm the complete hardware layout at the frame boundary.
+                // Keep the DMA loan for normal retirement even if this fails.
+                let fullscreen = (logo.size == self.mode && self.adopt(logo.address) == Some(logo))
+                    .then_some(logo.address);
                 live = Some(Scanout {
+                    fullscreen,
                     original,
                     visible: logo,
                     _frame: frame,
@@ -202,15 +203,6 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         }
         result.restored = self.restore(live.original);
         dc.write(HEADER, header);
-    }
-
-    /// Recheck both banks, sibling windows and the linear RGBA format
-    /// after storage. Adoption also rejects pending updates.
-    pub fn confirms(&mut self, live: &Scanout<'_>) -> bool {
-        let header = self.io.read(HEADER);
-        let observed = self.adopt(live.visible.address);
-        self.io.write(HEADER, header);
-        observed == Some(live.visible)
     }
 
     /// Retire the borrowed window in a single frame-boundary update.

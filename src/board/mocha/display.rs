@@ -50,11 +50,8 @@ pub(super) fn run<'a>(
         #[cfg(feature = "logo")]
         if request == DisplayRequest::Logo && dsi {
             use super::logo::{Mode, show};
-            let mode = if release {
-                Mode::Boot {
-                    held,
-                    fullscreen: verification.is_some_and(|request| request.signed_plan),
-                }
+            let mode = if let Some(boot) = verification {
+                Mode::Boot(held, crate::board::logo::Area::for_boot(boot))
             } else {
                 Mode::Probe(trace.as_deref_mut().ok_or(Error::Tree)?)
             };
@@ -92,24 +89,15 @@ pub(super) fn run<'a>(
 }
 
 #[cfg(all(feature = "logo", feature = "storage"))]
-pub(super) fn finish(
+pub(super) fn retire(
     clocks: &mut Clocks,
     timer: &impl Timer,
     live: Scanout<'_>,
-    #[cfg(feature = "split")] keep: bool,
 ) -> Result<(), Error> {
-    let ready = clocks.with_display(timer, |io, dsi, _soc| {
-        if !dsi {
-            return false;
-        }
-        #[cfg(feature = "split")]
-        if keep {
-            return _soc.display_translation()[2] == 0
-                && Display::new(io, timer, RESOLUTION).confirms(&live);
-        }
-        Display::new(io, timer, RESOLUTION).retire(live)
+    let stopped = clocks.with_display(timer, |io, dsi, _| {
+        dsi && Display::new(io, timer, RESOLUTION).retire(live)
     });
-    if matches!(ready, Ok(true)) {
+    if matches!(stopped, Ok(true)) {
         Ok(())
     } else {
         Err(Error::Scanout)

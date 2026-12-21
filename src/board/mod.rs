@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "logo")]
+mod logo;
+
 #[cfg(feature = "mocha")]
 mod mocha;
 #[cfg(feature = "mocha")]

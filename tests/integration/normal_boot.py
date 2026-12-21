@@ -59,6 +59,7 @@ def check_entry(payload):
 
 
 PANEL_WIDTH, PANEL_HEIGHT = 1536, 2048
+WINDOW_OPTIONS, COLOR_DEPTH, LINE_STRIDE, START_ADDR = 0x700, 0x703, 0x70a, 0x800
 PANEL_STRIDE = PANEL_WIDTH * 4
 PANEL_BASE = logo.STAGING_END - PANEL_STRIDE * PANEL_HEIGHT
 
@@ -79,10 +80,11 @@ class BootDisplay(logo.Head):
     def __init__(self, case, frame):
         super().__init__(case, frame)
         if len(frame) == PANEL_STRIDE * PANEL_HEIGHT:
-            self.logo = self.initial | {(logo.A, 0x70a): PANEL_STRIDE,
-                                        (logo.A, 0x800): PANEL_BASE}
-        self.final = self.initial | {(logo.A, 0x700): 0}
+            self.logo = self.initial | {(logo.A, LINE_STRIDE): PANEL_STRIDE,
+                                        (logo.A, START_ADDR): PANEL_BASE}
+        self.final = self.initial | {(logo.A, WINDOW_OPTIONS): 0}
 
+        self.unconfirmed = False
         self.reset = []
         self.reg.update({recovery.PMC: 0, recovery.PMC + 0x50: 0})
 
@@ -96,6 +98,10 @@ class BootDisplay(logo.Head):
 
     # Use the card's finer timer tick outside a DC commit.
     def read(self, cpu, off, size, base):
+        if self.unconfirmed and self.shown and base == logo.DC and off == 4 * COLOR_DEPTH:
+            # One unreadable format register when qualifying the full frame.
+            self.unconfirmed = False
+            return 0xffffffff
         if base == logo.TIMER and (self.shown or self.case == "inactive") and not self.pending:
             self.now += 5
             return (0xffff0000 + self.now) & 0xffffffff
@@ -138,8 +144,9 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if frame is not None:
         sctlr = (15, 0, 0, 1, 0, 0, 0)
         cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
-        initial = "live" if display_case == "lost-clock" else display_case
+        initial = "live" if display_case in ("lost-clock", "unconfirmed") else display_case
         head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame)
+        head.unconfirmed = display_case == "unconfirmed"
         head.reg[logo.CAR + 0x10] |= 1 << 15
         # The display model supplies a locked PLLP. SDMMC4 now samples
         # its drive group and pinmux. Unrouted inputs forbid fast timings.
@@ -212,7 +219,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         print(f"{case}: {display_case}, no Linux entry, recovery={bool(head.reset)}")
         return
     if frame is not None:
-        assert not head.reset
+        assert not head.reset and not head.unconfirmed
     if frame is not None and display_case == "inactive":
         assert not head.commits and head.capture is None and head.active == head.initial
         assert head.shadow == head.initial and card.commands
@@ -221,7 +228,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         assert head.capture == frame and cpu.mem_read(address, len(frame)) == frame
         assert head.active == head.shadow == head.logo and len(head.commits) == 1
         assert (head.access, head.header) == (0, logo.C) and not head.pending
-        assert head.gates == [0x320, 0x324] * 2
+        assert head.gates == [0x320, 0x324]
     elif frame is not None:
         assert head.capture == frame and head.gates == [0x320, 0x324] * 2
         assert head.shadow == head.final and (head.access, head.header) == (0, logo.C)

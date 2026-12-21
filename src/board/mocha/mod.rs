@@ -181,13 +181,14 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 }
                 #[cfg(feature = "logo")]
                 if let Some(live) = held {
-                    display::finish(
-                        &mut clocks,
-                        &timer,
-                        live,
-                        #[cfg(feature = "split")]
-                        matches!(&destination,Destination::Release(target) if target.keeps_frame),
-                    )?;
+                    #[cfg(feature = "split")]
+                    let published =
+                        matches!(&destination, Destination::Release(target) if target.keeps_frame);
+                    #[cfg(not(feature = "split"))]
+                    let published = false;
+                    if !published {
+                        display::retire(&mut clocks, &timer, live)?;
+                    }
                 }
                 #[cfg(feature = "split")]
                 if let (Destination::Embedded, Some(out)) = (&destination, output) {

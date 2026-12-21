@@ -60,7 +60,7 @@ def run(tmp, control, trees=None):
     path.write_bytes(selected)
     disk = release.make_volume(tmp, sectors=131072)
     result = v2_result(boot_result(selected, 2, 0, kernel))
-    for display in ("live", "inactive"):
+    for display in ("live", "inactive", "unconfirmed"):
         normal_boot.exercise(tmp, pair, candidate, disk, "valid", frame, split=True,
                              full=True, result=result, display_case=display,
                              keep_frame=display == "live")

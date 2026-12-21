@@ -1,18 +1,14 @@
 //! Adopt only the linear boot window observed on Mocha's firmware path.
-use crate::hardware::EntryMemory;
+use crate::{board::logo::Area, hardware::EntryMemory};
 use k0::{
     boot::Error,
     drivers::{
         Registers, Timer,
-        display::{
-            Band, Frame,
-            tegra::{Display, Scanout},
-        },
+        display::tegra::{Display, Scanout},
     },
     probe::Trace,
 };
 
-const WIDTH: u16 = 512;
 #[cfg(feature = "split")]
 pub(super) fn framebuffer(live: &Scanout<'_>) -> Option<k0::linux::framebuffer::Framebuffer> {
     use k0::linux::framebuffer::{Controller, Framebuffer};
@@ -22,27 +18,15 @@ pub(super) fn framebuffer(live: &Scanout<'_>) -> Option<k0::linux::framebuffer::
             path: "/host1x@50000000/dc@54200000",
             compatible: "nvidia,tegra124-dc",
         },
-        address: live.fullscreen_address(mode)?,
+        address: live.fullscreen_address()?,
         width: mode.width,
         height: mode.height,
     })
 }
-const SCREEN_HEIGHT: u16 = super::RESOLUTION.height;
-const LOGO_HEIGHT: u16 = 256;
-const VERSION_HEIGHT: u16 = 64;
-const BOTTOM_MARGIN: u16 = 64;
-const VERSION: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/version.rle"));
-const TOP: u16 = (SCREEN_HEIGHT - LOGO_HEIGHT) / 2;
-const HEIGHT: u16 = SCREEN_HEIGHT - BOTTOM_MARGIN - TOP;
-const BLACK: u32 = u32::from_ne_bytes([0, 0, 0, 255]);
-const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rle"));
 
 pub(super) enum Mode<'call, 'trace, 'ram> {
     Probe(&'call mut Trace<'trace>),
-    Boot {
-        held: &'call mut Option<Scanout<'ram>>,
-        fullscreen: bool,
-    },
+    Boot(&'call mut Option<Scanout<'ram>>, Area),
 }
 
 pub(super) fn show<'a, R: Registers, T: Timer>(
@@ -59,37 +43,20 @@ pub(super) fn show<'a, R: Registers, T: Timer>(
     if translation[2] != 0 {
         return Ok(0);
     }
-    let (width, height, top) = if matches!(
-        mode,
-        Mode::Boot {
-            fullscreen: true,
-            ..
-        }
-    ) {
-        (super::RESOLUTION.width, SCREEN_HEIGHT, 0)
-    } else {
-        (WIDTH, HEIGHT, TOP)
+    let area = match mode {
+        Mode::Probe(_) => Area::Compact,
+        Mode::Boot(_, area) => area,
     };
-    let (mut report, live) = display.present(super::memory::FRAMEBUFFER.start, top, || {
-        let bands = [
-            Band {
-                top: TOP - top,
-                height: LOGO_HEIGHT,
-                runs: LOGO,
-            },
-            Band {
-                top: SCREEN_HEIGHT - BOTTOM_MARGIN - VERSION_HEIGHT - top,
-                height: VERSION_HEIGHT,
-                runs: VERSION,
-            },
-        ];
-        let surface = ram.scanout_words(u32::from(width) * u32::from(height), BLACK)?;
-        Frame::centered(width, height, WIDTH, &bands, BLACK, surface)
+    let Some(layout) = area.layout(super::RESOLUTION.width, super::RESOLUTION.height) else {
+        return Ok(0);
+    };
+    let (mut report, live) = display.present(super::memory::FRAMEBUFFER.start, layout.top, || {
+        layout.render(|count, fill| ram.scanout_words(count, fill))
     });
     if let Some(live) = live {
         match mode {
             Mode::Probe(_) => display.probe(live, &mut report),
-            Mode::Boot { held, .. } => {
+            Mode::Boot(held, _) => {
                 *held = Some(live);
                 return Ok(report.stage);
             }
