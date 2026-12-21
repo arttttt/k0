@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 
 from arm_handoff import check_embedded
+from ram_pair import overlay, signed_request
 
 
 def run(package, kernel, output, error=None):
@@ -42,7 +43,12 @@ def check(directory, package, kernel, tree, linked):
     run(package, kernel, output, "output already exists")
     assert output.read_bytes() == payload
     print("Direct link matches packaged payload byte for byte")
-    check_embedded(payload, info["size"], tree)
+    rejected = []
+    if "boot_report" in info:
+        # A stale outer DTB must fail before peripheral access or either handoff.
+        obsolete_report_bytes = 128
+        rejected.append(overlay(tree, signed_request(obsolete_report_bytes)))
+    check_embedded(payload, info["size"], tree, rejected_trees=rejected)
 
     other = directory / "another.bin"
     source = directory / "zImage"

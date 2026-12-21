@@ -48,7 +48,7 @@ def exercise(payload, prefix, tree, expected, base, dtb, *, accepted=True, perip
         assert cpu.reg_read(UC_ARM_REG_R2) == dtb
 
 
-def check_embedded(payload, prefix, tree):
+def check_embedded(payload, prefix, tree, *, rejected_trees=()):
     """Run with the tree above and below the payload and no peripheral mappings."""
     for base, dtb in ((0x80a00000, 0x82000000), (0x81000000, 0x80100000)):
         exercise(payload, prefix, tree, tree, base, dtb, peripherals=False)
@@ -56,8 +56,9 @@ def check_embedded(payload, prefix, tree):
         bad = payload[:magic] + bytes(4) + payload[magic + 4:]
         exercise(bad, prefix, tree, tree, base, dtb, accepted=False, peripherals=False)
         invalid_tree = bytes(4) + tree[4:]
-        exercise(payload, prefix, invalid_tree, invalid_tree, base, dtb,
-                 accepted=False, peripherals=False)
+        for rejected in (invalid_tree, *rejected_trees):
+            exercise(payload, prefix, rejected, rejected, base, dtb,
+                     accepted=False, peripherals=False)
     print("Embedded boot, invalid kernel and invalid tree checked without MMIO at two addresses")
 
 

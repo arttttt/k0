@@ -671,7 +671,11 @@ fn report_v2_preserves_requested_storage_on_fallback() {
         assert_eq!(&report[128..130], &[medium, 4]);
         assert_eq!(&report[130..134], b"OS-B");
         assert!(report[134..].iter().all(|&b| b == 0));
-        for bad in [&[0; RESULT_SIZE - 1][..], &[0; RESULT_SIZE + 1], &[1; RESULT_SIZE]] {
+        for bad in [
+            &[0; RESULT_SIZE - 1][..],
+            &[0; RESULT_SIZE + 1],
+            &[1; RESULT_SIZE],
+        ] {
             props[4].1 = bad;
             assert!(parse(&mut tree(&props)).is_err());
         }

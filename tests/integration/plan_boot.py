@@ -8,7 +8,7 @@ from unittest.mock import patch
 from kit_choice import extents, sign
 import normal_boot
 from probe_image import unpack
-from ram_pair import overlay, repack
+from ram_pair import overlay, repack, signed_request
 import release
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -35,8 +35,7 @@ def boot_result(plan, role, reason, embedded, dev=False, *, label="APP", medium=
     return bytes(out)
 
 
-REQUEST = ('k0,signed-plan; k0,boot-source = "APP", "/kernels/boot-plan.bin"; k0,handoff = <2>;'
-           + 'k0,boot-result = [' + '00 ' * REPORT_BYTES + '];')
+REQUEST = signed_request(REPORT_BYTES)
 
 
 def check_plans(tmp, control, key, working, trial):

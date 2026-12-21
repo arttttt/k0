@@ -9,6 +9,11 @@ import tempfile
 from probe_image import unpack
 
 
+def signed_request(report_bytes):
+    return ('k0,signed-plan; k0,boot-source = "APP", "/kernels/boot-plan.bin"; k0,handoff = <2>;'
+            + 'k0,boot-result = [' + '00 ' * report_bytes + '];')
+
+
 def overlay(tree, properties):
     source = '/dts-v1/; /plugin/; &{/chosen} {' + properties + '};'
     with tempfile.TemporaryDirectory() as work:
