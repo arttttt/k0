@@ -51,21 +51,21 @@ pub fn compatible(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> bool {
 
 #[cfg(all(feature = "logo", feature = "split"))]
 pub(super) fn display(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> Option<u32> {
-    const DC0: &[&[u8]] = &[b"host1x@50000000", b"dc@54200000"];
     let mut requested = None;
     let mut handle = None;
     let mut controller = false;
     let mut compatible = false;
     let mut enabled = None;
     let valid = chosen::inspect_with_stdout(tree, stdout, |path, item| {
+        let dc0 = matches!(path, [b"host1x@50000000", b"dc@54200000"]);
         let Item::Property(name, value) = item else {
-            if path == DC0 {
+            if dc0 {
                 return !core::mem::replace(&mut controller, true);
             }
             return true;
         };
-        match (path, name) {
-            ([], b"k0,framebuffer-handoff-v1") => {
+        match (dc0, name) {
+            (_, b"k0,framebuffer-handoff-v1") if path.is_empty() => {
                 if value.len() != 4 || requested.is_some() {
                     return false;
                 }
@@ -74,20 +74,20 @@ pub(super) fn display(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> Option<u
             (_, b"compatible") if value.split(|b| *b == 0).any(|s| s == b"simple-framebuffer") => {
                 return false;
             }
-            (DC0, b"compatible") => {
+            (true, b"compatible") => {
                 if compatible || value != b"nvidia,tegra124-dc\0" {
                     return false;
                 }
                 compatible = true;
             }
-            (DC0, b"status")
+            (true, b"status")
                 if enabled
                     .replace(matches!(value, b"okay\0" | b"ok\0"))
                     .is_some() =>
             {
                 return false;
             }
-            (DC0, b"phandle") => {
+            (true, b"phandle") => {
                 if value.len() != 4 || handle.is_some() {
                     return false;
                 }
