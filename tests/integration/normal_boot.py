@@ -58,11 +58,29 @@ def check_entry(payload):
     assert cpu.reg_read(UC_ARM_REG_PC) == stop
 
 
+PANEL_WIDTH, PANEL_HEIGHT = 1536, 2048
+PANEL_STRIDE = PANEL_WIDTH * 4
+PANEL_BASE = logo.STAGING_END - PANEL_STRIDE * PANEL_HEIGHT
+
+
+def full_screen(frame):
+    assert len(frame) == logo.LENGTH
+    black = b"\0\0\0\xff"
+    screen = bytearray(black * (PANEL_WIDTH * PANEL_HEIGHT))
+    for row in range(1088):
+        at = (896 + row) * PANEL_STRIDE + 512 * 4
+        screen[at:at+2048] = frame[row*2048:(row+1)*2048]
+    return bytes(screen)
+
+
 class BootDisplay(logo.Head):
-    """The logo stays active across card access, then A is disabled."""
+    """Keep the logo across storage and check the final ownership decision."""
 
     def __init__(self, case, frame):
         super().__init__(case, frame)
+        if len(frame) == PANEL_STRIDE * PANEL_HEIGHT:
+            self.logo = self.initial | {(logo.A, 0x70a): PANEL_STRIDE,
+                                        (logo.A, 0x800): PANEL_BASE}
         self.final = self.initial | {(logo.A, 0x700): 0}
 
         self.reset = []
@@ -85,7 +103,7 @@ class BootDisplay(logo.Head):
 
 
 def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
-             result=None, fault_block=None, label="APP", display_case="live", model=None):
+             result=None, fault_block=None, label="APP", display_case="live", model=None, keep_frame=False):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     if marked or case == "valid":
@@ -102,12 +120,18 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     card = model if model is not None else release.Card(disk, case == "io", fault_block, label=label)
     halted = case == "stuck-restore"
+    fullscreen = frame is not None and on_disk
+    if fullscreen:
+        frame = full_screen(frame)
+    address = PANEL_BASE if fullscreen else logo.ADDRESS
 
     def write(cpu, off, size, value, data):
         if frame is not None and display_case != "inactive" and off == 0x60c:
             assert head.active == head.logo
             if not card.commands:
                 assert head.now - head.shown < 100_000
+                if display_case == "late-asid":
+                    head.reg[logo.MC + 0x240] = 1 << 31
                 if display_case == "lost-clock":
                     head.reg[logo.CAR + 0x10] &= ~logo.DISP1
         card.write(cpu, off, size, value, data)
@@ -116,7 +140,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if frame is not None:
         sctlr = (15, 0, 0, 1, 0, 0, 0)
         cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
-        initial = "live" if display_case == "lost-clock" else display_case
+        initial = "live" if display_case in ("lost-clock", "late-asid") else display_case
         head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame)
         head.reg[logo.CAR + 0x10] |= 1 << 15
         # The display model supplies a locked PLLP. SDMMC4 now samples
@@ -143,11 +167,12 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         if base == USB_INITRD or (base == IN_TREE and not marked and (result is None or case == 'valid')):
             cpu.mem_protect(base, size, UC_PROT_READ)
     _, dt, end = release.destinations(image)
-    cpu.mem_map(KERNEL, end - KERNEL)
+    # A signed plan can prepare an alternate DT in an independent page-aligned slot.
+    cpu.mem_map(KERNEL, end - KERNEL + (end - dt if fullscreen else 0))
     if not split:
         cpu.mem_map(SCRATCH, logo.STAGING_END - SCRATCH)
     elif frame is not None:
-        cpu.mem_map(logo.ADDRESS, logo.LENGTH)
+        cpu.mem_map(address, len(frame))
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)
     cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
     embedded = BASE + len(payload) - len(kernel)
@@ -179,7 +204,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     assert cpu.mem_read(embedded, len(kernel)) == kernel
     pc = cpu.reg_read(UC_ARM_REG_PC)
     if frame is not None and (display_case == "lost-clock" or case == "recovery"):
-        assert head.capture == frame and cpu.mem_read(logo.ADDRESS, len(frame)) == frame
+        assert head.capture == frame and cpu.mem_read(address, len(frame)) == frame
         assert head.active == head.shadow == head.logo and len(head.commits) == 1
         assert pc == stop and card.commands
         if case == "recovery":
@@ -194,10 +219,16 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if frame is not None and display_case == "inactive":
         assert not head.commits and head.capture is None and head.active == head.initial
         assert head.shadow == head.initial and card.commands
+    elif keep_frame:
+        assert fullscreen and pc == KERNEL
+        assert head.capture == frame and cpu.mem_read(address, len(frame)) == frame
+        assert head.active == head.shadow == head.logo and len(head.commits) == 1
+        assert (head.access, head.header) == (0, logo.C) and not head.pending
+        assert head.gates == [0x320, 0x324] * 2
     elif frame is not None:
         assert head.capture == frame and head.gates == [0x320, 0x324] * 2
         assert head.shadow == head.final and (head.access, head.header) == (0, logo.C)
-        assert cpu.mem_read(logo.ADDRESS, len(frame)) == frame
+        assert cpu.mem_read(address, len(frame)) == frame
         assert len(head.commits) == (3 if case in logo.TIMEOUTS else 2)
         if halted:
             assert pc == stop and head.active == head.logo and card.commands
@@ -207,7 +238,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     direct = case in ("valid", "retry-restore")
     assert pc == (KERNEL if direct else embedded), (case, hex(pc))
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
-    assert cpu.reg_read(UC_ARM_REG_R2) == (dt if direct else IN_TREE)
+    final_tree = cpu.reg_read(UC_ARM_REG_R2)
+    assert final_tree == (end if keep_frame else dt if direct else IN_TREE), hex(final_tree)
     if case == "bad-firmware":
         assert not card.commands and not card.reads
         return set()
@@ -215,6 +247,12 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
                               release.PLATFORM, full=full, result=result)
+        if fullscreen:
+            plain = (tmp / "out.dtb").read_bytes()
+            assert b"framebuffer@" not in plain and b"simple-framebuffer" not in plain
+            if keep_frame:
+                from framebuffer import check_output
+                check_output(cpu, tmp, final_tree, plain, result)
     mode = "marked" if marked else "read-only DTB"
     if result is not None and not direct:
         mode = "embedded with K0BR"

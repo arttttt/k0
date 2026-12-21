@@ -79,14 +79,14 @@ class Head:
         self.active, self.armed, self.pending = self.armed, None, 0
         if self.active == self.logo:
             self.shown = self.now
-            self.capture = bytes(cpu.mem_read(self.active[A, 0x800], LENGTH))
+            self.capture = bytes(cpu.mem_read(self.active[A, 0x800], len(self.raw)))
             assert self.capture == self.raw
         else:
             assert self.active == self.final
             if self.shown is not None:
                 if self.final == self.initial:
                     assert self.now - self.shown >= 3_000_000
-                assert cpu.mem_read(ADDRESS, LENGTH) == self.capture
+                assert cpu.mem_read(self.logo[A, 0x800], len(self.raw)) == self.capture
 
     def key(self, reg):
         return (self.header, reg) if reg >= 0x700 else reg

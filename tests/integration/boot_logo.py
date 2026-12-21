@@ -7,6 +7,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+import framebuffer
 import logo
 import normal_boot
 from kit_choice import ROOT
@@ -51,6 +52,20 @@ def run(tmp, control):
         disk = release.make_volume(tmp, sectors=131072)
         normal_boot.exercise(tmp, pair, working.image, disk, case, frame, split=True,
                              full=True, result=v2_result(boot_result(signed, role, reason, kernel)))
+
+    # Re-sign only the trial DT. A failed trial must never enable scanout
+    # for the unmarked working kit chosen below.
+    candidate = framebuffer.opt_in(tmp, key, trial)
+    selected = encode(root, key, 2, "APP", working.path, trial.path)
+    path.write_bytes(selected)
+    disk = release.make_volume(tmp, sectors=131072)
+    result = v2_result(boot_result(selected, 2, 0, kernel))
+    for display in ("live", "inactive", "late-asid"):
+        normal_boot.exercise(tmp, pair, candidate, disk, "valid", frame, split=True,
+                             full=True, result=result, display_case=display,
+                             keep_frame=display == "live")
+    path.unlink()
+    disk = release.make_volume(tmp, sectors=131072)
 
     # No plan. Losing DC access must stop Linux but never suppress a requested reset.
     normal_boot.exercise(tmp, pair, working.image, disk, "bad-plan", frame, split=True,

@@ -112,7 +112,7 @@ mod framebuffer {
             names.len() as u32,
             strings - 56,
         ];
-        for (out, v) in blob.chunks_exact_mut(4).zip(words) {
+        for (out, v) in blob.as_chunks_mut::<4>().0.iter_mut().zip(words) {
             out.copy_from_slice(&v.to_be_bytes());
         }
         blob
