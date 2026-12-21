@@ -197,6 +197,7 @@ fn configured_bulk_pair_recovers_after_a_bus_reset() {
     );
     assert_eq!(&ep.output, b"OKAYk0");
     download(&mut device, &mut ep);
+    ep.stop().unwrap();
     device.reset(Speed::High);
     enumerate(&mut device, &mut ep);
     assert_eq!(transfer(&mut device, &mut ep, b"boot"), Ok(Step::Done));
@@ -256,6 +257,7 @@ fn lost_control_status_or_bulk_ack_revokes_boot() {
         } else {
             ep.lost = true;
             assert_eq!(transfer(&mut dev, &mut ep, b"boot"), Err(Failure::Port(())));
+            ep.stop().unwrap();
             ep.lost = false;
         }
         assert_eq!(

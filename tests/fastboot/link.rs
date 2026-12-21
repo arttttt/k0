@@ -36,6 +36,9 @@ struct Host {
     prime: usize,
     input: RefCell<Option<Vec<u8>>>,
     output: RefCell<Vec<u8>>,
+    delay_in: Cell<u32>,
+    queued_in: Cell<bool>,
+    reset_at_stop: Cell<bool>,
     reset_on: Cell<u32>,
     setup_on: Cell<u32>,
     on_flush: Cell<bool>,
@@ -79,6 +82,9 @@ impl Host {
             prime,
             input: RefCell::default(),
             output: RefCell::default(),
+            delay_in: Cell::default(),
+            queued_in: Cell::default(),
+            reset_at_stop: Cell::default(),
             reset_on: Cell::default(),
             setup_on: Cell::default(),
             on_flush: Cell::default(),
@@ -113,6 +119,10 @@ impl Host {
         if self.setup_on.get() == mask {
             self.setup_on.set(0);
             self.setup(GET_CONFIGURATION);
+        }
+        if mask == BULK_IN && self.delay_in.get() > 0 {
+            self.queued_in.set(true);
+            return;
         }
         if self.on_flush.get() && mask == BULK_OUT {
             self.reg(self.prime + 8).set(mask);
@@ -150,6 +160,14 @@ impl Host {
 struct Bank<'a>(&'a Host);
 impl Registers for Bank<'_> {
     fn read(&self, off: usize) -> u32 {
+        if off == self.0.prime + 12 && self.0.queued_in.get() {
+            let left = self.0.delay_in.get() - 1;
+            self.0.delay_in.set(left);
+            if left == 0 {
+                self.0.queued_in.set(false);
+                self.0.prime(BULK_IN);
+            }
+        }
         self.0.reg(off).get()
     }
     fn write(&self, off: usize, value: u32) {
@@ -163,6 +181,13 @@ impl Registers for Bank<'_> {
         } else if [STATUS, host.prime - 4, host.prime + 12].contains(&off) {
             host.reg(off).set(self.read(off) & !value);
         } else if off == host.prime + 4 {
+            if value & BULK_IN != 0 {
+                host.queued_in.set(false);
+                if host.reset_at_stop.replace(false) {
+                    host.reg(STATUS).set(RESET | PORT_CHANGE);
+                    host.reg(ADDRESS).set(0);
+                }
+            }
             host.reg(host.prime + 8)
                 .set(host.reg(host.prime + 8).get() & !value);
             if value == BULK_OUT && host.on_flush.replace(false) {
@@ -250,6 +275,8 @@ fn enumeration_download_and_reset_share_the_same_dma_page() {
                 host.input.replace(Some(b"test".to_vec()));
                 host.on_flush.set(true);
                 host.setup_on.set(BULK_IN);
+                // One model read per 100 ms wait. The reply takes three waits.
+                host.delay_in.set(3);
                 assert_eq!(service(), Ok(Step::Done));
                 assert_eq!(&*host.output.borrow(), b"OKAY");
                 assert_eq!(service(), Ok(Step::Done));
@@ -270,6 +297,27 @@ fn enumeration_download_and_reset_share_the_same_dma_page() {
             assert_eq!(host.reg(COMMAND).get(), 0);
         }
     }
+}
+
+#[test]
+fn reset_after_ack_revokes_the_action_without_a_second_stop() {
+    let host = Host::new(PRIME);
+    on_port(&host, Speed::High, |port| {
+        let profile = model_profile();
+        let mut ram = [0; 64];
+        let mut dev = profile.open(Speed::High, &mut ram).unwrap();
+        for setup in [ADDRESS_SEVEN, CONFIGURE] {
+            host.setup(setup);
+            assert_eq!(dev.poll(port, reject), Ok(Step::Done));
+        }
+        host.reset_at_stop.set(true);
+        host.input.replace(Some(b"continue".to_vec()));
+        assert_eq!(dev.poll(port, reject), Ok(Step::Done));
+        host.setup(ADDRESS_SEVEN);
+        assert_eq!(dev.poll(port, reject), Ok(Step::Done));
+        assert_eq!(host.reg(ADDRESS).get(), 7 << 25);
+    })
+    .unwrap();
 }
 
 #[test]
