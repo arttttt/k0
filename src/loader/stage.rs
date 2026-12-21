@@ -123,7 +123,7 @@ pub fn downloaded<'a>(
     if image.len() > LIMIT as usize {
         return None;
     }
-    let (buffers, command) = sections(image, &mut crate::storage::Bytes(image), reserve).ok()?;
+    let (buffers, command) = sections(image, &mut crate::storage::Bytes(image), reserve).ok()??;
     Some(Staged {
         buffers,
         command: android::Command::copy(command)?,

@@ -102,7 +102,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
         }
         let endpoints = Direction::In.bit() | Direction::Out.bit();
         if [PRIME, FLUSH, STATUS, COMPLETE]
-            .iter()
+            .into_iter()
             .any(|offset| regs.read(offset) & endpoints != 0)
         {
             return Err(Error::Busy);
@@ -125,7 +125,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
 
     fn idle(&self, bit: u32) -> bool {
         [PRIME, FLUSH, STATUS]
-            .iter()
+            .into_iter()
             .all(|offset| self.regs.read(offset) & bit == 0)
     }
 
@@ -149,7 +149,7 @@ impl<'a, R: Registers, T: Timer, Q: Queues> Controller<'a, R, T, Q> {
             || left > length
             || (dir == Direction::In && left != 0)
             || [PRIME, STATUS]
-                .iter()
+                .into_iter()
                 .any(|off| self.regs.read(off) & dir.bit() != 0)
         {
             return Err(Error::Transfer);

@@ -140,7 +140,7 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         self.regs.write(FLUSH, mask);
         if !self.timer.wait(|| {
             [PRIME, FLUSH, STATUS]
-                .iter()
+                .into_iter()
                 .all(|off| self.regs.read(off) & mask == 0)
         }) {
             self.ring.quarantine();
@@ -211,7 +211,7 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
             return Err(Error::Length);
         }
         if [PRIME, FLUSH, STATUS, COMPLETE]
-            .iter()
+            .into_iter()
             .any(|offset| self.regs.read(offset) & mask != 0)
         {
             return Err(Error::Busy);
@@ -240,7 +240,7 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         let token = self.ring.finish(Endpoint::Control, dir);
         if token & ((REMAINING << 16) | 0xff) != 0
             || [PRIME, STATUS]
-                .iter()
+                .into_iter()
                 .any(|off| self.regs.read(off) & mask != 0)
         {
             return Err(Error::Transfer);
@@ -328,7 +328,7 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
             Direction::Out.bit()
         };
         if [PRIME, FLUSH, STATUS, COMPLETE]
-            .iter()
+            .into_iter()
             .any(|off| self.regs.read(off) & busy != 0)
         {
             return Err(Error::Busy);

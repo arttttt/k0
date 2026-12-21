@@ -116,10 +116,6 @@ impl<'a, P: Page> Ring<'a, P> {
     pub(super) fn idle(&self) -> bool {
         !self.active.contains(&true)
     }
-    pub(super) fn cleared(&mut self) {
-        self.active.fill(false);
-        self.received = 0;
-    }
     /// Mark one lane idle after a confirmed flush.
     pub(super) fn retire(&mut self, ep: Endpoint, dir: Direction) {
         self.active[ep.index(dir)] = false;
