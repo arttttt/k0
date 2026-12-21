@@ -50,15 +50,15 @@ It constructs `Display` with the panel size of 1536 × 2048.
 | Which operation was requested? | [Board](../src/board/mocha/display.rs) | Dispatch the DTB request to inspection, colors or the optional logo. |
 | Can the controller use our scratch RAM? | [Logo](../src/board/mocha/logo.rs) and [entry](../src/hardware/entry.rs) | Check addressing and borrow a bounded buffer outside the live inputs. |
 | Can the current window be changed? | [Scanout](../src/drivers/display/tegra/scanout.rs) | Check both register banks and require a known linear window. Check the active window after presentation and after release. |
-| Can RAM be reused? | [Board](../src/board/mocha/display.rs) | Stop before Linux if the display might still be reading the buffer. |
+| Can RAM be reused? | [Board](../src/board/mocha/display.rs) | Reserve an accepted frame or confirm retirement before Linux entry. |
 
 The register borrow ends before HOST1X returns to its original state.
 The color check can run alongside SDMMC4. Window inspection, panel
 diagnostics and a standalone logo each skip storage. An explicit verified
-handoff can request a logo first. The frame occupies the last 2.125 MiB
-of staging RAM while storage uses the remaining space. After closing the
-card, k0 disables window A and checks that the controller has stopped
-reading the frame before handing RAM to Linux. A requested fastboot reset
+handoff can request a logo first. The [display contract](display.md#framebuffer-handoff)
+uses a full 12 MiB surface for a signed plan and a compact 2.125 MiB
+surface otherwise. The selected, compatible kit may take over the full
+surface. Other paths retire the boot window after closing the card. A requested fastboot reset
 after storage failure never enters Linux and skips that display step. A disabled head can skip
 presentation safely.
 [Panel diagnostics](../src/hardware/soc/tegra124/panel.rs) read the

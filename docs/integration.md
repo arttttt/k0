@@ -141,8 +141,24 @@ with the signed plan on the GPT partition named `APP`.
 
 Merge the properties into the existing `/chosen` node. Omit
 `k0,display` to leave the display alone. With a compatible live display,
-the logo stays visible during reads. Window A is disabled before Linux
-entry and the screen stays black until the next display owner draws.
+the logo stays visible during reads. By default k0 retires it before
+Linux entry. To keep it, a compatible kernel kit may include this
+property in the root of its own DT **before signing**.
+
+```dts
+/ {
+    k0,framebuffer-handoff-v1 = <&{/host1x@50000000/dc@54200000}>;
+};
+```
+
+Leave the input `/chosen` and `/reserved-memory` layout unchanged.
+The selected signed kit can receive a `simple-framebuffer` under
+`/chosen` and a matching `no-map` reservation. Check both output nodes,
+the display phandle and actual scanout before taking ownership. The
+Mocha surface starts at `0x87400000`, spans 12 MiB and uses 1536 × 2048
+`a8b8g8r8` pixels with a 6144-byte stride. Enable the property only after
+the kernel can preserve clocks, power and DMA mappings until its display
+driver takes over. Embedded fallback retains the ordinary boot path.
 
 The signed plan version selects the manifest in each kernel directory.
 K0PLAN v2 requires `kernel-manifest.bin`. K0PLAN v1 still requires

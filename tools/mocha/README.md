@@ -1037,8 +1037,9 @@ For a combined boot, build `MODULES="handoff logo"` and
 add `--logo` to the [verified boot command](#boot-without-diagnostics).
 This sets `k0,display = <3>`. An unavailable head skips the logo. On a
 supported head k0 reads the card with the logo visible, without a timed
-hold. Immediately before entering either kernel k0 disables window A and
-leaves the background black. Failure to confirm disable stops handoff.
+hold. A signed plan can [hand the frame to Linux](../../docs/display.md#framebuffer-handoff)
+with a compatible kit. Otherwise k0 disables window A and leaves the
+background black. Failure to confirm disable stops handoff.
 
 Omit `--no-probe` to package a second pair with release diagnostics.
 The release owns the shared trace slots. Slot 38 alone reports the logo
@@ -1050,8 +1051,8 @@ With the reference frame generated below, run both pairs through
 The test checks every card command while the logo is active. To exercise
 both ZIP and split handoff with a temporary test key and a plain v0
 control, set `K0_TEST_MANIFEST` and `K0_TEST_ARCHIVE` as for the split
-tests, pin `K0_VERSION`, then run
-`python3 -B tests/integration/boot_logo.py "$K0_CONTROL"`.
+tests, pin `K0_VERSION`, install `dtc`, `fdtget` and `fdtput`, then run
+`python3 -B tests/integration/boot_logo.py "$K0_CONTROL" --trees out/trees`.
 
 ### Standalone display probes
 

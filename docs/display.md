@@ -2,12 +2,50 @@
 
 [Boot with a logo](../tools/mocha/README.md#boot-logo) borrows a running
 display. On verified boot k0 shows the mark and version during storage
-access and verification. Immediately before Linux entry it disables window
-A, leaving a black background until the next display owner draws a frame.
-The panel stays powered at firmware timings. The standalone probe still
+access and verification. A compatible signed kit can take over the live
+frame. Otherwise k0 disables its window before Linux entry, leaving a black
+background. The panel stays powered at firmware timings. The standalone probe still
 holds the image for three seconds and restores the original window. The [entry probe](../tools/mocha/README.md#panel-state)
 records the inherited state. [Independent startup](#independent-panel-startup)
 currently runs only against register models.
+
+## Framebuffer handoff
+
+The [Linux editor](../src/linux/framebuffer.rs) accepts a confirmed linear
+RGBA surface and the port's controller path and compatible string. It
+reads the root property `k0,framebuffer-handoff-v1` from the selected,
+verified kit. The value must reference the enabled controller. Disabled
+ancestors, ambiguous handles, a conflicting framebuffer or reservation,
+or insufficient space leave the ordinary prepared tree intact.
+
+The editor adds a [simple-framebuffer](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/display/simple-framebuffer.yaml)
+under `/chosen` and a matching `no-map` region under `/reserved-memory`.
+Both edits are sized before either is applied. The tree keeps its original
+address, boot arguments, initrd range, report and console. The selection
+result carries the display decision with the kernel and tree. Discarding
+a candidate also discards its decision.
+
+On Mocha, the input property is
+`k0,framebuffer-handoff-v1 = <&{/host1x@50000000/dc@54200000}>;`.
+Use this **only** with a kernel that preserves scanout through DC and
+IOMMU attachment. The resulting `framebuffer@87400000` nodes cover
+`[0x87400000, 0x88000000)`. DC0 A reads 1536 × 2048 pixels at stride
+6144. RGBA bytes in increasing address order are `a8b8g8r8` on this
+little-endian CPU. The `display` property references DC0.
+
+The full surface is prepared before the signed plan is read, including
+when the selected kit ultimately declines handoff. k0 checks both
+register banks, format, addressing and sibling windows on activation.
+It owns the display throughout storage access. Only the selected kit
+with both output nodes keeps the window. A missing or unconfirmed frame,
+an unmarked kit, ZIP boot and embedded fallback never request transfer.
+When k0 has a live window to retire, an unconfirmed disable stops entry.
+
+Linux must keep the display domain, clocks, DSI links, panel and backlight
+running, preserve DMA addressing across IOMMU attachment, and take over
+at a frame boundary before reusing the reserved pixels. The root property
+alone cannot establish that k0 transferred a frame. The ARM model stops
+at kernel entry and cannot verify that transition on hardware.
 
 ## Logo layout on Mocha
 
@@ -15,7 +53,7 @@ currently runs only against register models.
 layout. A changed firmware base address alone is enough to skip the logo.
 k0 never dereferences the old address or writes into the old image.
 
-| Window A | Firmware | k0 | Before Linux |
+| Window A | Firmware | Compact logo | After retirement |
 | --- | --- | --- | --- |
 | Enabled | Yes | Yes | No on boot, yes after standalone probe |
 | Buffer register | `0xad012000` | `0x87de0000` | `0xad012000` |
@@ -24,7 +62,8 @@ k0 never dereferences the old address or writes into the old image.
 | Source width in bytes × height | 6144 × 2048 | 2048 × 1088 | 6144 × 2048 |
 | Line stride register | `0x0c001800` | `0x00000800` | `0x0c001800` |
 
-Window A covers rows 896 through 1983. The 512 × 256 logo starts
+The [shared layout](../src/board/logo.rs) places both assets at the same
+coordinates in the full and compact surfaces. The compact window covers rows 896 through 1983. The 512 × 256 logo starts
 at row 896, as before. A separate 512 × 64 band starts at row 1920 and
 centers the version 96 pixels above the bottom edge. Black rows separate
 the two assets. The controller supplies the black margins outside A.
@@ -44,12 +83,12 @@ Windows B and C stay disabled.
    update. The board requires the CPU MMU and data cache off and a zero
    DC address-space register. The other two MC reads returned all ones.
    They cannot establish the global SMMU state.
-3. [Entry](../src/hardware/entry.rs) lends the last 2.125 MiB of staging
-   RAM only with known initrd bounds, an empty FDT reservation map and
-   the whole staging region clear of the image, tree and initrd.
-   The exclusive interval `[0x87de0000, 0x88000000)` is removed before
-   any kernel, archive or fallback allocation. The archive still starts
-   at `0x86000000`. Its 20 MiB limit leaves the frame untouched.
+3. [Entry](../src/hardware/entry.rs) requires known initrd bounds, an
+   empty FDT reservation map and all inputs outside staging. It carves
+   the surface out of staging before loading any candidate. The signed
+   plan uses the last 12 MiB. A probe or ZIP boot uses the last
+   2.125 MiB at `0x87de0000`. The archive starts at `0x86000000`
+   and its 20 MiB limit leaves either frame untouched.
    [ARM32](../src/hardware/arch/arm32/mod.rs) initializes the aligned
    buffer to opaque black in groups of eight words using STMIA. It
    refuses empty or partial blocks. [Frame](../src/drivers/display/frame.rs)
@@ -61,7 +100,7 @@ Windows B and C stay disabled.
    the frame. The board releases temporary HOST1X access between commits.
 5. The [board](../src/board/mocha/display.rs) chooses the lifetime.
    The probe waits and restores the original frame. Verified boot starts
-   reading immediately. After storage closes, k0 reacquires display
+   reading immediately. When retiring a frame after storage, k0 reacquires display
    access and checks that A still shows its frame. It submits the
    original geometry and address with A **disabled** in one update.
    The active and assembly banks must confirm the change before k0 can
@@ -87,10 +126,10 @@ elapsed time.
 
 [The combined test](../tests/integration/boot_logo.py) checks the active
 window on every card command, compares guest pixels after staging and
-requires a disabled window on both disk and embedded handoff. It also
-models a missed update followed by recovery and two missed updates
-followed by a stop. The transition to a black background has been
-verified in the ARM model only.
+checks the final DT at the address passed in ARM r2. It covers the live
+frame, refusal at activation, unmarked kits and embedded fallback. A
+failed disable is retried once. The test can export the dev input and
+Linux trees with `--trees DIR` for independent comparison.
 
 ### Measurements on Mocha
 
