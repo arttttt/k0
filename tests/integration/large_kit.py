@@ -43,6 +43,14 @@ class Narrow(Card):
         struct.pack_into("<I", self.reg, 0x100, 0x0004d00d)
         self.transfer_clock = 0x4007 if slow else 0x0407
 
+    @property
+    def name(self):
+        return "legacy /128" if self.transfer_clock == 0x4007 else "legacy /8"
+
+    def setup_car(self, cpu, base):
+        # Both tests must retain the 51 MHz input configured by normal_boot.
+        assert struct.unpack("<I", cpu.mem_read(base + 0x164, 4))[0] == 14
+
     def command(self, value):
         super().command(value)
         if value >> 24 == 9 and self.transfer_clock == 0x4007:
