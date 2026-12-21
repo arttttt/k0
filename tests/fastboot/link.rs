@@ -1,11 +1,7 @@
 use super::*;
 use k0::drivers::{
     Registers, Timer,
-    usb::chipidea::{
-        Error, Layout,
-        dma::{PAGE, Page, Ring},
-        link::Link as Port,
-    },
+    usb::chipidea::dma::{PAGE, Page, Ring},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -13,6 +9,13 @@ use std::{
 };
 use usb::control::Speed;
 
+const PRIME: usize = 0xdc;
+const PORT_CHANGE: u32 = 1 << 2;
+const PORT_SPEED: usize = 0x84;
+const HIGH: u32 = 2 << 25;
+const GET_CONFIGURATION: [u8; 8] = [0x80, 8, 0, 0, 0, 0, 1, 0];
+const ADDRESS_SEVEN: [u8; 8] = [0, 5, 7, 0, 0, 0, 0, 0];
+const CONFIGURE: [u8; 8] = [0, 9, 1, 0, 0, 0, 0, 0];
 const DMA: u32 = 0x8100_0000;
 const STATUS: usize = 0x04;
 const ADDRESS: usize = 0x14;
@@ -34,6 +37,11 @@ struct Host {
     input: RefCell<Option<Vec<u8>>>,
     output: RefCell<Vec<u8>>,
     reset_on: Cell<u32>,
+    setup_on: Cell<u32>,
+    on_flush: Cell<bool>,
+    unplug_on: Cell<u32>,
+    unplugged: Cell<bool>,
+    packets: RefCell<Vec<usize>>,
     status_seen: Cell<bool>,
     isolated: Cell<bool>,
     stuck_reset: Cell<bool>,
@@ -72,6 +80,11 @@ impl Host {
             input: RefCell::default(),
             output: RefCell::default(),
             reset_on: Cell::default(),
+            setup_on: Cell::default(),
+            on_flush: Cell::default(),
+            unplug_on: Cell::default(),
+            unplugged: Cell::default(),
+            packets: RefCell::default(),
             status_seen: Cell::default(),
             isolated: Cell::default(),
             stuck_reset: Cell::default(),
@@ -89,7 +102,20 @@ impl Host {
     }
     fn prime(&self, mask: u32) {
         if mask == self.reset_on.get() {
-            self.reg(STATUS).set(RESET);
+            self.reg(STATUS).set(RESET | PORT_CHANGE);
+            self.reg(ADDRESS).set(0);
+            return;
+        }
+        if self.unplug_on.get() == mask {
+            self.unplugged.set(true);
+            return;
+        }
+        if self.setup_on.get() == mask {
+            self.setup_on.set(0);
+            self.setup(GET_CONFIGURATION);
+        }
+        if self.on_flush.get() && mask == BULK_OUT {
+            self.reg(self.prime + 8).set(mask);
             return;
         }
         let incoming = mask & (CONTROL_IN | BULK_IN) != 0;
@@ -100,6 +126,9 @@ impl Host {
         let buf = (word(td + DATA) - DMA) as usize;
         let mut left = (word(td + TOKEN) >> 16) as usize;
         if incoming {
+            if mask == BULK_IN {
+                self.packets.borrow_mut().push(left);
+            }
             if mask == CONTROL_IN && left == 0 {
                 self.status_seen.set(true);
             }
@@ -133,7 +162,13 @@ impl Registers for Bank<'_> {
             host.prime(value);
         } else if [STATUS, host.prime - 4, host.prime + 12].contains(&off) {
             host.reg(off).set(self.read(off) & !value);
-        } else if off != host.prime + 4 {
+        } else if off == host.prime + 4 {
+            host.reg(host.prime + 8)
+                .set(host.reg(host.prime + 8).get() & !value);
+            if value == BULK_OUT && host.on_flush.replace(false) {
+                host.prime(value);
+            }
+        } else {
             if off == ADDRESS && value != 0 {
                 assert!(host.status_seen.replace(false));
             }
@@ -151,65 +186,148 @@ impl Timer for Tick {
     }
 }
 
+impl Phy for Host {
+    fn ready(&self) -> bool {
+        !self.unplugged.get()
+    }
+    fn released(&self) -> bool {
+        true
+    }
+}
+
+fn on_port<T>(
+    host: &Host,
+    speed: Speed,
+    run: impl FnOnce(
+        &mut k0::drivers::usb::chipidea::link::Link<'_, '_, Bank<'_>, Tick, Grant<'_>>,
+    ) -> T,
+) -> Result<T, PortError> {
+    let mut bank = Bank(host);
+    let mut grant = Grant(host);
+    let mut ring = Ring::new(&mut grant, speed.packet()).unwrap();
+    host.reg(PORT_SPEED)
+        .set(if speed == Speed::High { HIGH } else { 0 });
+    tegra124::with_device(&Gates(true), host, &Tick, &mut bank, &mut ring, run)
+}
+
 #[test]
 fn enumeration_download_and_reset_share_the_same_dma_page() {
-    for (layout, prime, speed, size) in [
-        (Layout::Classic, 0x70, Speed::Full, 64),
-        (Layout::LowPower, 0xdc, Speed::High, 512),
-    ] {
-        let host = Host::new(prime);
-        let mut bank = Bank(&host);
-        let mut grant = Grant(&host);
-        let mut ring = Ring::new(&mut grant, size).unwrap();
-        let mut port = Port::claim(&mut bank, &Tick, &mut ring, layout).unwrap();
-        let mut ram = [0; 64];
-        let profile = model_profile();
-        let mut dev = profile.open(speed, &mut ram).unwrap();
-        let mut service = || dev.service(&mut port, |image| image == b"test");
+    for speed in [Speed::Full, Speed::High] {
         for reset in [CONTROL_IN, BULK_OUT, BULK_IN, 0] {
-            host.setup([0x80, 6, 0, 2, 0, 0, 255, 0]);
-            assert_eq!(service(), Ok(None));
-            assert_eq!(&host.output.borrow()[9..], &usb::interface(size == 512));
-            host.setup([0, 5, 7, 0, 0, 0, 0, 0]);
-            if reset == CONTROL_IN {
-                host.reset_on.set(reset);
-                assert_eq!(service(), Err(usb::Failure::Transport(Error::Reset)));
-                host.reset_on.set(0);
-                assert_eq!(host.reg(ADDRESS).get(), 0);
-                continue;
-            }
-            assert_eq!(service(), Ok(None));
-            assert_eq!(host.reg(ADDRESS).get(), 7 << 25);
-            host.setup([0, 9, 1, 0, 0, 0, 0, 0]);
-            assert_eq!(service(), Ok(None));
-            assert_eq!(service(), Ok(None)); // no host packet
-            for (input, response) in [
-                (b"boot".as_slice(), b"FAIL".as_slice()),
-                (b"download:00000004", b"DATA"),
-                (b"test", b"OKAY"),
-            ] {
-                host.input.replace(Some(input.to_vec()));
-                assert_eq!(service(), Ok(None));
-                assert!(host.output.borrow().starts_with(response));
-            }
-            host.input.replace(Some(b"boot".to_vec()));
-            host.reset_on.set(reset);
-            if reset != 0 {
-                assert_eq!(service(), Err(usb::Failure::Transport(Error::Reset)));
-                host.reset_on.set(0);
-                host.input.take();
-            } else {
-                assert_eq!(service(), Ok(Some(Exit::Boot)));
-            }
-            assert_eq!(host.reg(ADDRESS).get(), 0);
+            let host = Host::new(PRIME);
+            on_port(&host, speed, |port| {
+                let mut ram = [0; 64];
+                let profile = model_profile();
+                let mut dev = profile.open(speed, &mut ram).unwrap();
+                let mut service = || dev.poll(port, |data| (data == b"test").then_some(()));
+                host.setup(ADDRESS_SEVEN);
+                if reset == CONTROL_IN {
+                    host.reset_on.set(reset);
+                    assert_eq!(service(), Ok(Step::Done));
+                    assert_eq!(host.reg(ADDRESS).get(), 0);
+                    host.reset_on.set(0);
+                    host.setup(ADDRESS_SEVEN);
+                }
+                host.setup_on.set(CONTROL_IN);
+                assert_eq!(service(), Ok(Step::Done));
+                assert_eq!(host.reg(ADDRESS).get(), 7 << 25);
+                assert_eq!(service(), Ok(Step::Done));
+                host.setup(CONFIGURE);
+                host.setup_on.set(CONTROL_IN);
+                assert_eq!(service(), Ok(Step::Done));
+                assert_eq!(service(), Ok(Step::Done));
+                assert_eq!(&*host.output.borrow(), &[1]);
+                for request in [[2, 3, 0, 0, 1, 0, 0, 0], [2, 1, 0, 0, 1, 0, 0, 0]] {
+                    host.setup(request);
+                    assert_eq!(service(), Ok(Step::Done));
+                    assert_eq!(service(), Ok(Step::Idle));
+                }
+                host.input.replace(Some(b"download:00000004".to_vec()));
+                host.setup_on.set(BULK_OUT);
+                assert_eq!(service(), Ok(Step::Done));
+                assert!(host.output.borrow().starts_with(b"DATA"));
+                assert_eq!(service(), Ok(Step::Done));
+                host.input.replace(Some(b"test".to_vec()));
+                host.on_flush.set(true);
+                host.setup_on.set(BULK_IN);
+                assert_eq!(service(), Ok(Step::Done));
+                assert_eq!(&*host.output.borrow(), b"OKAY");
+                assert_eq!(service(), Ok(Step::Done));
+                host.input.replace(Some(b"boot".to_vec()));
+                if reset == BULK_IN || reset == BULK_OUT {
+                    host.reset_on.set(reset);
+                    assert_eq!(service(), Ok(Step::Done));
+                    host.reset_on.set(0);
+                    host.input.take();
+                    host.setup(ADDRESS_SEVEN);
+                    assert_eq!(service(), Ok(Step::Done));
+                } else {
+                    assert_eq!(service(), Ok(Step::Action(Action::Boot(()))));
+                }
+            })
+            .unwrap();
             assert!(!host.isolated.get());
+            assert_eq!(host.reg(COMMAND).get(), 0);
         }
     }
 }
 
+#[test]
+fn reset_requires_port_change_and_returns_the_new_speed() {
+    for changed in [true, false] {
+        let host = Host::new(PRIME);
+        on_port(&host, Speed::High, |port| {
+            let profile = model_profile();
+            let mut ram = [0; 64];
+            let mut dev = profile.open(Speed::High, &mut ram).unwrap();
+            host.reg(PORT_SPEED).set(0);
+            host.reg(STATUS)
+                .set(RESET | if changed { PORT_CHANGE } else { 0 });
+            let expected = if changed {
+                Failure::Speed(Speed::Full)
+            } else {
+                Failure::Port(k0::drivers::usb::chipidea::Error::Timeout)
+            };
+            assert_eq!(dev.poll(port, reject), Err(expected));
+        })
+        .unwrap();
+        if changed {
+            on_port(&host, Speed::Full, |port| {
+                host.setup(ADDRESS_SEVEN);
+                let profile = model_profile();
+                let mut ram = [0; 64];
+                let mut dev = profile.open(Speed::Full, &mut ram).unwrap();
+                assert_eq!(dev.poll(port, reject), Ok(Step::Done));
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn full_speed_reply_terminates_and_vbus_loss_revokes_the_download() {
+    let host = Host::new(PRIME);
+    on_port(&host, Speed::Full, |port| {
+        let profile = model_profile();
+        let mut ram = [0; 64];
+        let mut dev = profile.open(Speed::Full, &mut ram).unwrap();
+        for setup in [ADDRESS_SEVEN, CONFIGURE] {
+            host.setup(setup);
+            assert_eq!(dev.poll(port, reject), Ok(Step::Done));
+        }
+        port.bulk().unwrap().send(&[1; 64]).unwrap();
+        assert_eq!(&*host.packets.borrow(), &[64, 0]);
+        host.input.replace(Some(b"download:00000004".to_vec()));
+        assert_eq!(dev.poll(port, reject), Ok(Step::Done));
+        host.unplug_on.set(BULK_OUT);
+        assert_eq!(dev.poll(port, reject), Err(Failure::Disconnected));
+    })
+    .unwrap();
+}
+
 use k0::drivers::{
     clock::tegra124 as car,
-    usb::tegra124::{self, Error as PortError, Phy},
+    usb::tegra124::{self, Error as PortError, Phy, Refusal},
 };
 const COMMAND: usize = 0;
 const DEVICE_RESET: u32 = 1 << 1;
@@ -242,41 +360,47 @@ impl Phy for Cable {
 }
 #[test]
 fn tegra_requires_a_released_port_and_confirms_stop_before_exit() {
-    let host = Host::new(0xdc);
+    let host = Host::new(PRIME);
     let mut bank = Bank(&host);
     let mut grant = Grant(&host);
     let mut ring = Ring::new(&mut grant, 512).unwrap();
     let mut start = |clock, powered, released| {
         let cable = Cable { powered, released };
-        tegra124::with_device(
-            &Gates(clock),
-            &cable,
-            &Tick,
-            &mut bank,
-            Layout::LowPower,
-            &mut ring,
-            |regs, queues| {
-                assert_eq!(regs.read(COMMAND), RUN);
-                let mut port = Port::claim(regs, &Tick, queues, Layout::LowPower).unwrap();
-                port.stop().unwrap();
-                Exit::Continue
-            },
-        )
+        tegra124::with_device(&Gates(clock), &cable, &Tick, &mut bank, &mut ring, |port| {
+            assert_eq!(host.reg(COMMAND).get(), RUN);
+            port.stop().unwrap();
+            Exit::Continue
+        })
     };
-    assert_eq!(start(false, true, true), Err(PortError::NoClock));
-    assert_eq!(start(true, false, true), Err(PortError::NoPhy));
-    assert_eq!(start(true, true, false), Err(PortError::InUse));
+    assert_eq!(
+        start(false, true, true),
+        Err(PortError::Refused(Refusal::NoClock))
+    );
+    assert_eq!(
+        start(true, false, true),
+        Err(PortError::Refused(Refusal::NoPhy))
+    );
+    assert_eq!(
+        start(true, true, false),
+        Err(PortError::Refused(Refusal::InUse))
+    );
     host.reg(COMMAND).set(RUN);
-    assert_eq!(start(true, true, true), Err(PortError::InUse));
+    assert_eq!(
+        start(true, true, true),
+        Err(PortError::Refused(Refusal::InUse))
+    );
     assert_eq!(host.reg(COMMAND).get(), RUN);
     host.reg(COMMAND).set(0);
     host.stuck_reset.set(true);
-    assert_eq!(start(true, true, true), Err(PortError::Timeout));
+    assert_eq!(
+        start(true, true, true),
+        Err(PortError::Refused(Refusal::ResetTimeout))
+    );
     host.stuck_reset.set(false);
     host.reg(COMMAND).set(0);
     assert_eq!(start(true, true, true), Ok(Exit::Continue));
     assert_eq!(host.reg(LIST).get(), 0);
     host.stuck_run.set(true);
-    assert_eq!(start(true, true, true), Err(PortError::Quarantined));
+    assert_eq!(start(true, true, true), Err(PortError::Running));
     assert!(host.isolated.get());
 }

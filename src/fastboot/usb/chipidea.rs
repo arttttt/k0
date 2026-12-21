@@ -36,7 +36,7 @@ impl<R: Registers, T: Timer, P: Page> Bulk for Link<'_, '_, R, T, P> {
     type Error = Error;
     fn receive(&mut self, packet: &mut [u8; BULK_PACKET]) -> Result<usize, Failure<Error>> {
         for ep in [crate::drivers::usb::BULK_OUT, crate::drivers::usb::BULK_IN] {
-            if self.halted(ep).map_err(fault)? {
+            if Link::halted(self, ep).map_err(fault)? {
                 return Ok(0);
             }
         }

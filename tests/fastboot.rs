@@ -2,39 +2,22 @@
 #![forbid(unsafe_code)]
 use k0::fastboot::{
     Exit, Reply, Session,
-    usb::{self, Bulk},
+    usb::{self, Action, Bulk, Failure, Step},
 };
 use sha2::{Digest, Sha256};
-struct Link<'a> {
-    request: &'a [u8],
-    response: Vec<u8>,
-    lost: bool,
+
+fn reject(_: &[u8]) -> Option<()> {
+    panic!("an unauthenticated image reached staging")
 }
-impl Bulk for Link<'_> {
-    type Error = ();
-    fn receive(&mut self, out: &mut [u8; 512]) -> Result<usize, ()> {
-        out[..self.request.len()].copy_from_slice(self.request);
-        Ok(self.request.len())
-    }
-    fn send(&mut self, bytes: &[u8]) -> Result<(), ()> {
-        if self.lost {
-            return Err(());
-        }
-        self.response.extend_from_slice(bytes);
-        Ok(())
-    }
-}
+
 #[test]
 fn no_boot_after_overrun_disconnect_or_failed_ack() {
     let mut ram = [0; 512];
     let mut session = Session::new("mocha", &mut ram, Sha256::digest(b"test").into()).unwrap();
-    let mut bus = Link {
-        request: b"getvar:version-bootloader",
-        response: Vec::new(),
-        lost: false,
-    };
-    assert_eq!(usb::step(&mut bus, &mut session, |_| panic!()), Ok(None));
-    assert_eq!(bus.response, b"OKAYk0");
+    assert_eq!(
+        session.receive(b"getvar:version-bootloader", reject),
+        Reply::Okay(b"k0")
+    );
     assert_eq!(&usb::interface(true)[5..8], &[255, 66, 3]);
     assert_eq!(&usb::interface(false)[13..15], &[64, 0]);
     for cmd in [
@@ -46,39 +29,36 @@ fn no_boot_after_overrun_disconnect_or_failed_ack() {
         b"download:0000ffff",
         b"boot",
     ] {
-        assert!(matches!(session.receive(cmd, |_| panic!()), Reply::Fail(_)));
+        assert!(matches!(session.receive(cmd, reject), Reply::Fail(_)));
     }
     for bad in [b"ab".as_slice(), b"wrong", b"evil", b"test"] {
         assert!(matches!(
-            session.receive(b"download:00000004", |_| panic!()),
+            session.receive(b"download:00000004", reject),
             Reply::Data(_)
         ));
-        let reply = session.receive(bad, |_| panic!());
+        let reply = session.receive(bad, reject);
         if reply == Reply::More {
             session.disconnect();
         }
-        bus.request = b"boot";
-        bus.lost = bad == b"test";
-        let result = usb::step(&mut bus, &mut session, |image| image == b"test");
-        assert!(if bus.lost {
-            result.is_err()
-        } else {
-            result == Ok(None)
-        });
-        assert!(matches!(
-            session.receive(b"boot", |_| panic!()),
-            Reply::Fail(_)
-        ));
+        let boot = session.receive(b"boot", |image| (image == b"test").then_some(()));
+        assert_eq!(matches!(boot, Reply::Boot(_)), bad == b"test");
+        assert!(matches!(session.receive(b"boot", reject), Reply::Fail(_)));
     }
-    session.receive(b"download:00000004", |_| panic!());
-    assert_eq!(session.receive(b"te", |_| panic!()), Reply::More);
-    assert_eq!(session.receive(b"st", |_| panic!()), Reply::Okay(b""));
+    session.receive(b"download:00000004", reject);
+    assert_eq!(session.receive(b"te", reject), Reply::More);
+    assert_eq!(session.receive(b"st", reject), Reply::Okay(b""));
     assert_eq!(
-        session.receive(b"boot", |b| b == b"test"),
-        Reply::Exit(Exit::Boot)
+        session.receive(b"boot", |image| {
+            (image == b"test").then_some(image.len())
+        }),
+        Reply::Boot(4)
     );
     assert_eq!(
-        session.receive(b"reboot-bootloader", |_| panic!()),
+        session.receive(b"continue", reject),
+        Reply::Exit(Exit::Continue)
+    );
+    assert_eq!(
+        session.receive(b"reboot-bootloader", reject),
         Reply::Exit(Exit::Bootloader)
     );
     drop(session);
@@ -86,9 +66,46 @@ fn no_boot_after_overrun_disconnect_or_failed_ack() {
 }
 
 #[test]
+fn only_the_boot_reply_carries_a_staged_object() {
+    let digest: [u8; 32] = Sha256::digest(b"test").into();
+    let mut ram = [0; 64];
+    let mut session = Session::new("mocha", &mut ram, digest).unwrap();
+    session.receive(b"download:00000004", reject);
+    session.receive(b"test", reject);
+    // The digest matches, but the port refuses the image for this board.
+    assert_eq!(
+        session.receive(b"boot", |_| None::<()>),
+        Reply::Fail(b"image rejected")
+    );
+    // The download was consumed by the attempt.
+    assert_eq!(
+        session.receive(b"boot", |image| Some(image.len())),
+        Reply::Fail(b"image rejected")
+    );
+    drop(session);
+    assert_eq!(ram, [0; 64]);
+}
+
+#[test]
+fn the_port_decides_the_download_buffer() {
+    let digest: [u8; 32] = Sha256::digest(b"test").into();
+    let mut ram = vec![0; 21 * 1024 * 1024];
+    assert!(Session::new("mocha", &mut ram, digest).is_none());
+    ram.truncate(ram_limit());
+    let mut session = Session::new("mocha", &mut ram, digest).unwrap();
+    let mut response = [0; 64];
+    let reply = session.receive(b"getvar:max-download-size", reject);
+    let n = reply.packet(&mut response);
+    drop(session);
+    assert_eq!(
+        &response[..n],
+        format!("OKAY0x{:08x}", ram.len()).as_bytes()
+    );
+}
+
+#[test]
 #[ignore = "uses the server fastboot client over a private loopback socket and K0_CONTROL"]
 fn client() {
-    use k0::{boot::buffers::Buffers, loader::stage};
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -127,21 +144,8 @@ fn client() {
             let mut packet = vec![0; n];
             client.read_exact(&mut packet).unwrap();
             let reply = session.receive(&packet, |data| {
-                let mut kernel = vec![0; image.len()];
-                let mut initrd = vec![0; image.len()];
-                let mut tree = vec![0; image.len()];
-                staged = stage::downloaded(data, |[k, r, t]| {
-                    Some(Buffers {
-                        starts: [0; 3],
-                        parts: [
-                            kernel.get_mut(..k as usize)?,
-                            initrd.get_mut(..r as usize)?,
-                            tree.get_mut(..t as usize)?,
-                        ],
-                    })
-                })
-                .is_some();
-                staged
+                staged = stage::prepare(data);
+                staged.then_some(())
             });
             queried |= reply == Reply::Okay(b"k0");
             let mut out = [0; 64];
@@ -150,7 +154,7 @@ fn client() {
                 client.write_all(&(n as u64).to_be_bytes()).unwrap();
                 client.write_all(&out[..n]).unwrap();
             }
-            if matches!(reply, Reply::Exit(_)) {
+            if matches!(reply, Reply::Exit(_) | Reply::Boot(_)) {
                 break;
             }
         }
@@ -181,3 +185,6 @@ mod device;
 
 #[path = "fastboot/link.rs"]
 mod link;
+
+#[path = "fastboot/stage.rs"]
+mod stage;
