@@ -59,7 +59,12 @@ class Narrow(Card):
 
     def check(self, trace=None):
         assert self.bus == {(0, 0, self.transfer_clock)}
-        assert self.commands.count(0) == 1 and self.commands[-1] in (17, 18, 13)
+        # A counted transfer (CMD23) dirties card state. A refusal after
+        # only single-block reads restores the host without resetting the card.
+        if 23 in self.commands:
+            assert self.commands.count(0) == 2 and self.commands[-1] == 8
+        else:
+            assert self.commands.count(0) == 1 and self.commands[-1] == 17
         assert not self.irq and not self.fifo
         assert self.word(0x2c) & 0xffff == 0x103
         return self.reads

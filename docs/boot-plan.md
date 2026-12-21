@@ -61,8 +61,15 @@ modules intact. Publish the entire plan last using a temporary sibling,
 file sync, readback, atomic rename, then parent directory sync. Unmount
 cleanly. A failure after rename can expose the new plan. Both plans must
 name the same known-good working kit during a trial installation.
-A filesystem requiring journal replay is refused. Use recovery to repair
-it before enabling another boot. k0 never replays a journal.
+The installer must unmount APP cleanly before publishing a bootable
+system. A running system must keep APP unmounted or read-only during
+a trial. A reset during a writable mount can leave ext4 requiring
+journal recovery. In that case even a durable spent record cannot make
+the plan readable. k0 refuses the filesystem before inspecting trial
+state. It starts the embedded kernel with reason 2 if reporting was
+requested, or follows the configured bootloader recovery path. It
+cannot promise working or reason 7. Repair the volume offline before
+retrying. k0 never replays a journal.
 
 A signed manual trial stays selected until the operator changes the plan
 or creates `/kernels/boot-plan.bin.working` on APP from recovery. Put
@@ -78,6 +85,25 @@ an invalid plan or a transport error leads to the configured recovery.
 No second kit is read on a failed storage session. A manual trial that
 hangs after entry remains selected until the operator changes the plan
 or sets the override.
+
+## Admission and timeouts
+
+The port gives plan selection the remaining transfer time and the
+current link rate. Mocha allows 58 seconds for work and reserves two
+seconds for cleanup. Identification and retries share the same starting
+time. The separate verification timeout for a detached download does
+not extend a live session.
+
+A signed plan names manifests without stating payload lengths. Before
+reading a candidate, k0 budgets the full 20 MiB allowed by the format at
+the negotiated bit rate, plus one second per kit for verification. A
+trial must leave room for working. A pending attempt also requires two
+seconds for the debit. These are minimum admission margins. They cannot
+guarantee that PIO or hashing will finish in time. k0 checks the clock
+during reads and hashing, before trying working and again before debit.
+Insufficient time selects recovery with reason 3. No new debit is issued
+on that path. An indeterminate watchdog start stops execution. An armed
+watchdog also blocks fallback if card teardown fails.
 
 ## Wire format
 
@@ -166,24 +192,33 @@ the request and cannot authorize a write or establish a valid plan.
 | 166 | 10 | Reserved, all zero |
 
 Without a trusted selection the generation, plan hash, limit, requested
-role and requested hash are zero. A transport failure terminates selection. A failed trial state commit
-retains reason 9 if transport fails during commit or while subsequently
-reading the working kit. Reason 2 requires
-no authenticated plan, reason 5 requires an authenticated plan, and
-reasons 6 through 9 require a trial with a nonzero attempt limit.
+role and requested hash are zero. With a trusted plan all three identities
+(generation, plan hash and requested hash) are present. Only a requested
+trial can have a nonzero limit. For a disk handoff the actual hash
+identifies the requested manifest on success and a distinct working
+manifest on fallback. Embedded handoff identifies the embedded kernel.
 
-| Reason | Meaning |
-| --- | --- |
-| 0 | Selected the requested kit |
-| 1 | Local working override |
-| 2 | Plan unavailable, invalid or filesystem rejected |
-| 3 | Media, controller or session failure |
-| 4 | Trial missing, corrupt or incompatible, working selected |
-| 5 | Working also unavailable or incompatible, embedded selected |
-| 6 | Automatic accounting unavailable, unsupported or invalid |
-| 7 | Pending attempt consumed without confirmation |
-| 8 | Watchdog unavailable or failed to arm |
-| 9 | State commit or readback failed |
+| Reason | Requested role | Limit | Actual role | Meaning |
+| --- | --- | --- | --- | --- |
+| 0 | Working or trial | As signed | Requested | Successful selection |
+| 1 | Trial | As signed | Working | Local override |
+| 2 | Unknown | 0 | Embedded | Invalid firmware arguments, unavailable plan or rejected filesystem |
+| 3 | Any, including unknown | As signed or 0 | Embedded | Media, controller, cleanup or session budget failure |
+| 4 | Trial | As signed | Working | Trial missing, corrupt or incompatible |
+| 5 | Working or trial | As signed | Embedded | Working missing, corrupt or incompatible |
+| 6 | Trial | Positive | Working | Automatic accounting unavailable or invalid |
+| 7 | Trial | Positive | Working | Attempt consumed without confirmation |
+| 8 | Trial | Positive | Working | Watchdog unavailable or confirmed inactive |
+| 9 | Trial | Positive | Working or embedded | State write, flush or readback failed |
+
+The last failure wins. A transport error during commit terminates the
+session with reason 9. A comparison failure with usable media may still
+select working with reason 9. A subsequent working I/O or close failure
+replaces that reason with 3. Rejected working content replaces it with 5.
+A pending ticket requires reason 0, actual trial, a positive attempt no
+larger than the signed limit and a nonzero watchdog period. Both fields
+are zero otherwise. Run `make host-test` to check the external decoder.
+The ARM trial suite also decodes reports emitted by the Rust producer.
 
 For a pending attempt, concatenate bytes 48–79, 8–15 and 80 in that
 order to obtain the 41-byte ticket. Reason 7 indicates a missing
