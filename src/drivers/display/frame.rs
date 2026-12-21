@@ -193,12 +193,9 @@ mod tests {
                 count == 4
             );
         }
-        assert_eq!(
-            surface,
-            [
-                0, 0, 0, 0, 0, color, color, 0, 0, color, color, 0, 0, 0, 0, 0, 0
-            ]
-        );
+        let blank = [0; 4];
+        let painted = [0, color, color, 0];
+        assert_eq!(surface.as_chunks::<4>().0, [blank, painted, painted, blank]);
     }
 
     #[test]

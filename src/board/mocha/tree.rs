@@ -80,13 +80,12 @@ pub(super) fn display(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> Option<u
                 }
                 compatible = true;
             }
-            (DC0, b"status") => {
+            (DC0, b"status")
                 if enabled
                     .replace(matches!(value, b"okay\0" | b"ok\0"))
-                    .is_some()
-                {
-                    return false;
-                }
+                    .is_some() =>
+            {
+                return false;
             }
             (DC0, b"phandle") => {
                 if value.len() != 4 || handle.is_some() {

@@ -96,23 +96,15 @@ impl Rgba {
 
         let (mut chosen, mut reserved) = (None, None);
         visit_nodes(tree, |node| {
-            match (node.depth, node.name) {
-                (1, b"chosen") => {
-                    if node.properties([b"#address-cells", b"#size-cells", b"ranges"])? != [None; 3]
-                        || chosen.replace(node.children_offset()).is_some()
-                    {
-                        return None;
-                    }
-                }
-                (1, b"reserved-memory") => {
-                    if node.properties([b"#address-cells", b"#size-cells", b"ranges"])?
-                        != [Some(TWO), Some(TWO), Some(&[])]
-                        || reserved.replace(node.children_offset()).is_some()
-                    {
-                        return None;
-                    }
-                }
-                _ => {}
+            let (slot, expected) = match (node.depth, node.name) {
+                (1, b"chosen") => (&mut chosen, [None; 3]),
+                (1, b"reserved-memory") => (&mut reserved, [Some(TWO), Some(TWO), Some(&[][..])]),
+                _ => return Some(()),
+            };
+            if slot.replace(node.children_offset()).is_some()
+                || node.properties([b"#address-cells", b"#size-cells", b"ranges"])? != expected
+            {
+                return None;
             }
             Some(())
         })?;
