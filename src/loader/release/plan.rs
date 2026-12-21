@@ -46,10 +46,59 @@ fn slot<'a>(raw: &'a [u8], manifest: &'static str) -> Option<Slot<'a>> {
         record,
     })
 }
-struct Plan<'a> {
-    bytes: &'a [u8; SIZE],
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Working,
+    Manual(Slot<'a>),
+    Automatic {
+        trial: Slot<'a>,
+        limit: core::num::NonZeroU8,
+    },
+}
+
+/// Only verify() can construct this proof. No consumer interprets the wire layout.
+pub struct Plan<'a> {
+    generation: core::num::NonZeroU64,
+    digest: Digest,
     working: Slot<'a>,
-    trial: Option<Slot<'a>>,
+    mode: Mode<'a>,
+    partition: &'a str,
+}
+
+impl Plan<'_> {
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+    pub fn digest(&self) -> Digest {
+        self.digest
+    }
+    pub(super) fn requested(&self) -> (Role, Digest) {
+        match self.mode {
+            Mode::Working => (Role::Working, self.working.record),
+            Mode::Manual(slot) | Mode::Automatic { trial: slot, .. } => (Role::Trial, slot.record),
+        }
+    }
+    pub fn partition(&self) -> &str {
+        self.partition
+    }
+    pub fn limit(&self) -> u8 {
+        match self.mode {
+            Mode::Automatic { limit, .. } => limit.get(),
+            _ => 0,
+        }
+    }
+    #[cfg(feature = "trial-model")]
+    pub(super) fn automatic(&self) -> Option<(Digest, Digest)> {
+        let Mode::Automatic { trial, .. } = self.mode else {
+            return None;
+        };
+        Some((trial.archive, trial.record))
+    }
+}
+
+enum Selection<'a> {
+    Signed(Plan<'a>),
+    Override(Plan<'a>),
 }
 
 fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
@@ -61,18 +110,19 @@ fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Opt
         b"K0PLAN\x02\0" => split::MANIFEST,
         _ => return None,
     };
-    if raw[8..16] == [0; 8]
-        || raw[18..24] != [0; 6]
+    let generation = core::num::NonZeroU64::new(u64::from_le_bytes(raw[8..16].try_into().ok()?))?;
+    let label = split::string(&raw[88..128])?;
+    if raw[18..24] != [0; 6]
         || split::string(&raw[24..56])? != policy.device
         || split::string(&raw[56..88])? != policy.system
-        || split::string(&raw[88..128])? != partition
+        || label != partition
     {
         return None;
     }
     let working = slot(&raw[128..320], manifest)?;
     let trial = &raw[320..];
-    let trial = match (raw[16], raw[17]) {
-        (0, 0) if trial == [0; 192] => None,
+    let mode = match (raw[16], raw[17]) {
+        (0, 0) if trial == [0; 192] => Mode::Working,
         (mode @ (1 | 2), limit) if (mode == 1) == (limit == 0) => {
             let candidate = slot(trial, manifest)?;
             if candidate.dir == working.dir
@@ -81,14 +131,22 @@ fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Opt
             {
                 return None;
             }
-            Some(candidate)
+            match core::num::NonZeroU8::new(limit) {
+                None => Mode::Manual(candidate),
+                Some(limit) => Mode::Automatic {
+                    trial: candidate,
+                    limit,
+                },
+            }
         }
         _ => return None,
     };
     Some(Plan {
-        bytes,
+        generation,
+        digest: super::digest(bytes, || false)?,
         working,
-        trial,
+        mode,
+        partition: label,
     })
 }
 
@@ -99,6 +157,37 @@ fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
     core::str::from_utf8(bytes)
         .ok()
         .filter(|s| fs::valid_path(s))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Commit {
+    Armed,
+    Inactive(Reason),
+    Uncertain,
+}
+
+/// A failed close after START must never expose the embedded kernel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WatchdogState {
+    #[default]
+    Off,
+    Armed,
+    Uncertain,
+}
+
+/// Lives outside the storage lease, so a failed session close cannot
+/// discard the decision taken after a durable state change.
+#[derive(Default)]
+pub struct Exit(WatchdogState);
+
+impl Exit {
+    pub fn must_stop(&self, selected: bool) -> bool {
+        match self.0 {
+            WatchdogState::Off => false,
+            WatchdogState::Armed => !selected,
+            WatchdogState::Uncertain => true,
+        }
+    }
 }
 
 pub enum Admission<T> {
@@ -118,8 +207,7 @@ pub trait Control<D: ReadBlocks> {
         &mut self,
         disk: &mut D,
         source: &BootSource<'_>,
-        signed: &[u8; SIZE],
-        policy: &Policy<'_>,
+        plan: &Plan<'_>,
     ) -> Result<Admission<Self::Token>, D::Error>;
     /// Return a fallback reason only if the watchdog is known to be inactive.
     fn commit(
@@ -127,7 +215,7 @@ pub trait Control<D: ReadBlocks> {
         disk: &mut D,
         token: Self::Token,
         period_ms: u32,
-    ) -> Result<Option<Reason>, D::Error>;
+    ) -> Result<Commit, D::Error>;
 }
 
 pub struct ReadOnly;
@@ -137,17 +225,11 @@ impl<D: ReadBlocks> Control<D> for ReadOnly {
         &mut self,
         _: &mut D,
         _: &BootSource<'_>,
-        _: &[u8; SIZE],
-        _: &Policy<'_>,
+        _: &Plan<'_>,
     ) -> Result<Admission<Self::Token>, D::Error> {
         Ok(Admission::Skip(Reason::Unavailable))
     }
-    fn commit(
-        &mut self,
-        _: &mut D,
-        never: Self::Token,
-        _: u32,
-    ) -> Result<Option<Reason>, D::Error> {
+    fn commit(&mut self, _: &mut D, never: Self::Token, _: u32) -> Result<Commit, D::Error> {
         match never {}
     }
 }
@@ -159,29 +241,35 @@ pub fn load<D: ReadBlocks, O>(
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     report: &mut Report,
+    exit: &mut Exit,
     control: &mut impl Control<D>,
     mut check: impl FnMut(&mut D, Slot<'_>, Option<Bytes>) -> Result<Option<O>, D::Error>,
 ) -> Result<Option<O>, D::Error> {
+    if exit.0 != WatchdogState::Off {
+        exit.0 = WatchdogState::Uncertain;
+        return Ok(None);
+    }
     let mut raw = [0; SIZE];
     report.reason(Reason::Plan);
     if !report.accepts(source.partition()) {
         return Ok(None);
     }
-    let Some((plan, forced)) = read(disk, source, policy, &mut raw)? else {
+    let Some(selection) = read(disk, source, policy, &mut raw)? else {
         return Ok(None);
     };
-    let (role, requested) = plan
-        .trial
-        .map_or((Role::Working, plan.working), |t| (Role::Trial, t));
-    report.requested(plan.bytes, role, requested.record);
+    let (plan, forced) = match selection {
+        Selection::Override(p) => (p, true),
+        Selection::Signed(p) => (p, false),
+    };
+    report.requested(&plan);
     report.reason(Reason::Normal);
-    if let Some(trial) = plan.trial {
+    if let Mode::Manual(trial) | Mode::Automatic { trial, .. } = plan.mode {
         let admission = if forced {
             Admission::Skip(Reason::Override)
-        } else if plan.bytes[16] == 1 {
+        } else if matches!(plan.mode, Mode::Manual(_)) {
             Admission::Ready
         } else {
-            control.inspect(disk, source, plan.bytes, policy)?
+            control.inspect(disk, source, &plan)?
         };
         // A pending ticket exists only in the staged tree. Failure drops
         // the checked entry, so it cannot reach Linux via a fallback.
@@ -198,10 +286,17 @@ pub fn load<D: ReadBlocks, O>(
                     report.reason(Reason::InvalidTrial);
                     if let Some(target) = check(disk, trial, Some(bytes))? {
                         report.reason(Reason::Commit);
-                        let fallback = control.commit(disk, token, watchdog_ms.get())?;
-                        report.reason(fallback.unwrap_or(Reason::Normal));
-                        if fallback.is_none() {
-                            return Ok(Some(target));
+                        match control.commit(disk, token, watchdog_ms.get())? {
+                            Commit::Armed => {
+                                exit.0 = WatchdogState::Armed;
+                                report.reason(Reason::Normal);
+                                return Ok(Some(target));
+                            }
+                            Commit::Uncertain => {
+                                exit.0 = WatchdogState::Uncertain;
+                                return Ok(None);
+                            }
+                            Commit::Inactive(reason) => report.reason(reason),
                         }
                     }
                 } else {
@@ -210,11 +305,13 @@ pub fn load<D: ReadBlocks, O>(
             }
         }
     }
+    // A later transport failure describes working, not an earlier debit.
     let working = check(
         disk,
         plan.working,
         report.kit(Role::Working, plan.working.record),
-    )?;
+    )
+    .inspect_err(|_| report.reason(Reason::Media))?;
     if working.is_none() {
         report.reason(Reason::InvalidWorking);
     }
@@ -226,7 +323,7 @@ fn read<'a, D: ReadBlocks>(
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     raw: &'a mut [u8; SIZE],
-) -> Result<Option<(Plan<'a>, bool)>, D::Error> {
+) -> Result<Option<Selection<'a>>, D::Error> {
     let mut part = match gpt::open(disk, source.partition()) {
         Ok(p) => p,
         Err(gpt::Error::Io(e)) => return Err(e),
@@ -240,20 +337,21 @@ fn read<'a, D: ReadBlocks>(
     let Some(plan) = verify(raw, policy, source.partition()) else {
         return Ok(None);
     };
-    if plan.trial.is_some() {
+    if !matches!(plan.mode, Mode::Working) {
         let mut name = [0; 255];
         let Some(marker) = path(&mut name, source.path(), ".working") else {
             return Ok(None);
         };
         let mut command = [0; 8];
         match fs::read_file(&mut part, marker, &mut command) {
-            Err(fs::Error::Missing) => return Ok(Some((plan, false))),
+            Err(fs::Error::Missing) => return Ok(Some(Selection::Signed(plan))),
             Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
             // Malformed or unreadable local overrides never opt into trial.
             _ => {}
         }
+        return Ok(Some(Selection::Override(plan)));
     }
-    Ok(Some((plan, true)))
+    Ok(Some(Selection::Signed(plan)))
 }
 
 pub fn fetch<'a, D: ReadBlocks>(
@@ -290,28 +388,10 @@ pub fn fetch<'a, D: ReadBlocks>(
     )
 }
 
-fn verify<'a>(raw: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
+pub fn verify<'a>(raw: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
     let (body, sig) = raw.split_first_chunk::<SIGNED>()?;
     let key = VerifyingKey::from_bytes(policy.key).ok()?;
     key.verify_strict(body, &Signature::from_slice(sig).ok()?)
         .ok()?;
     parse(raw, policy, partition)
-}
-#[cfg(feature = "trial-model")]
-pub(super) fn automatic(
-    raw: &[u8; SIZE],
-    policy: &Policy<'_>,
-    partition: &str,
-) -> Option<(u64, u8, Digest, Digest)> {
-    let verified = verify(raw, policy, partition)?;
-    if raw[16] != 2 {
-        return None;
-    }
-    let trial = verified.trial?;
-    Some((
-        u64::from_le_bytes(raw[8..16].try_into().ok()?),
-        raw[17],
-        trial.archive,
-        trial.record,
-    ))
 }

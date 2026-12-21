@@ -43,11 +43,15 @@ impl Binding {
         policy: &Policy<'_>,
         partition: &str,
     ) -> Option<Self> {
-        let (generation, limit, archive, descriptor) = plan::automatic(bytes, policy, partition)?;
+        Self::verified(&plan::verify(bytes, policy, partition)?)
+    }
+
+    fn verified(plan: &plan::Plan<'_>) -> Option<Self> {
+        let (archive, descriptor) = plan.automatic()?;
         Some(Self {
-            generation,
-            limit,
-            plan: super::digest(bytes, || false)?,
+            generation: plan.generation(),
+            limit: plan.limit(),
+            plan: plan.digest(),
             trial: Kit {
                 archive,
                 descriptor,

@@ -37,6 +37,8 @@ const LEFT_HOST: Host = Host::A;
 
 pub(crate) enum Destination {
     Embedded,
+    #[cfg(feature = "split")]
+    Stop,
     #[cfg(feature = "verify")]
     Release(release::Target),
 }

@@ -96,11 +96,11 @@ impl Report {
         self.bytes[V1_SIZE + 2..][..len] == *partition.as_bytes()
     }
 
-    pub(super) fn requested(&mut self, plan: &[u8; super::plan::SIZE], role: Role, kit: Hash) {
-        self.bytes[8..16].copy_from_slice(&plan[8..16]);
-        self.bytes[8..16].reverse();
-        self.bytes[48..80].copy_from_slice(&Sha256::digest(plan));
-        self.bytes[81] = plan[17];
+    pub(super) fn requested(&mut self, plan: &super::plan::Plan<'_>) {
+        let (role, kit) = plan.requested();
+        self.bytes[8..16].copy_from_slice(&plan.generation().to_be_bytes());
+        self.bytes[48..80].copy_from_slice(&plan.digest());
+        self.bytes[81] = plan.limit();
         self.bytes[83] = role as u8;
         self.bytes[88..120].copy_from_slice(&kit);
     }

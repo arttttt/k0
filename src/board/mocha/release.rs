@@ -34,6 +34,8 @@ pub(super) struct Checked {
 }
 
 pub(super) enum Failure {
+    #[cfg(feature = "split")]
+    Stop,
     Fetch,
     Read(k0::drivers::mmc::emmc::Timing),
     Verify,
@@ -91,6 +93,7 @@ impl Job<'_, '_> {
         #[cfg(feature = "split")]
         if self.request.signed_plan {
             use k0::loader::release::plan;
+            let mut exit = plan::Exit::default();
             let checked = card
                 .read(|disk| {
                     plan::load(
@@ -98,6 +101,7 @@ impl Job<'_, '_> {
                         self.source,
                         &policy,
                         report,
+                        &mut exit,
                         &mut plan::ReadOnly,
                         |disk, slot, result| {
                             let Some(download) = plan::fetch(
@@ -125,8 +129,11 @@ impl Job<'_, '_> {
                         },
                     )
                 })
-                .inspect_err(|_| report.transport_error())?;
-            return checked.ok_or(Failure::Fetch);
+                .inspect_err(|_| report.transport_error());
+            if exit.must_stop(matches!(&checked, Ok(Some(target)) if target.target.is_some())) {
+                return Err(Failure::Stop);
+            }
+            return checked?.ok_or(Failure::Fetch);
         }
         let prepared = if self.source.member().is_none() {
             #[cfg(not(feature = "split"))]

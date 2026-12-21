@@ -56,6 +56,9 @@ const EXCESSIVE_PERIOD: u32 = 12;
 const NO_REPORT: u32 = 13;
 const V2_BOOT: u32 = 14;
 const OTHER_V2: u32 = 15;
+const UNCERTAIN: u32 = 16;
+const CLOSE_FAILED: u32 = 17;
+const HALTED: u32 = 2;
 const OTHER_LABEL: &str = "OS-B";
 const OTHER_PERIOD_MS: u32 = 12_000;
 
@@ -209,6 +212,7 @@ pub extern "C" fn simulate_trial(
                 &source,
                 &policy,
                 &mut report,
+                &mut plan::Exit::default(),
                 &mut control,
                 |_, _, _| -> Result<Option<()>, ()> { panic!() }
             )
@@ -217,16 +221,22 @@ pub extern "C" fn simulate_trial(
         );
         assert_eq!(disk.reads, 0);
         // Exercise the state protocol in isolation. No K0BR v1 is emitted.
+        let Some(verified) = plan::verify(&config.signed, &policy, label) else {
+            return 0;
+        };
         control.tail = Tail::requested(state, MOCHA_LABEL, period);
         assert!(matches!(
-            control.inspect(&mut disk, &source, &config.signed, &policy),
+            control.inspect(&mut disk, &source, &verified),
             Ok(Admission::Skip(_))
         ));
         control.tail = tail;
-        return match control.inspect(&mut disk, &source, &config.signed, &policy) {
+        return match control.inspect(&mut disk, &source, &verified) {
             Ok(Admission::Pending { token, watchdog_ms }) => {
                 let ms = watchdog_ms.get();
-                assert_eq!(control.commit(&mut disk, token, ms), Ok(None));
+                assert_eq!(
+                    control.commit(&mut disk, token, ms),
+                    Ok(plan::Commit::Armed)
+                );
                 config.watchdog = control.watchdog.snapshot();
                 ms
             }
@@ -235,11 +245,13 @@ pub extern "C" fn simulate_trial(
         };
     }
     let mut checks = 0;
+    let mut exit = plan::Exit::default();
     let result = plan::load(
         &mut disk,
         &source,
         &policy,
         &mut report,
+        &mut exit,
         &mut control,
         |disk, slot, result| {
             checks += 1;
@@ -276,6 +288,11 @@ pub extern "C" fn simulate_trial(
             Ok(Some((result, prepared.digest)))
         },
     );
+    if exit.must_stop(op != CLOSE_FAILED && matches!(result, Ok(Some(_)))) {
+        assert_eq!(checks, 1);
+        config.watchdog = control.watchdog.snapshot();
+        return HALTED;
+    }
     if op == NO_REPORT {
         // With no ticket channel only the working kit may be checked.
         let (bytes, archive) = result.unwrap().unwrap();

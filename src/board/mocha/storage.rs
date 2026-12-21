@@ -69,6 +69,10 @@ pub(super) fn run<R: Port, T: Timer>(
                 t.status.rejected = Some((timing, k0::drivers::mmc::emmc::Rejection::Read));
             }
         }
+        #[cfg(feature = "split")]
+        if matches!(result, Err(Failure::Stop)) {
+            return Destination::Stop;
+        }
         if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
             trace.storage(observation.host, observation.sectors);
@@ -84,6 +88,8 @@ pub(super) fn run<R: Port, T: Timer>(
                         );
                     }
                 }
+                #[cfg(feature = "split")]
+                Err(Failure::Stop) => return Destination::Stop,
                 Err(Failure::Fetch | Failure::Read(_)) => {
                     trace.release_progress(ReleaseStep::Requested)
                 }

@@ -26,7 +26,7 @@ A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
 (BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE,
  READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT,
- V2_BOOT, OTHER_V2) = range(16)
+ V2_BOOT, OTHER_V2, UNCERTAIN, CLOSE_FAILED) = range(18)
 REPORT_BYTES = 176
 WATCHDOG_REGS = struct.Struct("<III")
 OTHER_SECONDS = 12
@@ -139,6 +139,10 @@ def run(tmp, control):
         result = bytes(cpu.mem_read(CONFIG+32, REPORT_BYTES if operation in (V2_BOOT, OTHER_PORT, OTHER_V2) else 128))
         flag = cpu.reg_read(UC_ARM_REG_R0)
         registers = WATCHDOG_REGS.unpack(cpu.mem_read(CONFIG+len(key)+REPORT_BYTES, WATCHDOG_REGS.size))
+        if operation in (UNCERTAIN, CLOSE_FAILED):
+            assert flag == 2 and result == bytes(128)
+            assert registers[0] and registers[1] and registers[2] == int(operation == CLOSE_FAILED)
+            return after
         if operation in (OTHER_PORT, OTHER_V2):
             if flag:
                 assert registers == (watchdog.ENABLE | watchdog.PERIODIC | watchdog.RELOAD,
@@ -197,6 +201,8 @@ def run(tmp, control):
         assert flag == int(pending) and stored == (after or before)
         return result, stored
 
+    for op in (UNCERTAIN, CLOSE_FAILED):
+        assert start(initial, op) == attempt
     boot(initial, 2, operation=V2_BOOT, after=attempt, pending=True)
     result, charged = boot(initial, 2, after=attempt, pending=True)
     identity = result[48:80]+result[8:16]+result[80:81]+plan[448:480]+result[16:48]

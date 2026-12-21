@@ -11,6 +11,8 @@ unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) ->
     let entry = unsafe { Firmware::new(image, kernel, dtb, board::MEMORY, board::RESERVED) };
     match board::start(entry) {
         Ok(board::Destination::Embedded) => 0,
+        #[cfg(feature = "split")]
+        Ok(board::Destination::Stop) => k0::boot::Error::Watchdog as u64,
         #[cfg(feature = "verify")]
         Ok(board::Destination::Release(target)) => {
             // AAPCS32 returns the low word in r0 and the high word in r1.

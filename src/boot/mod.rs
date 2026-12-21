@@ -15,6 +15,7 @@ pub enum Error {
     Tree,
     Scanout,
     Recovery,
+    Watchdog,
 }
 
 /// Passed by the architecture entry code.
