@@ -30,6 +30,9 @@ CONFIG, SCRATCH = 72*MIB, 73*MIB
 REPORT_BYTES = 176
 WATCHDOG_REGS = struct.Struct("<III")
 OTHER_SECONDS = 12
+# Faults of the state medium, combined with an operation by faulty().
+WRITE_LOST, WRITE_TORN, WRITE_APPLIED, FLUSH_LOST = range(1, 5)
+READ_RECORD = 16  # plus the number of the record read that fails
 
 
 def record(plan, sequence):
@@ -41,6 +44,10 @@ def record(plan, sequence):
     struct.pack_into("<Q", data, 120, sequence)
     struct.pack_into("<I", data, 508, zlib.crc32(data[:508]))
     return bytes(data)
+
+
+def faulty(operation, fault):
+    return operation | fault << 8
 
 
 def dev_image(tmp, key, kit):
@@ -100,7 +107,8 @@ def run(tmp, control):
     alternate = encode(root, signer, 3, "OS-B", working.path, trial.path, limit=1)
     (root / "boot").mkdir(exist_ok=True)
     (root / "boot/next").write_bytes(alternate)
-    disk = release.make_volume(tmp, sectors=A//512) + bytes(MIB)
+    # A tail of nonzero neighbours exposes any stray write.
+    disk = release.make_volume(tmp, sectors=A//512) + b"\xa5"*MIB
     disk[A:A+512] = disk[B:B+512] = fresh
     disk = bytes(disk)
     check_profiles(tmp, control, payload, image, plan, disk, True)
@@ -136,6 +144,9 @@ def run(tmp, control):
         cpu.emu_start(entry, END, timeout=120_000_000)
         assert cpu.reg_read(UC_ARM_REG_PC) == END
         after = tuple(bytes(cpu.mem_read(DISK+offset, 512)) for offset in (A, B))
+        tail = bytearray(disk[A:])
+        tail[:512], tail[B-A:B-A+512] = after
+        assert bytes(cpu.mem_read(DISK+A, MIB)) == tail
         result = bytes(cpu.mem_read(CONFIG+32, REPORT_BYTES if operation in (V2_BOOT, OTHER_PORT, OTHER_V2) else 128))
         flag = cpu.reg_read(UC_ARM_REG_R0)
         registers = WATCHDOG_REGS.unpack(cpu.mem_read(CONFIG+len(key)+REPORT_BYTES, WATCHDOG_REGS.size))
@@ -157,7 +168,7 @@ def run(tmp, control):
         if operation == NO_REPORT:
             assert flag == 0 and after == pair and registers == (0, 0, 0)
             return result[:32]
-        if operation in (CONFIRM, LATE, OTHER_CONFIRM):
+        if operation & 0xff in (CONFIRM, LATE, OTHER_CONFIRM):
             print(f"confirmation accepted={flag}", flush=True)
         else:
             if flag:
@@ -231,6 +242,38 @@ def run(tmp, control):
     desc = (trial.folder(tmp) / "kernel-manifest.bin").read_bytes()
     assert disk.count(desc) == 1
     boot(initial, 1, 4, patch=(disk.index(desc), b"X"))
+
+    # An APP left mounted for writing cannot be read at all. No state
+    # grants a trial or a working kit from it.
+    flags, = struct.unpack_from("<I", disk, 1024+96)
+    dirty = 1024+96, struct.pack("<I", flags | 4)
+    unread = boot_result(None, 0, 2, b"model", True)
+    for pair in (initial, attempt, accepted):
+        assert start(pair, patch=dirty) == (0, pair, unread)
+    assert start(attempt, CONFIRM, identity, patch=dirty)[:2] == (0, attempt)
+
+    # A failed debit write ends the session. The next boot of each pair
+    # is checked above: initial, attempt and torn.
+    for fault, stored in ((WRITE_LOST, initial), (WRITE_TORN, torn),
+                          (WRITE_APPLIED, attempt), (FLUSH_LOST, initial)):
+        boot(initial, 0, 9, faulty(BOOT, fault), after=stored)
+    # One debit reads A and B at admission, before the write and after it.
+    for number in range(6):
+        boot(initial, 0, 3 if number < 2 else 9, faulty(BOOT, READ_RECORD+number),
+             after=attempt if number >= 4 else initial)
+
+    half = confirmed[:256] + fresh[256:], spent
+    for fault, stored in ((WRITE_LOST, attempt), (WRITE_TORN, half),
+                          (WRITE_APPLIED, accepted), (FLUSH_LOST, attempt)):
+        assert start(attempt, faulty(CONFIRM, fault), identity)[:2] == (2, stored)
+    # One confirmation reads A and B before the write and after it.
+    for number in range(4):
+        stored = attempt if number < 2 else accepted
+        operation = faulty(CONFIRM, READ_RECORD+number)
+        assert start(attempt, operation, identity)[:2] == (2, stored)
+    # A torn confirmation is never completed and selects working.
+    assert start(half, CONFIRM, identity)[:2] == (0, half)
+    boot(half, 1, 6)
     print("APP tail, watchdog, fallback and confirmation passed", flush=True)
 
 
