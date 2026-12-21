@@ -286,6 +286,7 @@ read. Check the transport and partition trace before interpreting it.
 | 65541 | Missing path component |
 | 65542 | File size, directory size or sector budget outside limits |
 | 65543 | Invalid path |
+| 65544 | Filesystem requires journal recovery |
 
 The reader accepts 1, 2 and 4 KiB blocks, directories up to 16 KiB
 and at most four initialized extents stored in each inode. It allows
