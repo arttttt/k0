@@ -1,5 +1,6 @@
 //! Boot report wire sizes and source identifiers. Both layouts keep the
 //! original offsets for the signed identities and the pending ticket.
+pub const PROPERTY: &core::ffi::CStr = c"k0,boot-result";
 pub const V1_SIZE: usize = 128;
 pub const V2_SIZE: usize = 176;
 pub const DISK: u8 = 1;

@@ -218,7 +218,15 @@ impl Linux<'_> {
         .filter(|_| tree::compatible(buffers.parts[2], stdout))
         .and_then(|line| {
             let extra = self.marker.map(|value| (MARKER, value));
-            chosen::prepare_with(buffers.parts[2], line, initrd?, extra, stdout, report).ok()
+            chosen::prepare_with(
+                buffers.parts[2],
+                line,
+                initrd?,
+                extra,
+                stdout,
+                report.map(|bytes| (k0::formats::k0br::PROPERTY, bytes)),
+            )
+            .ok()
         })
         .filter(|_| !expired());
         let Some(len) = edited else {

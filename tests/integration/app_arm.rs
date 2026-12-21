@@ -314,7 +314,17 @@ pub extern "C" fn simulate_trial(
             let tree = &mut *prepared.buffers.parts[2];
             if !tree::compatible(tree, stdout)
                 || args.is_none_or(|s| {
-                    chosen::prepare_with(tree, s, rd, None, stdout, result.as_deref()).is_err()
+                    chosen::prepare_with(
+                        tree,
+                        s,
+                        rd,
+                        None,
+                        stdout,
+                        result
+                            .as_deref()
+                            .map(|bytes| (k0::formats::k0br::PROPERTY, bytes)),
+                    )
+                    .is_err()
                 })
             {
                 return Ok(None);
