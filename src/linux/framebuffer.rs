@@ -142,15 +142,18 @@ impl Framebuffer {
         let names = size - strings;
 
         let (mut chosen, mut reserved) = (None, None);
-        let mut in_reservations = false;
+        let mut parent = &[][..];
         visit_nodes(tree, |node| {
             if node.depth == 1 {
-                in_reservations = node.name == b"reserved-memory";
+                parent = node.name;
             }
-            if node.depth == 2 && in_reservations {
-                if node.name == name {
-                    return None;
-                }
+            if node.depth == 2
+                && matches!(parent, b"reserved-memory" | b"chosen")
+                && node.name == name
+            {
+                return None;
+            }
+            if node.depth == 2 && parent == b"reserved-memory" {
                 disjoint(node.properties([b"reg"])?[0]?, frame.clone())?;
             }
             if node.properties([b"compatible"])?[0]

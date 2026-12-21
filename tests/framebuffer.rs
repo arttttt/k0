@@ -17,6 +17,10 @@ const SCREEN: Framebuffer = Framebuffer {
 };
 
 fn fixture(request: &[u8], dc: u32, chosen_first: bool) -> Vec<u8> {
+    tree(request, dc, chosen_first, None)
+}
+
+fn tree(request: &[u8], dc: u32, chosen_first: bool, child: Option<&str>) -> Vec<u8> {
     let mut blob = vec![0; 56];
     let mut names = Vec::new();
     let mut prop = |out: &mut Vec<u8>, name: &str, value: &[u8]| {
@@ -41,6 +45,10 @@ fn fixture(request: &[u8], dc: u32, chosen_first: bool) -> Vec<u8> {
     for chosen in [chosen_first, !chosen_first] {
         if chosen {
             begin(&mut blob, "chosen");
+            if let Some(name) = child {
+                begin(&mut blob, name);
+                blob.extend(end);
+            }
         } else {
             begin(&mut blob, "reserved-memory");
             for key in ["#address-cells", "#size-cells"] {
@@ -159,4 +167,12 @@ fn refusal_is_atomic_for_disabled_parent_handle_collision_and_reserved_memory() 
         assert_eq!(SCREEN.publish(&mut bad), None);
         assert_eq!(bad, before);
     }
+}
+
+#[test]
+fn an_existing_chosen_child_cannot_be_shadowed() {
+    let mut blob = tree(&DC.to_be_bytes(), DC, true, Some("framebuffer@87400000"));
+    let before = blob.clone();
+    assert_eq!(SCREEN.publish(&mut blob), None);
+    assert_eq!(blob, before);
 }

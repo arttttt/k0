@@ -16,7 +16,10 @@ RGBA surface and the port's controller path and compatible string. It
 reads the root property `k0,framebuffer-handoff-v1` from the selected,
 verified kit. The value must reference the enabled controller. Disabled
 ancestors, ambiguous handles, a conflicting framebuffer or reservation,
-or insufficient space leave the ordinary prepared tree intact.
+or insufficient space leave the ordinary prepared tree intact. The
+editor needs an empty FDT reservation map and fixed two-cell addresses
+and sizes under `/reserved-memory` with empty `ranges`. The output nodes
+are the handoff signal. The logo trace records only presentation.
 
 The editor adds a [simple-framebuffer](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/display/simple-framebuffer.yaml)
 under `/chosen` and a matching `no-map` region under `/reserved-memory`.
@@ -36,7 +39,9 @@ little-endian CPU. The `display` property references DC0.
 The full surface is prepared before the signed plan is read, including
 when the selected kit ultimately declines handoff. k0 checks both
 register banks, format, addressing and sibling windows on activation.
-It owns the display throughout storage access. Only the selected kit
+The port owns the display throughout storage access. Storage must leave
+DC, display translation and its clocks untouched. After publication k0
+does not reprogram the controller or reacquire HOST1X. Only the selected kit
 with both output nodes keeps the window. A missing or unconfirmed frame,
 an unmarked kit, ZIP boot and embedded fallback never request transfer.
 When k0 has a live window to retire, an unconfirmed disable stops entry.
