@@ -60,7 +60,7 @@ def run(tmp, control):
     path.write_bytes(selected)
     disk = release.make_volume(tmp, sectors=131072)
     result = v2_result(boot_result(selected, 2, 0, kernel))
-    for display in ("live", "inactive", "late-asid"):
+    for display in ("live", "inactive"):
         normal_boot.exercise(tmp, pair, candidate, disk, "valid", frame, split=True,
                              full=True, result=result, display_case=display,
                              keep_frame=display == "live")
@@ -94,6 +94,20 @@ def run(tmp, control):
         normal_boot.exercise(tmp, pair, working.image, disk, "valid", frame, split=True,
                              full=True, result=boot_result(installed, 1, 0, kernel),
                              display_case=display)
+
+    # Reproduce the dev profile with K0BR v1 on the same display path.
+    from app_arm import dev_image
+    dev = dev_image(tmp, key, working)
+    dev_request = REQUEST + 'k0,profile = "dev";'
+    dev_pair = pair_at("dev", overlay(tree, dev_request))
+    for keep in (False, True):
+        if keep:
+            dev = framebuffer.opt_in(tmp, key, working, dev)
+        dev_plan = encode(root, key, 4, "APP", working.path)
+        path.write_bytes(dev_plan)
+        normal_boot.exercise(tmp, dev_pair, dev, release.make_volume(tmp, sectors=131072),
+                             "valid", frame, split=True, full=True, keep_frame=keep,
+                             result=boot_result(dev_plan, 1, 0, kernel, dev=True))
 
     (working.folder(tmp) / "latest.json").write_bytes(working.manifest)
     (working.folder(tmp) / "kernel.zip").write_bytes(working.archive)

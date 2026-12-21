@@ -96,21 +96,16 @@ pub(super) fn finish(
     clocks: &mut Clocks,
     timer: &impl Timer,
     live: Scanout<'_>,
-    #[cfg(feature = "split")] destination: &mut super::Destination,
+    #[cfg(feature = "split")] keep: bool,
 ) -> Result<(), Error> {
     let ready = clocks.with_display(timer, |io, dsi, _soc| {
         if !dsi {
             return false;
         }
         #[cfg(feature = "split")]
-        if let super::Destination::Release(target) = destination
-            && target.keep_frame(|| {
-                _soc.display_translation()[2] == 0
-                    && Display::new(io, timer, RESOLUTION)
-                        .confirms(&live, super::logo::SCREEN.address)
-            })
-        {
-            return true;
+        if keep {
+            return _soc.display_translation()[2] == 0
+                && Display::new(io, timer, RESOLUTION).confirms(&live);
         }
         Display::new(io, timer, RESOLUTION).retire(live)
     });

@@ -130,8 +130,6 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
             assert head.active == head.logo
             if not card.commands:
                 assert head.now - head.shown < 100_000
-                if display_case == "late-asid":
-                    head.reg[logo.MC + 0x240] = 1 << 31
                 if display_case == "lost-clock":
                     head.reg[logo.CAR + 0x10] &= ~logo.DISP1
         card.write(cpu, off, size, value, data)
@@ -140,7 +138,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if frame is not None:
         sctlr = (15, 0, 0, 1, 0, 0, 0)
         cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
-        initial = "live" if display_case in ("lost-clock", "late-asid") else display_case
+        initial = "live" if display_case == "lost-clock" else display_case
         head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame)
         head.reg[logo.CAR + 0x10] |= 1 << 15
         # The display model supplies a locked PLLP. SDMMC4 now samples
@@ -167,8 +165,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         if base == USB_INITRD or (base == IN_TREE and not marked and (result is None or case == 'valid')):
             cpu.mem_protect(base, size, UC_PROT_READ)
     _, dt, end = release.destinations(image)
-    # A signed plan can prepare an alternate DT in an independent page-aligned slot.
-    cpu.mem_map(KERNEL, end - KERNEL + (end - dt if fullscreen else 0))
+    cpu.mem_map(KERNEL, end - KERNEL)
     if not split:
         cpu.mem_map(SCRATCH, logo.STAGING_END - SCRATCH)
     elif frame is not None:
@@ -239,20 +236,22 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     assert pc == (KERNEL if direct else embedded), (case, hex(pc))
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
     final_tree = cpu.reg_read(UC_ARM_REG_R2)
-    assert final_tree == (end if keep_frame else dt if direct else IN_TREE), hex(final_tree)
+    assert final_tree == (dt if direct else IN_TREE), hex(final_tree)
     if case == "bad-firmware":
         assert not card.commands and not card.reads
         return set()
     reads = card.check(trace)
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
-                              release.PLATFORM, full=full, result=result)
+                              release.PLATFORM, full=full, result=result, scanout=keep_frame)
         if fullscreen:
-            plain = (tmp / "out.dtb").read_bytes()
-            assert b"framebuffer@" not in plain and b"simple-framebuffer" not in plain
+            output = tmp / "out.dtb"
             if keep_frame:
                 from framebuffer import check_output
-                check_output(cpu, tmp, final_tree, plain, result)
+                check_output(output, result)
+            else:
+                blob = output.read_bytes()
+                assert b"framebuffer@" not in blob and b"simple-framebuffer" not in blob
     mode = "marked" if marked else "read-only DTB"
     if result is not None and not direct:
         mode = "embedded with K0BR"

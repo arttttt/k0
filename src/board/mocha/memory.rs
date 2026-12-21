@@ -21,9 +21,6 @@ pub(super) const VERIFY_TIMEOUT_US: u32 = 120_000_000;
 #[cfg(any(test, all(feature = "ext4", feature = "android")))]
 pub(super) const ZIMAGE_WORKSPACE: u32 = 128 * 1024;
 
-#[cfg(any(test, all(feature = "ext4", feature = "android")))]
-pub(super) const TREE_EXTRA: u32 = 16 * 1024;
-
 /// The incoming image covers k0, its stack and the embedded kernel.
 /// All firmware inputs remain live until the external boot is ready.
 #[cfg(any(test, all(feature = "ext4", feature = "android")))]
@@ -35,6 +32,7 @@ pub(super) fn plan(
 ) -> Result<Placement, Error> {
     // ARM zImage writes BSS, a 4 KiB stack and up to 64 KiB of heap
     // above its last file byte. See docs/mocha.md for the tested profile.
+    const TREE_EXTRA: u32 = 16 * 1024;
     let live = [image, tree, initrd, FRAMEBUFFER];
     for (i, range) in live.iter().enumerate() {
         if range.is_empty() || range.start < RAM.start || range.end > RAM.end {

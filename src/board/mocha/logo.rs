@@ -14,12 +14,19 @@ use k0::{
 
 const WIDTH: u16 = 512;
 #[cfg(feature = "split")]
-pub(super) const SCREEN: k0::linux::framebuffer::Rgba = k0::linux::framebuffer::Rgba {
-    width: super::RESOLUTION.width,
-    height: SCREEN_HEIGHT,
-    address: super::memory::MEMORY.staging.end
-        - super::RESOLUTION.width as u32 * SCREEN_HEIGHT as u32 * 4,
-};
+pub(super) fn framebuffer(live: &Scanout<'_>) -> Option<k0::linux::framebuffer::Framebuffer> {
+    use k0::linux::framebuffer::{Controller, Framebuffer};
+    let mode = super::RESOLUTION;
+    Some(Framebuffer {
+        controller: Controller {
+            path: "/host1x@50000000/dc@54200000",
+            compatible: "nvidia,tegra124-dc",
+        },
+        address: live.fullscreen_address(mode)?,
+        width: mode.width,
+        height: mode.height,
+    })
+}
 const SCREEN_HEIGHT: u16 = super::RESOLUTION.height;
 const LOGO_HEIGHT: u16 = 256;
 const VERSION_HEIGHT: u16 = 64;

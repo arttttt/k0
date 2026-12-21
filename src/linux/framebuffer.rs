@@ -1,91 +1,139 @@
 //! Publish a linear RGBA scanout and its matching no-map reservation.
-//! The caller supplies a prepared, packed Linux tree and a separate output.
-use super::{tree_size, visit_nodes};
+//! Append both nodes in one preflighted edit of the selected Linux tree.
+use super::{
+    fdt::{MAX_TREE, word},
+    tree_size, visit_nodes,
+    writer::{self, Writer},
+};
 
 #[derive(Clone, Copy)]
-pub struct Rgba {
+pub struct Controller {
+    /// Absolute path of the primary display engine in the signed tree.
+    pub path: &'static str,
+    pub compatible: &'static str,
+}
+
+/// One tightly packed little-endian RGBA surface already in scanout.
+#[derive(Clone, Copy)]
+pub struct Framebuffer {
+    pub controller: Controller,
     pub address: u32,
     pub width: u16,
     pub height: u16,
 }
 
+impl Controller {
+    /// Only the root of the selected tree can request a handoff. Check the
+    /// entire controller path, including the status of each ancestor.
+    fn requested(self, tree: &[u8]) -> Option<u32> {
+        let path = self.path.strip_prefix('/')?;
+        let depth = path.split('/').count();
+        let mut matched = 0;
+        let mut requested = None;
+        let mut found = false;
+        visit_nodes(tree, |node| {
+            if node.depth == 0 {
+                let [value] = node.properties([b"k0,framebuffer-handoff-v1"])?;
+                let id = u32::from_be_bytes(value?.try_into().ok()?);
+                if matches!(id, 0 | u32::MAX) {
+                    return None;
+                }
+                requested = Some(id);
+            }
+            let [handle, alias, status, compat] =
+                node.properties([b"phandle", b"linux,phandle", b"status", b"compatible"])?;
+            matched = matched.min(node.depth.saturating_sub(1));
+            if matched < depth
+                && node.depth == matched + 1
+                && path.split('/').nth(matched)?.as_bytes() == node.name
+            {
+                if !matches!(status, None | Some(b"ok\0" | b"okay\0")) {
+                    return None;
+                }
+                matched += 1;
+            }
+            let id = requested?.to_be_bytes();
+            if matched == depth && node.depth == depth {
+                if found
+                    || handle != Some(&id)
+                    || alias.is_some_and(|v| v != id)
+                    || !compat?
+                        .strip_suffix(&[0])?
+                        .split(|b| *b == 0)
+                        .any(|s| s == self.compatible.as_bytes())
+                {
+                    return None;
+                }
+                found = true;
+            } else if handle == Some(&id) || alias == Some(&id) {
+                return None;
+            }
+            Some(())
+        })?;
+        requested.filter(|_| found)
+    }
+}
+
 const BEGIN_NODE: u32 = 1;
 const END_NODE: u32 = 2;
-const PROP: u32 = 3;
 const TWO: &[u8] = &2u32.to_be_bytes();
-const MAX_TREE: usize = 2 * 1024 * 1024;
 
-struct Additions<'a> {
-    tokens: &'a mut [u8],
-    names: &'a mut [u8],
-    used: usize,
-    named: usize,
-    first_name: usize,
+fn begin(edits: &mut Writer<'_>, name: &[u8], reg: &[u8]) -> Option<()> {
+    edits.word(BEGIN_NODE)?;
+    edits.bytes(name, true)?;
+    edits.property(c"reg", reg)
 }
 
-impl Additions<'_> {
-    fn bytes(&mut self, data: &[u8]) -> Option<()> {
-        let end = self.used + data.len();
-        self.tokens.get_mut(self.used..end)?.copy_from_slice(data);
-        self.used = end.next_multiple_of(4);
-        self.tokens.get_mut(end..self.used)?.fill(0);
-        Some(())
+fn disjoint(reg: &[u8], frame: core::ops::Range<u64>) -> Option<()> {
+    let (ranges, tail) = reg.as_chunks::<16>();
+    if ranges.is_empty() || !tail.is_empty() {
+        return None;
     }
-
-    fn word(&mut self, value: u32) -> Option<()> {
-        self.bytes(&value.to_be_bytes())
-    }
-
-    fn property(&mut self, name: &core::ffi::CStr, value: &[u8]) -> Option<()> {
-        let key = name.to_bytes_with_nul();
-        self.word(PROP)?;
-        self.word(value.len() as u32)?;
-        self.word((self.first_name + self.named) as u32)?;
-        self.bytes(value)?;
-        self.names
-            .get_mut(self.named..self.named + key.len())?
-            .copy_from_slice(key);
-        self.named += key.len();
-        Some(())
-    }
-
-    fn begin(&mut self, address: u32, reg: &[u8]) -> Option<()> {
-        self.word(BEGIN_NODE)?;
-        let mut name = *b"framebuffer@00000000\0";
-        let mut n = address;
-        let mut pos = name.len() - 1;
-        loop {
-            pos -= 1;
-            name[pos] = b"0123456789abcdef"[(n & 15) as usize];
-            n >>= 4;
-            if n == 0 {
-                break;
-            }
+    for range in ranges {
+        let start = u64::from_be_bytes(*range.first_chunk()?);
+        let size = u64::from_be_bytes(*range.last_chunk()?);
+        let end = start.checked_add(size)?;
+        if size == 0 || (start < frame.end && end > frame.start) {
+            return None;
         }
-        let prefix = b"framebuffer@".len();
-        let used = prefix + name.len() - pos;
-        name.copy_within(pos.., prefix);
-        self.bytes(&name[..used])?;
-        self.property(c"reg", reg)
     }
+    Some(())
 }
 
-fn word(blob: &[u8], at: usize) -> Option<usize> {
-    Some(u32::from_be_bytes(*blob.get(at..)?.first_chunk()?) as usize)
-}
-
-impl Rgba {
-    /// Output is usable only on success. Never modify the ordinary boot tree.
-    pub fn publish(&self, tree: &[u8], display: u32, out: &mut [u8]) -> Option<usize> {
-        if matches!(display, 0 | u32::MAX) || self.width == 0 || self.height == 0 {
+impl Framebuffer {
+    /// Accept a validated packed v17 tree with an empty reservation map,
+    /// two-cell fixed reservations and a prepared /chosen. Refusal leaves
+    /// the entire buffer, including the unused tail, untouched.
+    pub fn publish(&self, tree: &mut [u8]) -> Option<usize> {
+        let display = self.controller.requested(tree)?;
+        if self.address == 0 || self.width == 0 || self.height == 0 {
             return None;
         }
         let stride = u32::from(self.width) * 4;
         let length = stride.checked_mul(u32::from(self.height))?;
-        self.address.checked_add(length)?;
+        let end = self.address.checked_add(length)?;
+        let frame = u64::from(self.address)..u64::from(end);
+        let mut name = *b"framebuffer@00000000";
+        let prefix = b"framebuffer@".len();
+        let mut address = self.address;
+        let mut pos = name.len();
+        loop {
+            pos -= 1;
+            name[pos] = b"0123456789abcdef"[(address & 15) as usize];
+            address >>= 4;
+            if address == 0 {
+                break;
+            }
+        }
+        let used = prefix + name.len() - pos;
+        name.copy_within(pos.., prefix);
+        let name = &name[..used];
         let reg = ((u128::from(self.address) << 64) | u128::from(length)).to_be_bytes();
         let size = tree_size(tree, u32::MAX).ok()?;
-        let tree = tree.get(..size)?;
+        tree.get(..size)?;
+        if word(tree, 16)? != 40 || tree.get(40..56)? != [0; 16] {
+            return None;
+        }
         let structure = word(tree, 8)?;
         let strings = word(tree, 12)?;
         let names = word(tree, 32)?;
@@ -95,7 +143,22 @@ impl Rgba {
         }
 
         let (mut chosen, mut reserved) = (None, None);
+        let mut in_reservations = false;
         visit_nodes(tree, |node| {
+            if node.depth == 1 {
+                in_reservations = node.name == b"reserved-memory";
+            }
+            if node.depth == 2 && in_reservations {
+                if node.name == name {
+                    return None;
+                }
+                disjoint(node.properties([b"reg"])?[0]?, frame.clone())?;
+            }
+            if node.properties([b"compatible"])?[0]
+                .is_some_and(|v| v.split(|b| *b == 0).any(|s| s == b"simple-framebuffer"))
+            {
+                return None;
+            }
             let (slot, expected) = match (node.depth, node.name) {
                 (1, b"chosen") => (&mut chosen, [None; 3]),
                 (1, b"reserved-memory") => (&mut reserved, [Some(TWO), Some(TWO), Some(&[][..])]),
@@ -110,17 +173,11 @@ impl Rgba {
         })?;
         let (chosen, reserved) = (chosen?, reserved?);
         // Keep both insertions in scratch until all bounds are known.
-        let mut edits = Additions {
-            tokens: &mut [0; 512],
-            names: &mut [0; 192],
-            used: 0,
-            named: 0,
-            first_name: names,
-        };
+        let mut edits = Writer::new(&mut [0; 512], &mut [0; 192], names);
         edits.property(c"#address-cells", TWO)?;
         edits.property(c"#size-cells", TWO)?;
         edits.property(c"ranges", &[])?;
-        edits.begin(self.address, &reg)?;
+        begin(&mut edits, name, &reg)?;
         edits.property(c"compatible", b"simple-framebuffer\0")?;
         edits.property(c"display", &display.to_be_bytes())?;
         edits.property(c"width", &u32::from(self.width).to_be_bytes())?;
@@ -130,12 +187,12 @@ impl Rgba {
         edits.property(c"status", b"okay\0")?;
         edits.word(END_NODE)?;
         let split = edits.used;
-        edits.begin(self.address, &reg)?;
+        begin(&mut edits, name, &reg)?;
         edits.property(c"no-map", &[])?;
         edits.word(END_NODE)?;
 
         let total = size + edits.used + edits.named;
-        if total > MAX_TREE || total > out.len() {
+        if total > MAX_TREE || total > tree.len() {
             return None;
         }
         let (chosen_data, reserved_data) = edits.tokens[..edits.used].split_at(split);
@@ -143,26 +200,13 @@ impl Rgba {
         if chosen > reserved {
             inserts.swap(0, 1);
         }
-        let mut prev = 0;
-        let mut pos = 0;
-        for (at, data) in inserts {
-            let count = at - prev;
-            out[pos..pos + count].copy_from_slice(&tree[prev..at]);
-            pos += count;
-            out[pos..pos + data.len()].copy_from_slice(data);
-            pos += data.len();
-            prev = at;
-        }
-        out[pos..size + edits.used].copy_from_slice(&tree[prev..]);
-        out[size + edits.used..total].copy_from_slice(&edits.names[..edits.named]);
-        for (at, value) in [
-            (4, total),
-            (12, strings + edits.used),
-            (32, names + edits.named),
-            (36, strings - structure + edits.used),
-        ] {
-            out[at..at + 4].copy_from_slice(&(value as u32).to_be_bytes());
-        }
+        let [(first, a), (second, b)] = inserts;
+        tree.copy_within(second..size, second + edits.used);
+        tree.copy_within(first..second, first + a.len());
+        tree[first..first + a.len()].copy_from_slice(a);
+        tree[second + a.len()..second + edits.used].copy_from_slice(b);
+        tree[size + edits.used..total].copy_from_slice(&edits.names[..edits.named]);
+        writer::header(tree, structure, strings + edits.used, total);
         Some(total)
     }
 }

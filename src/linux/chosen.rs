@@ -1,7 +1,7 @@
 //! Populate a validated /chosen in a separate, writable copy of a release DTB.
 use core::{ffi::CStr, ops::Range};
 
-const MAX_TREE: usize = 2 * 1024 * 1024;
+use super::{fdt, writer};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -13,11 +13,7 @@ pub enum Error {
 }
 
 fn word(data: &[u8], at: usize) -> Result<usize, Error> {
-    let bytes = data
-        .get(at..)
-        .and_then(|b| b.first_chunk())
-        .ok_or(Error::Tree)?;
-    Ok(u32::from_be_bytes(*bytes) as usize)
+    fdt::word(data, at).ok_or(Error::Tree)
 }
 
 fn name_char(c: u8) -> bool {
@@ -190,10 +186,6 @@ fn reservations(data: &[u8]) -> Result<(), Error> {
     Err(Error::Tree)
 }
 
-fn put(tree: &mut [u8], offset: usize, value: usize) {
-    tree[offset..offset + 4].copy_from_slice(&(value as u32).to_be_bytes());
-}
-
 /// Accept a packed version 17 tree followed by caller-provided capacity.
 /// On error the entire buffer, including the spare capacity, is unchanged.
 pub fn prepare(
@@ -258,36 +250,32 @@ pub fn prepare_with(
     let mut grow = 0;
     let mut names = 0;
     for &(key, value, text) in props {
-        if value.len() > MAX_TREE {
+        if value.len() > fdt::MAX_TREE {
             return Err(Error::Space);
         }
         grow += 12 + (value.len() + usize::from(text)).next_multiple_of(4);
         names += key.len();
     }
     let total = size + grow + names;
-    if total > tree.len() || total > MAX_TREE {
+    if total > tree.len() || total > fdt::MAX_TREE {
         return Err(Error::Space);
     }
 
     // Every slice below was bounded above. Moving the original strings
     // together preserves the offsets of all existing property names.
     tree.copy_within(offset..size, offset + grow);
-    tree[offset..offset + grow].fill(0);
-    let mut pos = offset;
-    let mut key_pos = size + grow;
+    let (front, tail) = tree.split_at_mut(size + grow);
+    let mut additions = writer::Writer::new(
+        &mut front[offset..offset + grow],
+        &mut tail[..names],
+        size - strings,
+    );
     for &(key, value, text) in props {
-        let len = value.len() + usize::from(text);
-        put(tree, pos, 3);
-        put(tree, pos + 4, len);
-        put(tree, pos + 8, key_pos - (strings + grow));
-        tree[pos + 12..pos + 12 + value.len()].copy_from_slice(value);
-        pos += 12 + len.next_multiple_of(4);
-        tree[key_pos..key_pos + key.len()].copy_from_slice(key);
-        key_pos += key.len();
+        // The size pass above includes the same property header and padding.
+        additions
+            .put(key, value, text)
+            .expect("preflighted chosen capacity");
     }
-    put(tree, 4, total);
-    put(tree, 12, strings + grow);
-    put(tree, 32, size - strings + names);
-    put(tree, 36, strings - structure + grow);
+    writer::header(tree, structure, strings + grow, total);
     Ok(total)
 }

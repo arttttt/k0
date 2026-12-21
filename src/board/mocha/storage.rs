@@ -13,15 +13,22 @@ use k0::{
     probe::Trace,
 };
 
+pub(super) struct Boot<'a> {
+    pub ram: EntryMemory<'a>,
+    #[cfg(all(feature = "logo", feature = "split"))]
+    pub frame: Option<k0::linux::framebuffer::Framebuffer>,
+}
+
 pub(super) fn run<R: Port, T: Timer>(
     controller: Controller<'_, R, T>,
     ready: bool,
     _timer: &T,
     inputs: Handoff<'_>,
-    _ram: EntryMemory<'_>,
+    boot: Boot<'_>,
     trace: Option<Trace<'_>>,
     #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
 ) -> Destination {
+    let _ram = boot.ram;
     let fields = inputs.probe;
     #[cfg(feature = "verify")]
     if let Some(request) = inputs.verification {
@@ -39,8 +46,7 @@ pub(super) fn run<R: Port, T: Timer>(
             let job = Job {
                 request: &request,
                 #[cfg(all(feature = "logo", feature = "split"))]
-                fullscreen: request.signed_plan
-                    && inputs.display == k0::config::request::DisplayRequest::Logo,
+                frame: boot.frame,
                 marker: fields.marker,
                 source,
                 ram: &ram,

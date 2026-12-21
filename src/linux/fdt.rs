@@ -2,7 +2,9 @@
 use crate::boot::Error;
 use core::ops::Range;
 
-fn word(data: &[u8], offset: usize) -> Option<usize> {
+pub(super) const MAX_TREE: usize = 2 * 1024 * 1024;
+
+pub(super) fn word(data: &[u8], offset: usize) -> Option<usize> {
     let bytes = data.get(offset..)?.first_chunk::<4>()?;
     Some(u32::from_be_bytes(*bytes) as usize)
 }
@@ -10,7 +12,7 @@ fn word(data: &[u8], offset: usize) -> Option<usize> {
 pub fn tree_size(prefix: &[u8], available: u32) -> Result<usize, Error> {
     let size = word(prefix, 4).ok_or(Error::Tree)?;
     if word(prefix, 0) != Some(0xd00d_feed)
-        || !(40..=2 * 1024 * 1024).contains(&size)
+        || !(40..=MAX_TREE).contains(&size)
         || size > available as usize
     {
         return Err(Error::Tree);

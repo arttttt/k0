@@ -339,7 +339,7 @@ def destinations(image):
     return rd, dt, (end + 4095) & ~4095
 
 
-def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False, result=None):
+def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False, result=None, scanout=False):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
     rd, dt, _ = destinations(image)
@@ -384,6 +384,9 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
         expected.append(prop)
         if result[82] == 1:
             expected.append('stdout-path = "serial0:115200n8";')
+    if scanout:
+        assert chosen[len(expected)].strip().startswith("#address-cells =")
+        chosen = chosen[:len(expected)]
     assert [line.strip() for line in chosen] == expected, (chosen, expected)
 
 

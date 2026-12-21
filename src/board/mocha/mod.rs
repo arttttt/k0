@@ -103,6 +103,11 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 let recovery = inputs.recovery;
                 #[cfg(feature = "split")]
                 let (output, embedded) = (inputs.boot_result.take(), _ram.embedded);
+                let boot = storage::Boot {
+                    ram: _ram,
+                    #[cfg(all(feature = "logo", feature = "split"))]
+                    frame: held.as_ref().and_then(logo::framebuffer),
+                };
                 let destination = (|| {
                     #[cfg(feature = "sd")]
                     if inputs.device == k0::config::request::BootDevice::Sd {
@@ -126,7 +131,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                                     true,
                                     &timer,
                                     inputs,
-                                    _ram,
+                                    boot,
                                     trace,
                                     #[cfg(feature = "split")]
                                     &mut report,
@@ -157,7 +162,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                                     ready,
                                     &timer,
                                     inputs,
-                                    _ram,
+                                    boot,
                                     trace,
                                     #[cfg(feature = "split")]
                                     &mut report,
@@ -174,8 +179,6 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     clocks.request_bootloader();
                     return Err(Error::Recovery);
                 }
-                #[cfg(all(feature = "logo", feature = "split"))]
-                let mut destination = destination;
                 #[cfg(feature = "logo")]
                 if let Some(live) = held {
                     display::finish(
@@ -183,7 +186,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         &timer,
                         live,
                         #[cfg(feature = "split")]
-                        &mut destination,
+                        matches!(&destination,Destination::Release(target) if target.keeps_frame),
                     )?;
                 }
                 #[cfg(feature = "split")]

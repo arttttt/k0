@@ -32,6 +32,18 @@ pub struct Scanout<'a> {
     _frame: Frame<'a>,
 }
 
+impl Scanout<'_> {
+    /// A cropped boot logo is not a full, linear scanout.
+    pub fn fullscreen_address(&self, resolution: super::Resolution) -> Option<u32> {
+        let width = u32::from(resolution.width);
+        let height = u32::from(resolution.height);
+        (self.visible.position == 0
+            && self.visible.size == (height << 16 | width)
+            && self.visible.stride == width * 4)
+            .then_some(self.visible.address)
+    }
+}
+
 impl Window {
     fn position(mode: u32, width: u32, height: u32, top: u16) -> Option<u32> {
         let x = (mode & 0xffff).checked_sub(width)? / 2;
@@ -194,9 +206,9 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
 
     /// Recheck both banks, sibling windows and the linear RGBA format
     /// after storage. Adoption also rejects pending updates.
-    pub fn confirms(&mut self, live: &Scanout<'_>, address: u32) -> bool {
+    pub fn confirms(&mut self, live: &Scanout<'_>) -> bool {
         let header = self.io.read(HEADER);
-        let observed = self.adopt(address);
+        let observed = self.adopt(live.visible.address);
         self.io.write(HEADER, header);
         observed == Some(live.visible)
     }
