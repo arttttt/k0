@@ -6,8 +6,6 @@ pub(crate) mod soc;
 
 pub(crate) use entry::Firmware;
 
-#[cfg(feature = "logo")]
-pub(crate) use arch::physical_access;
 #[cfg(feature = "ext4")]
 pub(crate) use arch::stack_used;
 

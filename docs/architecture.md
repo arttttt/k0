@@ -36,7 +36,7 @@ library
   drivers/power     → drivers::Timer
   drivers/pmic      → drivers::Timer, drivers/i2c
   drivers/backlight → drivers::Timer, drivers/i2c
-  linux             → boot, formats::k0br
+  linux             → boot
   config::request   → boot, linux, formats::k0br, config::source, fs::valid_path (ext4)
   loader::stage     → boot::buffers, storage, config::source, fs, formats::{zip, android}, linux
   loader::release   → boot::buffers, loader::stage, config::source, storage, fs, sha2,
@@ -44,13 +44,21 @@ library
     manifest        → ed25519-dalek, base64ct
     split           → loader::release, loader::release::manifest, loader::stage,
                       boot::buffers, storage, config::source, fs, ed25519-dalek
+    plan            → split, manifest, report, config::source, storage, fs,
+                      boot::buffers, ed25519-dalek
+    report          → config::{request, source}, formats::k0br, sha2
+    trial (model)   → plan, report, config::{request, source}, storage, fs
   config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   formats::{zip, android} → storage::ReadAt
-  loader::release::report → config::request, formats::k0br, sha2
   formats::k0br → core
   boot, storage     → core
 ```
+
+The port supplies the result property name and the bytes produced by
+`report`. The request parser checks the permitted wire lengths and requires
+a zero-filled destination. The Linux editor only validates property names,
+collisions and available space. It accepts opaque binary values.
 
 The `android` and `zip` readers can each be enabled alone. The `stage`
 feature adds the loader and selects both readers, ext4 and SHA-256.

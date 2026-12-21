@@ -55,6 +55,10 @@ pub trait Host {
     fn command(&mut self, cmd: Command, arg: u32, data: Option<&mut Block>) -> Result<u32, Error>;
     fn delay(&self, us: u32) -> Result<(), Error>;
 
+    fn window(&self) -> crate::storage::Window {
+        crate::storage::Window::default()
+    }
+
     fn expired(&self) -> bool {
         false
     }
@@ -95,6 +99,12 @@ impl<H: Host> UserArea<'_, H> {
     /// Covers work between transfers, including verification inside a lease.
     pub fn expired(&self) -> bool {
         self.host.expired()
+    }
+}
+
+impl<H: Host> crate::storage::Session for UserArea<'_, H> {
+    fn window(&self) -> crate::storage::Window {
+        self.host.window()
     }
 }
 

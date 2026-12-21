@@ -1,10 +1,10 @@
 //! Single-attempt partition tail. Only model disks implement StateIo.
-use super::{Binding, Kit, Policy, Record, StateIo, Ticket, crc32, gpt, plan};
+use super::{Binding, Kit, Policy, Record, StateIo, Ticket, Write, gpt, plan};
 use crate::{
     config::{request::TrialState, source::BootSource},
     fs,
     loader::release::{
-        plan::{Admission, Control},
+        plan::{Admission, Commit, Control, WatchdogState},
         report::Reason,
     },
     storage::{Block, ReadBlocks},
@@ -17,8 +17,8 @@ const SUPERBLOCK: u32 = 1024 / 512;
 pub trait Watchdog {
     /// Check both timer availability and support for this exact period.
     fn ready(&self, period_ms: u32) -> bool;
-    /// Success leaves a live watchdog for Linux. Failure guarantees it is off.
-    fn arm(&mut self, period_ms: u32) -> bool;
+    /// Only a confirmed inactive watchdog permits a different boot target.
+    fn arm(&mut self, period_ms: u32) -> WatchdogState;
 }
 
 /// Only a port may grant access to this partition's reserved tail.
@@ -64,26 +64,17 @@ enum Phase {
 
 impl Phase {
     fn encode(self, binding: Binding) -> Block {
-        let mut bytes = [0; 512];
-        bytes[..8].copy_from_slice(b"K0TRY\x02\0\0");
-        bytes[8..16].copy_from_slice(&binding.generation.to_le_bytes());
         let sequence: u64 = match self {
             Self::Fresh => 0,
             Self::Spent => 1,
             Self::Confirmed => 2,
         };
-        bytes[16..19].copy_from_slice(&[
-            binding.limit,
-            u8::from(self != Self::Fresh),
-            u8::from(self == Self::Confirmed),
-        ]);
-        bytes[24..56].copy_from_slice(&binding.plan);
-        bytes[56..88].copy_from_slice(&binding.trial.archive);
-        bytes[88..120].copy_from_slice(&binding.trial.descriptor);
-        bytes[120..128].copy_from_slice(&sequence.to_le_bytes());
-        let crc = !crc32(!0, &bytes[..508]);
-        bytes[508..].copy_from_slice(&crc.to_le_bytes());
-        bytes
+        Record {
+            binding,
+            spent: u8::from(self != Self::Fresh),
+            confirmed: self == Self::Confirmed,
+        }
+        .encode_layout(b"K0TRY\x02\0\0", sequence)
     }
 }
 
@@ -150,7 +141,10 @@ impl Pending<'_> {
         {
             return Ok(false);
         }
-        disk.write_record(lba, &next.encode(self.binding))?;
+        disk.write_record(Write {
+            sector: lba,
+            bytes: &next.encode(self.binding),
+        })?;
         disk.flush()?;
         Ok(self.phase(disk)? == Some(next))
     }
@@ -170,14 +164,15 @@ impl<'a, D: StateIo, W: Watchdog> Control<D> for AppTail<'a, W> {
         &mut self,
         disk: &mut D,
         source: &BootSource<'_>,
-        signed: &[u8; plan::SIZE],
-        policy: &Policy<'_>,
+        signed: &plan::Plan<'_>,
     ) -> Result<Admission<Self::Token>, D::Error> {
         let unavailable = Admission::Skip(Reason::Unavailable);
         let Some(tail) = self.tail.filter(|t| t.partition == source.partition()) else {
             return Ok(unavailable);
         };
-        let Some(binding) = single_attempt(signed, policy, tail.partition) else {
+        let Some(binding) = Binding::verified(signed)
+            .filter(|b| b.limit == 1 && tail.partition == signed.partition())
+        else {
             return Ok(unavailable);
         };
         let Some(token) = locate(disk, tail.partition, binding)? else {
@@ -202,17 +197,21 @@ impl<'a, D: StateIo, W: Watchdog> Control<D> for AppTail<'a, W> {
         disk: &mut D,
         token: Self::Token,
         period_ms: u32,
-    ) -> Result<Option<Reason>, D::Error> {
+    ) -> Result<Commit, D::Error> {
         if self
             .tail
             .is_none_or(|t| t.partition != token.partition || t.watchdog_ms.get() != period_ms)
         {
-            return Ok(Some(Reason::Unavailable));
+            return Ok(Commit::Inactive(Reason::Unavailable));
         }
         if !token.advance(disk, Phase::Spent)? {
-            return Ok(Some(Reason::Commit));
+            return Ok(Commit::Inactive(Reason::Commit));
         }
-        Ok((!self.watchdog.arm(period_ms)).then_some(Reason::Watchdog))
+        Ok(match self.watchdog.arm(period_ms) {
+            WatchdogState::Armed => Commit::Armed,
+            WatchdogState::Off => Commit::Inactive(Reason::Watchdog),
+            WatchdogState::Uncertain => Commit::Uncertain,
+        })
     }
 }
 

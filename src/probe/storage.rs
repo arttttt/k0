@@ -159,6 +159,7 @@ fn read_file<D: ReadBlocks>(
         Err(FileError::Missing) => 0x10005,
         Err(FileError::TooLarge) => 0x10006,
         Err(FileError::InvalidPath) => 0x10007,
+        Err(FileError::NeedsRecovery) => 0x10008,
     };
     word.copy_from_slice(&code.to_le_bytes());
     Ok(None)

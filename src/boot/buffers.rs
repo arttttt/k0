@@ -20,9 +20,49 @@ impl Buffers<'_> {
     }
 }
 
+/// Exactly one candidate may use the staging grant at a time. Dropping
+/// a rejected candidate permits retry. Sealing consumes the grant forever.
+pub struct Staging<T>(core::cell::RefCell<Option<T>>);
+
+pub struct Lease<'a, T>(core::cell::RefMut<'a, Option<T>>);
+
+impl<T> Staging<T> {
+    pub fn new(grant: T) -> Self {
+        Self(core::cell::RefCell::new(Some(grant)))
+    }
+
+    pub fn acquire(&self) -> Option<Lease<'_, T>> {
+        let guard = self.0.try_borrow_mut().ok()?;
+        guard.as_ref()?;
+        Some(Lease(guard))
+    }
+}
+
+impl<T> Lease<'_, T> {
+    pub fn grant(&mut self) -> Option<&mut T> {
+        self.0.as_mut()
+    }
+
+    pub fn seal(mut self) -> Option<T> {
+        self.0.take()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_rejected_candidate_can_return_the_grant() {
+        let staging = Staging::new(1);
+        let mut candidate = staging.acquire().unwrap();
+        *candidate.grant().unwrap() = 2;
+        assert!(staging.acquire().is_none());
+        drop(candidate);
+        let working = staging.acquire().unwrap();
+        assert_eq!(working.seal(), Some(2));
+        assert!(staging.acquire().is_none());
+    }
 
     #[test]
     fn ramdisk_ends_before_alignment_padding_and_cannot_wrap() {

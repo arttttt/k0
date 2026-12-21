@@ -6,6 +6,11 @@
 .type _start, %function
 _start:
     cpsid   if
+    @ Never touch the stack, DT, storage or a watchdog through unknown mappings.
+    .equ SCTLR_M_C, (1 << 0) | (1 << 2)
+    mrc     p15, 0, r3, c1, c0, 0
+    tst     r3, #SCTLR_M_C
+    bne     .Lstop
     mov     r5, r1
     mov     r6, r2
 
@@ -31,8 +36,8 @@ _start:
 .Lrelease:
     @ Require the Linux MMU and D-cache entry state for freshly copied code.
     mrc     p15, 0, r3, c1, c0, 0
-    tst     r3, #5
-    bne     .Llinux
+    tst     r3, #SCTLR_M_C
+    bne     .Lstop
     mov     r4, r0
     mov     r6, r1
     dsb     sy

@@ -56,15 +56,44 @@ const EXCESSIVE_PERIOD: u32 = 12;
 const NO_REPORT: u32 = 13;
 const V2_BOOT: u32 = 14;
 const OTHER_V2: u32 = 15;
+const UNCERTAIN: u32 = 16;
+const CLOSE_FAILED: u32 = 17;
+const LATE_COMMIT: u32 = 18;
+const WORKING_IO: u32 = 19;
+const WORKING_ONLY_BUDGET: u32 = 20;
+// Faults of the state medium, passed above the operation number.
+const WRITE_LOST: u32 = 1;
+const WRITE_TORN: u32 = 2;
+const WRITE_APPLIED: u32 = 3;
+const FLUSH_LOST: u32 = 4;
+// Plus the number of the record read that fails.
+const READ_RECORD: u32 = 16;
 const OTHER_LABEL: &str = "OS-B";
 const OTHER_PERIOD_MS: u32 = 12_000;
 
 struct Disk<'a> {
     data: &'a mut [Block; VOLUME + 4],
     op: u32,
+    fault: u32,
+    record_reads: u32,
+    undo: Option<(usize, Block)>,
     reads: usize,
     flushed: &'a Cell<bool>,
     readback: &'a Cell<u8>,
+}
+impl k0::storage::Session for Disk<'_> {
+    fn window(&self) -> k0::storage::Window {
+        k0::storage::Window {
+            remaining_us: if self.op == WORKING_ONLY_BUDGET
+                || (self.op == LATE_COMMIT && self.reads >= 2048)
+            {
+                28_000_000
+            } else {
+                58_000_000
+            },
+            bits_per_second: 51_000_000 / 8,
+        }
+    }
 }
 impl ReadBlocks for Disk<'_> {
     type Error = ();
@@ -80,9 +109,16 @@ impl ReadBlocks for Disk<'_> {
             n if n == LAST - 32 => VOLUME + 3,
             _ => lba.checked_sub(APP).ok_or(())? as usize,
         };
+        if index == VOLUME - 2048 || index == VOLUME - 1024 {
+            let number = self.record_reads;
+            self.record_reads += 1;
+            if self.fault == READ_RECORD + number {
+                return Err(());
+            }
+        }
         *out = *self.data.get(index).ok_or(())?;
         if self.flushed.get() {
-            if self.op == READBACK_FAILED {
+            if self.op == READBACK_FAILED || (self.op == WORKING_IO && self.readback.get() == 3) {
                 return Err(());
             }
             self.readback.set(
@@ -100,19 +136,32 @@ impl ReadBlocks for Disk<'_> {
     }
 }
 impl StateIo for Disk<'_> {
-    fn write_record(&mut self, lba: u32, data: &Block) -> Result<(), ()> {
+    fn write_record(&mut self, op: k0::loader::release::trial::Write<'_>) -> Result<(), ()> {
+        let (lba, data) = (op.sector(), op.bytes());
         let index = lba.checked_sub(APP).ok_or(())? as usize;
         assert!(index == VOLUME - 2048 || index == VOLUME - 1024);
         assert!(!self.flushed.get());
-        if self.op == TORN_WRITE {
+        self.undo = Some((index, self.data[index]));
+        if self.fault == WRITE_LOST {
+            return Err(());
+        }
+        if matches!(self.op, TORN_WRITE | WORKING_IO) || self.fault == WRITE_TORN {
             self.data[index][..256].copy_from_slice(&data[..256]);
         } else {
             self.data[index] = *data
         }
-        Ok(())
+        if matches!(self.fault, WRITE_TORN | WRITE_APPLIED) {
+            Err(())
+        } else {
+            Ok(())
+        }
     }
     fn flush(&mut self) -> Result<(), ()> {
         self.flushed.set(true);
+        if let Some((index, old)) = self.undo.filter(|_| self.fault == FLUSH_LOST) {
+            self.data[index] = old;
+            return Err(());
+        }
         if self.op == FLUSH_FAILED {
             Err(())
         } else {
@@ -135,6 +184,7 @@ pub extern "C" fn simulate_trial(
     scratch: &mut [u8; STAGING],
     op: u32,
 ) -> u32 {
+    let (op, fault) = (op & 0xff, op >> 8);
     let (key, output) = config.data.split_first_chunk_mut::<32>().unwrap();
     let policy = Policy {
         key,
@@ -147,6 +197,9 @@ pub extern "C" fn simulate_trial(
     let mut disk = Disk {
         data,
         op,
+        fault,
+        record_reads: 0,
+        undo: None,
         reads: 0,
         flushed: &Cell::new(false),
         readback: &readback,
@@ -172,18 +225,18 @@ pub extern "C" fn simulate_trial(
             archive: output[41..73].try_into().unwrap(),
             descriptor: output[73..105].try_into().unwrap(),
         };
-        return u32::from(
-            app::confirm(
-                &mut disk,
-                tail.unwrap(),
-                &source,
-                &policy,
-                &output[..41],
-                kit,
-                op != LATE,
-            )
-            .unwrap(),
-        );
+        return match app::confirm(
+            &mut disk,
+            tail.unwrap(),
+            &source,
+            &policy,
+            &output[..41],
+            kit,
+            op != LATE,
+        ) {
+            Ok(accepted) => u32::from(accepted),
+            Err(()) => 2,
+        };
     }
     let mut report = if op == NO_REPORT {
         Report::disabled(Profile::Dev)
@@ -209,6 +262,7 @@ pub extern "C" fn simulate_trial(
                 &source,
                 &policy,
                 &mut report,
+                &mut plan::Exit::default(),
                 &mut control,
                 |_, _, _| -> Result<Option<()>, ()> { panic!() }
             )
@@ -217,16 +271,22 @@ pub extern "C" fn simulate_trial(
         );
         assert_eq!(disk.reads, 0);
         // Exercise the state protocol in isolation. No K0BR v1 is emitted.
+        let Some(verified) = plan::verify(&config.signed, &policy, label) else {
+            return 0;
+        };
         control.tail = Tail::requested(state, MOCHA_LABEL, period);
         assert!(matches!(
-            control.inspect(&mut disk, &source, &config.signed, &policy),
+            control.inspect(&mut disk, &source, &verified),
             Ok(Admission::Skip(_))
         ));
         control.tail = tail;
-        return match control.inspect(&mut disk, &source, &config.signed, &policy) {
+        return match control.inspect(&mut disk, &source, &verified) {
             Ok(Admission::Pending { token, watchdog_ms }) => {
                 let ms = watchdog_ms.get();
-                assert_eq!(control.commit(&mut disk, token, ms), Ok(None));
+                assert_eq!(
+                    control.commit(&mut disk, token, ms),
+                    Ok(plan::Commit::Armed)
+                );
                 config.watchdog = control.watchdog.snapshot();
                 ms
             }
@@ -235,11 +295,13 @@ pub extern "C" fn simulate_trial(
         };
     }
     let mut checks = 0;
+    let mut exit = plan::Exit::default();
     let result = plan::load(
         &mut disk,
         &source,
         &policy,
         &mut report,
+        &mut exit,
         &mut control,
         |disk, slot, result| {
             checks += 1;
@@ -268,7 +330,17 @@ pub extern "C" fn simulate_trial(
             let tree = &mut *prepared.buffers.parts[2];
             if !tree::compatible(tree, stdout)
                 || args.is_none_or(|s| {
-                    chosen::prepare_with(tree, s, rd, None, stdout, result.as_deref()).is_err()
+                    chosen::prepare_with(
+                        tree,
+                        s,
+                        rd,
+                        None,
+                        stdout,
+                        result
+                            .as_deref()
+                            .map(|bytes| (k0::formats::k0br::PROPERTY, bytes)),
+                    )
+                    .is_err()
                 })
             {
                 return Ok(None);
@@ -276,6 +348,31 @@ pub extern "C" fn simulate_trial(
             Ok(Some((result, prepared.digest)))
         },
     );
+    if matches!(
+        op,
+        WORKING_IO | READBACK_FAILED | FLUSH_FAILED | CLOSE_FAILED | UNCERTAIN
+    ) {
+        assert!(!exit.may_retry());
+    }
+    if op == WORKING_ONLY_BUDGET {
+        assert_eq!(checks, 1);
+        assert!(exit.may_retry() && !disk.flushed.get());
+        assert_eq!(control.watchdog.snapshot(), [0; 3]);
+    }
+    let closed = if op == CLOSE_FAILED { Err(()) } else { result };
+    let result = match exit.finish(closed) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            assert_eq!(checks, 1);
+            config.watchdog = control.watchdog.snapshot();
+            return error as u32;
+        }
+    };
+    if op == LATE_COMMIT {
+        assert_eq!(checks, 2);
+        assert!(matches!(result, Ok(Some(_))) && !disk.flushed.get());
+        assert_eq!(control.watchdog.snapshot(), [0; 3]);
+    }
     if op == NO_REPORT {
         // With no ticket channel only the working kit may be checked.
         let (bytes, archive) = result.unwrap().unwrap();

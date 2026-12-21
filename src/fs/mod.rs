@@ -10,6 +10,7 @@ pub enum Error<E> {
     Io(E),
     Format,
     Unsupported,
+    NeedsRecovery,
     Corrupt,
     Missing,
     TooLarge,

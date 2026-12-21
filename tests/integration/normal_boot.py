@@ -21,6 +21,43 @@ import release
 from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, USB_INITRD
 
 
+WATCHDOG_STOP = 8  # boot::Error::Watchdog in the ARM return ABI
+
+
+def check_entry(payload):
+    """Run the firmware entry with no writable RAM and no mapped peripherals."""
+    for name, mask in (("MMU", 1), ("D-cache", 4)):
+        cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
+        # Model SCTLR reads directly. Enabling translation in Unicorn itself
+        # would fault on the very first instruction before testing the guard.
+        from unicorn import UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_R3
+        cpu.mem_map(BASE, 4096)
+        cpu.mem_write(BASE, payload[:4096])
+        from unicorn import UC_PROT_EXEC
+        cpu.mem_protect(BASE, 4096, UC_PROT_READ | UC_PROT_EXEC)
+        mrc = BASE + payload.index(struct.pack("<I", 0xee113f10), 0, 64)
+        stop = BASE + payload.index(struct.pack("<II", 0xe320f003, 0xeafffffd), 0, 256)
+        def control(machine, address, size, data):
+            machine.reg_write(UC_ARM_REG_R3, mask)
+            machine.reg_write(UC_ARM_REG_PC, address + size)
+        cpu.hook_add(UC_HOOK_CODE, control, begin=mrc, end=mrc)
+        cpu.emu_start(BASE, stop, count=24)
+        assert cpu.reg_read(UC_ARM_REG_PC) == stop, name
+
+    # Resume at the board_main return site with the same status produced
+    # by the trial ARM model on uncertain START or an unsuccessful close.
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.mem_map(BASE, 4096)
+    cpu.mem_write(BASE, payload[:4096])
+    after = payload.index(struct.pack("<I", 0xe3510000), 0, 128)
+    cpu.reg_write(UC_ARM_REG_R0, WATCHDOG_STOP)
+    cpu.reg_write(UC_ARM_REG_R1, 0)
+    cpu.emu_start(BASE + after, stop, count=8)
+    assert cpu.reg_read(UC_ARM_REG_PC) == stop
+
+
 class BootDisplay(logo.Head):
     """The logo stays active across card access, then A is disabled."""
 
@@ -51,6 +88,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
              result=None, fault_block=None, label="APP", display_case="live", model=None):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
+    if marked or case == "valid":
+        check_entry(payload)
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
     on_disk = b"k0,signed-plan\0" in tree
     assert b"k0,handoff\0" in tree and (b"k0,manifest\0" in tree) != on_disk
@@ -80,6 +119,11 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         initial = "live" if display_case == "lost-clock" else display_case
         head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame)
         head.reg[logo.CAR + 0x10] |= 1 << 15
+        # The display model supplies a locked PLLP. SDMMC4 now samples
+        # its drive group and pinmux. Unrouted inputs forbid fast timings.
+        apb_misc, pinmux = 0x70000000, 0x70003000
+        for base in (apb_misc, pinmux):
+            cpu.mem_map(base, 4096, UC_PROT_READ)
         for base in (logo.DC, logo.CAR, logo.TIMER, logo.PMC, logo.MC):
             cpu.mmio_map(base, 0x4000 if base == logo.DC else 4096,
                          head.read, base, head.write, base)
@@ -164,6 +208,9 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     assert pc == (KERNEL if direct else embedded), (case, hex(pc))
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
     assert cpu.reg_read(UC_ARM_REG_R2) == (dt if direct else IN_TREE)
+    if case == "bad-firmware":
+        assert not card.commands and not card.reads
+        return set()
     reads = card.check(trace)
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,

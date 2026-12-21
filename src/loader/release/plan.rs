@@ -9,7 +9,7 @@ use crate::{
     boot::buffers::Buffers,
     config::source::BootSource,
     fs,
-    storage::{ReadBlocks, gpt},
+    storage::{ReadBlocks, Session, Window, gpt},
 };
 use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -46,10 +46,61 @@ fn slot<'a>(raw: &'a [u8], manifest: &'static str) -> Option<Slot<'a>> {
         record,
     })
 }
-struct Plan<'a> {
-    bytes: &'a [u8; SIZE],
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    Working,
+    Manual(Slot<'a>),
+    Automatic {
+        trial: Slot<'a>,
+        limit: core::num::NonZeroU8,
+    },
+}
+
+/// Only verify() can construct this proof. No consumer interprets the wire layout.
+pub struct Plan<'a> {
+    generation: core::num::NonZeroU64,
+    digest: Digest,
     working: Slot<'a>,
-    trial: Option<Slot<'a>>,
+    mode: Mode<'a>,
+    partition: &'a str,
+}
+
+impl Plan<'_> {
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+    pub fn digest(&self) -> Digest {
+        self.digest
+    }
+    pub(super) fn requested(&self) -> (Role, Digest) {
+        match self.mode {
+            Mode::Working => (Role::Working, self.working.record),
+            Mode::Manual(slot) | Mode::Automatic { trial: slot, .. } => (Role::Trial, slot.record),
+        }
+    }
+    pub fn partition(&self) -> &str {
+        self.partition
+    }
+    pub fn limit(&self) -> u8 {
+        match self.mode {
+            Mode::Automatic { limit, .. } => limit.get(),
+            _ => 0,
+        }
+    }
+    #[cfg(feature = "trial-model")]
+    pub(super) fn automatic(&self) -> Option<(Digest, Digest)> {
+        let Mode::Automatic { trial, .. } = self.mode else {
+            return None;
+        };
+        Some((trial.archive, trial.record))
+    }
+}
+
+enum PlanRead<'a> {
+    Unavailable,
+    NeedsRecovery,
+    Signed(Plan<'a>),
+    Override(Plan<'a>),
 }
 
 fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
@@ -61,18 +112,19 @@ fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Opt
         b"K0PLAN\x02\0" => split::MANIFEST,
         _ => return None,
     };
-    if raw[8..16] == [0; 8]
-        || raw[18..24] != [0; 6]
+    let generation = core::num::NonZeroU64::new(u64::from_le_bytes(raw[8..16].try_into().ok()?))?;
+    let label = split::string(&raw[88..128])?;
+    if raw[18..24] != [0; 6]
         || split::string(&raw[24..56])? != policy.device
         || split::string(&raw[56..88])? != policy.system
-        || split::string(&raw[88..128])? != partition
+        || label != partition
     {
         return None;
     }
     let working = slot(&raw[128..320], manifest)?;
     let trial = &raw[320..];
-    let trial = match (raw[16], raw[17]) {
-        (0, 0) if trial == [0; 192] => None,
+    let mode = match (raw[16], raw[17]) {
+        (0, 0) if trial == [0; 192] => Mode::Working,
         (mode @ (1 | 2), limit) if (mode == 1) == (limit == 0) => {
             let candidate = slot(trial, manifest)?;
             if candidate.dir == working.dir
@@ -81,14 +133,22 @@ fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Opt
             {
                 return None;
             }
-            Some(candidate)
+            match core::num::NonZeroU8::new(limit) {
+                None => Mode::Manual(candidate),
+                Some(limit) => Mode::Automatic {
+                    trial: candidate,
+                    limit,
+                },
+            }
         }
         _ => return None,
     };
     Some(Plan {
-        bytes,
+        generation,
+        digest: super::digest(bytes, || false)?,
         working,
-        trial,
+        mode,
+        partition: label,
     })
 }
 
@@ -99,6 +159,50 @@ fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
     core::str::from_utf8(bytes)
         .ok()
         .filter(|s| fs::valid_path(s))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Commit {
+    Armed,
+    Inactive(Reason),
+    Uncertain,
+}
+
+/// A failed close after START must never expose the embedded kernel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WatchdogState {
+    #[default]
+    Off,
+    Armed,
+    Uncertain,
+}
+
+/// Lives outside the storage lease, so a failed session close cannot
+/// discard the decision taken after a durable state change.
+#[derive(Default)]
+pub struct Exit {
+    watchdog: WatchdogState,
+    debit_started: bool,
+}
+
+impl Exit {
+    /// An error after the first possible state write cannot safely repeat
+    /// selection, even if the device reports that no data was written.
+    pub fn may_retry(&self) -> bool {
+        !self.debit_started && self.watchdog == WatchdogState::Off
+    }
+    /// Only a checked entry surviving card shutdown can inherit a live
+    /// watchdog. Keep a terminal stop distinct from a recoverable I/O error.
+    pub fn finish<T, E>(
+        self,
+        outcome: Result<Option<T>, E>,
+    ) -> Result<Result<Option<T>, E>, crate::boot::Error> {
+        match self.watchdog {
+            WatchdogState::Off => Ok(outcome),
+            WatchdogState::Armed if matches!(outcome, Ok(Some(_))) => Ok(outcome),
+            _ => Err(crate::boot::Error::Watchdog),
+        }
+    }
 }
 
 pub enum Admission<T> {
@@ -118,8 +222,7 @@ pub trait Control<D: ReadBlocks> {
         &mut self,
         disk: &mut D,
         source: &BootSource<'_>,
-        signed: &[u8; SIZE],
-        policy: &Policy<'_>,
+        plan: &Plan<'_>,
     ) -> Result<Admission<Self::Token>, D::Error>;
     /// Return a fallback reason only if the watchdog is known to be inactive.
     fn commit(
@@ -127,7 +230,7 @@ pub trait Control<D: ReadBlocks> {
         disk: &mut D,
         token: Self::Token,
         period_ms: u32,
-    ) -> Result<Option<Reason>, D::Error>;
+    ) -> Result<Commit, D::Error>;
 }
 
 pub struct ReadOnly;
@@ -137,51 +240,82 @@ impl<D: ReadBlocks> Control<D> for ReadOnly {
         &mut self,
         _: &mut D,
         _: &BootSource<'_>,
-        _: &[u8; SIZE],
-        _: &Policy<'_>,
+        _: &Plan<'_>,
     ) -> Result<Admission<Self::Token>, D::Error> {
         Ok(Admission::Skip(Reason::Unavailable))
     }
-    fn commit(
-        &mut self,
-        _: &mut D,
-        never: Self::Token,
-        _: u32,
-    ) -> Result<Option<Reason>, D::Error> {
+    fn commit(&mut self, _: &mut D, never: Self::Token, _: u32) -> Result<Commit, D::Error> {
         match never {}
     }
 }
 
+// The plan does not contain trusted section sizes. Reserve the full
+// permitted payload per candidate and recheck after actual verification.
+// These are admission floors, not upper bounds on CPU or media latency.
+const VERIFY_FLOOR_US: u32 = 1_000_000;
+const COMMIT_FLOOR_US: u32 = 2_000_000;
+
+fn fits(window: Window, kits: u32, debit: bool) -> bool {
+    let extra = kits * VERIFY_FLOOR_US + if debit { COMMIT_FLOOR_US } else { 0 };
+    let available = window.remaining_us.saturating_sub(extra);
+    let bytes = u64::from(crate::loader::stage::LIMIT) * u64::from(kits);
+    u64::from(available) * u64::from(window.bits_per_second) >= bytes * 8 * 1_000_000
+}
+
 /// The same authenticated plan governs both candidates. Transport errors escape
 /// the loop immediately. A candidate failure releases its staging grant first.
-pub fn load<D: ReadBlocks, O>(
+pub fn load<D: Session, O>(
     disk: &mut D,
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     report: &mut Report,
+    exit: &mut Exit,
     control: &mut impl Control<D>,
     mut check: impl FnMut(&mut D, Slot<'_>, Option<Bytes>) -> Result<Option<O>, D::Error>,
 ) -> Result<Option<O>, D::Error> {
+    if !exit.may_retry() {
+        exit.watchdog = WatchdogState::Uncertain;
+        return Ok(None);
+    }
     let mut raw = [0; SIZE];
     report.reason(Reason::Plan);
     if !report.accepts(source.partition()) {
         return Ok(None);
     }
-    let Some((plan, forced)) = read(disk, source, policy, &mut raw)? else {
-        return Ok(None);
+    let (plan, forced) = match read(disk, source, policy, &mut raw)? {
+        PlanRead::Unavailable => return Ok(None),
+        PlanRead::NeedsRecovery => {
+            report.reason(Reason::NeedsRecovery);
+            return Ok(None);
+        }
+        PlanRead::Override(p) => (p, true),
+        PlanRead::Signed(p) => (p, false),
     };
-    let (role, requested) = plan
-        .trial
-        .map_or((Role::Working, plan.working), |t| (Role::Trial, t));
-    report.requested(plan.bytes, role, requested.record);
+    let (role, requested) = plan.requested();
+    report.requested(
+        plan.generation(),
+        plan.digest(),
+        role,
+        requested,
+        plan.limit(),
+    );
     report.reason(Reason::Normal);
-    if let Some(trial) = plan.trial {
+    if let Mode::Manual(trial) | Mode::Automatic { trial, .. } = plan.mode {
         let admission = if forced {
             Admission::Skip(Reason::Override)
-        } else if plan.bytes[16] == 1 {
+        } else if matches!(plan.mode, Mode::Manual(_)) {
             Admission::Ready
         } else {
-            control.inspect(disk, source, plan.bytes, policy)?
+            control.inspect(disk, source, &plan)?
+        };
+        let admission = match admission {
+            Admission::Ready if !fits(disk.window(), 2, false) => {
+                Admission::Skip(Reason::InvalidTrial)
+            }
+            Admission::Pending { .. } if !fits(disk.window(), 2, true) => {
+                Admission::Skip(Reason::Unavailable)
+            }
+            other => other,
         };
         // A pending ticket exists only in the staged tree. Failure drops
         // the checked entry, so it cannot reach Linux via a fallback.
@@ -197,11 +331,24 @@ pub fn load<D: ReadBlocks, O>(
                 if let Some(bytes) = report.pending(trial.record, watchdog_ms.get()) {
                     report.reason(Reason::InvalidTrial);
                     if let Some(target) = check(disk, trial, Some(bytes))? {
-                        report.reason(Reason::Commit);
-                        let fallback = control.commit(disk, token, watchdog_ms.get())?;
-                        report.reason(fallback.unwrap_or(Reason::Normal));
-                        if fallback.is_none() {
-                            return Ok(Some(target));
+                        // A failed arm may still require the complete working kit.
+                        if !fits(disk.window(), 1, true) {
+                            report.reason(Reason::Unavailable);
+                        } else {
+                            report.reason(Reason::Commit);
+                            exit.debit_started = true;
+                            match control.commit(disk, token, watchdog_ms.get())? {
+                                Commit::Armed => {
+                                    exit.watchdog = WatchdogState::Armed;
+                                    report.reason(Reason::Normal);
+                                    return Ok(Some(target));
+                                }
+                                Commit::Uncertain => {
+                                    exit.watchdog = WatchdogState::Uncertain;
+                                    return Ok(None);
+                                }
+                                Commit::Inactive(reason) => report.reason(reason),
+                            }
                         }
                     }
                 } else {
@@ -210,11 +357,15 @@ pub fn load<D: ReadBlocks, O>(
             }
         }
     }
-    let working = check(
-        disk,
-        plan.working,
-        report.kit(Role::Working, plan.working.record),
-    )?;
+    if !fits(disk.window(), 1, false) {
+        report.reason(Reason::Media);
+        return Ok(None);
+    }
+    // Freeze the fallback reason in the candidate tree. Any failure to
+    // read or close this session now belongs to working, not to the debit.
+    let bytes = report.kit(Role::Working, plan.working.record);
+    report.reason(Reason::Media);
+    let working = check(disk, plan.working, bytes)?;
     if working.is_none() {
         report.reason(Reason::InvalidWorking);
     }
@@ -226,34 +377,36 @@ fn read<'a, D: ReadBlocks>(
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     raw: &'a mut [u8; SIZE],
-) -> Result<Option<(Plan<'a>, bool)>, D::Error> {
+) -> Result<PlanRead<'a>, D::Error> {
     let mut part = match gpt::open(disk, source.partition()) {
         Ok(p) => p,
         Err(gpt::Error::Io(e)) => return Err(e),
-        _ => return Ok(None),
+        _ => return Ok(PlanRead::Unavailable),
     };
     match fs::read_file(&mut part, source.path(), raw) {
         Ok(SIZE) => {}
+        Err(fs::Error::NeedsRecovery) => return Ok(PlanRead::NeedsRecovery),
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
-        _ => return Ok(None),
+        _ => return Ok(PlanRead::Unavailable),
     }
     let Some(plan) = verify(raw, policy, source.partition()) else {
-        return Ok(None);
+        return Ok(PlanRead::Unavailable);
     };
-    if plan.trial.is_some() {
+    if !matches!(plan.mode, Mode::Working) {
         let mut name = [0; 255];
         let Some(marker) = path(&mut name, source.path(), ".working") else {
-            return Ok(None);
+            return Ok(PlanRead::Unavailable);
         };
         let mut command = [0; 8];
         match fs::read_file(&mut part, marker, &mut command) {
-            Err(fs::Error::Missing) => return Ok(Some((plan, false))),
+            Err(fs::Error::Missing) => return Ok(PlanRead::Signed(plan)),
             Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
             // Malformed or unreadable local overrides never opt into trial.
             _ => {}
         }
+        return Ok(PlanRead::Override(plan));
     }
-    Ok(Some((plan, true)))
+    Ok(PlanRead::Signed(plan))
 }
 
 pub fn fetch<'a, D: ReadBlocks>(
@@ -290,28 +443,31 @@ pub fn fetch<'a, D: ReadBlocks>(
     )
 }
 
-fn verify<'a>(raw: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
+pub fn verify<'a>(raw: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
     let (body, sig) = raw.split_first_chunk::<SIGNED>()?;
     let key = VerifyingKey::from_bytes(policy.key).ok()?;
     key.verify_strict(body, &Signature::from_slice(sig).ok()?)
         .ok()?;
     parse(raw, policy, partition)
 }
-#[cfg(feature = "trial-model")]
-pub(super) fn automatic(
-    raw: &[u8; SIZE],
-    policy: &Policy<'_>,
-    partition: &str,
-) -> Option<(u64, u8, Digest, Digest)> {
-    let verified = verify(raw, policy, partition)?;
-    if raw[16] != 2 {
-        return None;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn admission_reserves_full_kits_and_a_separate_commit_floor() {
+        let mut window = Window {
+            remaining_us: 58_000_000,
+            bits_per_second: 51_000_000 / 128,
+        };
+        assert!(!fits(window, 1, false));
+        window.bits_per_second = 51_000_000 / 8;
+        assert!(fits(window, 2, true));
+        window.remaining_us = 28_000_000;
+        assert!(fits(window, 1, false));
+        assert!(!fits(window, 1, true));
+        assert!(!fits(window, 2, false));
+        window.remaining_us = 0;
+        assert!(!fits(window, 1, false));
     }
-    let trial = verified.trial?;
-    Some((
-        u64::from_le_bytes(raw[8..16].try_into().ok()?),
-        raw[17],
-        trial.archive,
-        trial.record,
-    ))
 }

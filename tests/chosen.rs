@@ -168,7 +168,16 @@ fn dev_requires_one_exact_stdout_path_and_no_prior_result() {
     let stdout = Some(c"serial0:115200n8");
     let path = ("stdout-path", b"serial0:115200n8\0".as_slice());
     let report = [0x55; 128];
-    let write = |blob: &mut [u8]| prepare_with(blob, "dev", 1..2, None, stdout, Some(&report));
+    let write = |blob: &mut [u8]| {
+        prepare_with(
+            blob,
+            "dev",
+            1..2,
+            None,
+            stdout,
+            Some((c"k0,boot-result", &report)),
+        )
+    };
     for props in [
         vec![],
         vec![path, path],
@@ -206,4 +215,38 @@ fn dev_requires_one_exact_stdout_path_and_no_prior_result() {
             .count(),
         1
     );
+}
+
+#[test]
+fn binary_property_is_independent_of_the_loader() {
+    use k0::linux::chosen::prepare_with;
+    let mut blob = tree(1, &[]);
+    blob.extend([0; 512]);
+    let extra = Some((c"test,marker", "ok"));
+    for key in [
+        c"",
+        c"test,marker",
+        c"bad/key",
+        c"bootargs",
+        c"stdout-path",
+        c"linux,initrd-start",
+    ] {
+        let before = blob.clone();
+        assert_eq!(
+            prepare_with(&mut blob, "x", 1..2, extra, None, Some((key, &[1]))),
+            Err(Error::String)
+        );
+        assert_eq!(blob, before);
+    }
+    let key = c"test,binary";
+    assert_eq!(
+        prepare_with(&mut blob, "x", 1..2, extra, None, Some((key, &[]))),
+        Err(Error::String)
+    );
+    for size in [3, 128, 176] {
+        let mut copy = blob.clone();
+        let data = vec![0x99; size];
+        let n = prepare_with(&mut copy, "x", 1..2, extra, None, Some((key, &data))).unwrap();
+        assert!(copy[..n].windows(size).any(|bytes| bytes == data));
+    }
 }

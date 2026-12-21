@@ -286,6 +286,7 @@ read. Check the transport and partition trace before interpreting it.
 | 65541 | Missing path component |
 | 65542 | File size, directory size or sector budget outside limits |
 | 65543 | Invalid path |
+| 65544 | Filesystem requires journal recovery |
 
 The reader accepts 1, 2 and 4 KiB blocks, directories up to 16 KiB
 and at most four initialized extents stored in each inode. It allows
@@ -811,6 +812,42 @@ It checks file access, rejects mismatched pins, signatures and boards, and tests
 a damaged section, missing or truncated tree, late I/O error and rejected
 firmware arguments. The prefilled buffers distinguish an early refusal
 from clearing all three destinations after a partial load.
+
+### Standalone working kit over USB
+
+Use a trusted standalone USB build with a matching `tunnel4.ko`. The
+following command builds a laboratory pair with a temporary signing key.
+The private key is discarded. The output directory must be new.
+
+```sh
+python3 -B tests/integration/usb_plan.py "$BUILD" "$MKBOOTIMG" out/usb-pair
+```
+
+The test checks the actual pair on the ARM model before exporting
+`APP/`. Install its immutable kit and signed plan following the
+[installation order](../../docs/boot-plan.md#release-and-installation).
+This working-only test uses no state sectors. It does not prepare a
+Manager installation. Leave other partitions and the installed boot
+image unchanged. Keep both RAM images with the matching APP files and
+`public.raw`, the verification key for rebuilding k0 against this test kit.
+
+Use the [USB commands](#verify-over-usb) for each image. Compare the
+kernel release, distinct boot IDs, the loaded module and initrd ranges.
+The direct control and signed kit contain the same USB initramfs and
+module. The embedded rescue initramfs omits the module. For the k0 path
+decode the hex field `k0.result` and compare all bytes with
+`expected.k0br`. Require working and reason 0. Return to stock fastboot
+from both boots. Measure USB enumeration separately from model read
+counts. Neither proves which transfer mode k0 negotiated on hardware.
+
+For a kernel that appends `log_buf_len=1M`, add `--memory-controls` to
+export two more direct RAM boots with the same kernel, initrd and DTB.
+`log1m.img` explicitly requests the log buffer at the original command
+line length. `short.img` omits the console font to leave 20 more bytes
+for built-in arguments. Compare `dt.bootargs.bytes` and Linux's early
+`Memory:` line across the four boots. A long firmware command line can
+truncate the appended log setting. Include the ring's descriptor and
+record storage when comparing reserved memory.
 
 ### Manual kit selection
 

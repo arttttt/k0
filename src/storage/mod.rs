@@ -4,6 +4,17 @@ pub mod gpt;
 
 pub type Block = [u8; 512];
 
+/// Snapshot of the live transfer path. Cleanup time is already excluded.
+#[derive(Clone, Copy, Default)]
+pub struct Window {
+    pub remaining_us: u32,
+    pub bits_per_second: u32,
+}
+
+pub trait Session: ReadBlocks {
+    fn window(&self) -> Window;
+}
+
 pub trait ReadBlocks {
     type Error;
 

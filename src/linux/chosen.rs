@@ -205,14 +205,14 @@ pub fn prepare(
     prepare_with(tree, bootargs, initrd, extra, None, None)
 }
 
-/// A binary report has no string terminator. Keep the approved stdout path intact.
+/// A binary property has no string terminator. Keep the approved stdout path intact.
 pub fn prepare_with(
     tree: &mut [u8],
     bootargs: &str,
     initrd: Range<u32>,
     extra: Option<(&CStr, &str)>,
     stdout: Option<&CStr>,
-    report: Option<&[u8]>,
+    binary: Option<(&CStr, &[u8])>,
 ) -> Result<usize, Error> {
     if initrd.is_empty() || initrd.start == 0 {
         return Err(Error::Initrd);
@@ -231,26 +231,27 @@ pub fn prepare_with(
         (&[], &[], false),
     ];
     let mut count = 3;
-    if let Some((key, value)) = extra {
+    for (key, value, text) in [
+        extra.map(|(key, value)| (key, value.as_bytes(), true)),
+        binary.map(|(key, value)| (key, value, false)),
+    ]
+    .into_iter()
+    .flatten()
+    {
         let name = key.to_bytes();
         if name.is_empty()
-            || matches!(name, b"stdout-path" | b"k0,boot-result")
+            || name == b"stdout-path"
             || name.len() > 127
             || !name.iter().copied().all(name_char)
-            || props[..3].iter().any(|p| p.0 == key.to_bytes_with_nul())
-            || value.contains('\0')
+            || props[..count]
+                .iter()
+                .any(|p| p.0 == key.to_bytes_with_nul())
+            || (text && value.contains(&0))
             || value.is_empty()
         {
             return Err(Error::String);
         }
-        props[3] = (key.to_bytes_with_nul(), value.as_bytes(), true);
-        count += 1;
-    }
-    if let Some(bytes) = report {
-        if !crate::formats::k0br::supported_size(bytes.len()) {
-            return Err(Error::Space);
-        }
-        props[count] = (b"k0,boot-result\0", bytes, false);
+        props[count] = (key.to_bytes_with_nul(), value, text);
         count += 1;
     }
     let props = &props[..count];

@@ -2,7 +2,7 @@
 use core::cell::Cell;
 use k0::{
     drivers::{Registers, watchdog::tegra124},
-    loader::release::trial::app::Watchdog,
+    loader::release::{plan::WatchdogState, trial::app::Watchdog},
 };
 
 const PTV: usize = 0;
@@ -31,11 +31,13 @@ struct Wdt0 {
     cfg: Cell<u32>,
     status: Cell<u32>,
     reject_config: bool,
+    lose_status: bool,
 }
 impl Registers for Wdt0 {
     fn read(&self, reg: usize) -> u32 {
         match reg {
             CFG => self.cfg.get(),
+            STATUS if self.lose_status => 0,
             STATUS => self.status.get(),
             _ => panic!(),
         }
@@ -63,6 +65,7 @@ impl<'a> Pair<'a> {
     pub fn new(op: u32, readback: &'a Cell<u8>) -> Self {
         let wdt = Wdt0 {
             reject_config: op == super::ARM_FAILED,
+            lose_status: op == super::UNCERTAIN,
             ..Wdt0::default()
         };
         let timer = Timer5::default();
@@ -89,12 +92,12 @@ impl Watchdog for Pair<'_> {
         tegra124::supports_period(ms) && tegra124::available(&self.timer, &self.wdt)
     }
 
-    fn arm(&mut self, ms: u32) -> bool {
+    fn arm(&mut self, ms: u32) -> WatchdogState {
         assert_eq!(self.readback.get(), 3);
         match tegra124::start(&mut self.timer, &mut self.wdt, ms) {
-            Ok(()) => true,
-            Err(tegra124::Failure::Inactive) => false,
-            Err(tegra124::Failure::Uncertain) => panic!("cannot enter either OS"),
+            Ok(()) => WatchdogState::Armed,
+            Err(tegra124::Failure::Inactive) => WatchdogState::Off,
+            Err(tegra124::Failure::Uncertain) => WatchdogState::Uncertain,
         }
     }
 }

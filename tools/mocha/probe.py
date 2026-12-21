@@ -22,7 +22,7 @@ def run(*cmd, **kwargs):
     return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, **kwargs).stdout
 
 
-def ramdisk(work, obj, archive, inputs, recipe, revision, acm, entry_map):
+def ramdisk(work, obj, archive, inputs, recipe, revision, acm, entry_map, *, test_module=None):
     # Repack only the standalone init, avoiding storage and module dependencies.
     cpio = gzip.decompress(archive)
     for name in ("bin/busybox", "bin/bootloader", "bin/control", "init"):
@@ -184,6 +184,15 @@ file /bin/bootloader bootloader 0755 0 0
 file /bin/control control 0644 0 0
 file /init init 0755 0 0
 """
+    if test_module is not None:
+        (work / "tunnel4.ko").write_bytes(test_module)
+        manifest += b"file /tunnel4.ko tunnel4.ko 0600 0 0\n"
+        init = work / "init"
+        anchor = b"usb_control &\n"
+        if init.read_bytes().count(anchor) != 1:
+            raise ValueError("Unsupported USB service entry")
+        init.write_bytes(init.read_bytes().replace(
+            anchor, b'/bin/busybox insmod /tunnel4.ko || report "module load failed"\n' + anchor))
     run("sh", "-n", work / "init")
     run("sh", "-n", work / "control")
     return gzip.compress(run(obj / "usr/gen_init_cpio", "-t", "0", "-",

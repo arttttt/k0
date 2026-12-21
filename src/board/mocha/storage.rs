@@ -31,7 +31,7 @@ pub(super) fn run<R: Port, T: Timer>(
             return Destination::Embedded;
         };
         let mut controller = controller;
-        let mut ram = _ram;
+        let ram = k0::boot::buffers::Staging::new(_ram);
         let mut observation = trace.as_ref().map(|_| Measurements::default());
         #[cfg(feature = "split")]
         let baseline = report.clone();
@@ -40,7 +40,7 @@ pub(super) fn run<R: Port, T: Timer>(
                 request: &request,
                 marker: fields.marker,
                 source,
-                ram: ram.lend(),
+                ram: &ram,
                 initrd: initrd.clone(),
             };
             let card = Card {
@@ -69,6 +69,10 @@ pub(super) fn run<R: Port, T: Timer>(
                 t.status.rejected = Some((timing, k0::drivers::mmc::emmc::Rejection::Read));
             }
         }
+        #[cfg(feature = "split")]
+        if let Err(Failure::Stop(error)) = result {
+            return Destination::Stop(error);
+        }
         if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
             trace.storage(observation.host, observation.sectors);
@@ -77,13 +81,15 @@ pub(super) fn run<R: Port, T: Timer>(
                     if let Some(out) = fields.verification {
                         trace.verified(
                             out,
-                            &checked.digest,
-                            checked.tree,
-                            checked.length,
+                            &checked.info.digest,
+                            checked.info.tree,
+                            checked.info.length,
                             _timer.now(),
                         );
                     }
                 }
+                #[cfg(feature = "split")]
+                Err(Failure::Stop(_)) => {} // Returned before tracing.
                 Err(Failure::Fetch | Failure::Read(_)) => {
                     trace.release_progress(ReleaseStep::Requested)
                 }
@@ -94,7 +100,7 @@ pub(super) fn run<R: Port, T: Timer>(
         }
         return result
             .ok()
-            .and_then(|checked| checked.target)
+            .and_then(|checked| checked.into_target())
             .map_or(Destination::Embedded, Destination::Release);
     }
 

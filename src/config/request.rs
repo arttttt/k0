@@ -222,7 +222,7 @@ impl Fields {
                     _ => return None,
                 });
             }
-            b"k0,boot-result" => {
+            name if name == crate::formats::k0br::PROPERTY.to_bytes() => {
                 if self.boot_result.is_some()
                     || !crate::formats::k0br::supported_size(data.len())
                     || data.iter().any(|&v| v != 0)

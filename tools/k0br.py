@@ -21,14 +21,15 @@ PROFILES = ("public", "dev")
 REASONS = {
     0: "Selected the requested kit.",
     1: "Local override selected working.",
-    2: "Plan unavailable or invalid, or filesystem rejected.",
-    3: "Storage or controller session failed.",
-    4: "Trial kit missing, corrupt or incompatible.",
+    2: "Plan unavailable or invalid, or firmware input or filesystem rejected.",
+    3: "Storage or controller session failed or has insufficient time.",
+    4: "Trial kit missing, corrupt, incompatible or over budget.",
     5: "Working kit missing, corrupt or incompatible.",
-    6: "Automatic trial accounting unavailable or invalid.",
+    6: "Automatic trial accounting unavailable, invalid or over budget.",
     7: "Attempt spent without confirmation. Reset cause unknown.",
     8: "Watchdog unavailable or failed to start.",
     9: "Trial state commit or readback failed.",
+    10: "Plan filesystem needs journal recovery.",
 }
 
 
@@ -78,7 +79,9 @@ def decode(data):
         raise ValueError("unknown profile or reason")
     if (r.source == EMBEDDED_IMAGE) != (r.role == EMBEDDED):
         raise ValueError("source and role disagree")
-    if (r.reason == 2 and r.requested) or (r.reason == 5 and not r.requested):
+    if r.reason == 10 and r.version != 2:
+        raise ValueError("journal recovery reason requires K0BR v2")
+    if (r.reason in (2, 10) and r.requested) or (r.reason == 5 and not r.requested):
         raise ValueError("reason disagrees with plan availability")
     if r.reason in (6, 7, 8, 9) and not r.limit:
         raise ValueError("automatic trial reason without a limit")
@@ -99,6 +102,8 @@ def decode(data):
         raise ValueError("missing plan generation or requested kit identity")
     if r.reason == 0 and (r.source != DISK or r.role != r.requested or r.actual_hash != r.requested_hash):
         raise ValueError("selected kit does not match the request")
+    if r.role == WORKING and r.requested == TRIAL and r.actual_hash == r.requested_hash:
+        raise ValueError("working and trial identities must differ")
     if r.attempt:
         if r.reason or r.role != TRIAL or r.attempt > r.limit or not r.watchdog_ms:
             raise ValueError("inconsistent pending trial")
