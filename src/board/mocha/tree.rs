@@ -48,3 +48,67 @@ pub fn compatible(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> bool {
     });
     valid.is_ok() && seen == (1 << 14) - 1
 }
+
+#[cfg(all(feature = "logo", feature = "split"))]
+pub(super) fn display(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> Option<u32> {
+    const DC0: &[&[u8]] = &[b"host1x@50000000", b"dc@54200000"];
+    let mut requested = None;
+    let mut handle = None;
+    let mut controller = false;
+    let mut compatible = false;
+    let mut enabled = None;
+    let valid = chosen::inspect_with_stdout(tree, stdout, |path, item| {
+        let Item::Property(name, value) = item else {
+            if path == DC0 {
+                return !core::mem::replace(&mut controller, true);
+            }
+            return true;
+        };
+        match (path, name) {
+            ([], b"k0,framebuffer-handoff-v1") => {
+                if value.len() != 4 || requested.is_some() {
+                    return false;
+                }
+                requested = Some(u32::from_be_bytes(value.try_into().unwrap()));
+            }
+            (_, b"compatible") if value.split(|b| *b == 0).any(|s| s == b"simple-framebuffer") => {
+                return false;
+            }
+            (DC0, b"compatible") => {
+                if compatible || value != b"nvidia,tegra124-dc\0" {
+                    return false;
+                }
+                compatible = true;
+            }
+            (DC0, b"status") => {
+                if enabled
+                    .replace(matches!(value, b"okay\0" | b"ok\0"))
+                    .is_some()
+                {
+                    return false;
+                }
+            }
+            (DC0, b"phandle") => {
+                if value.len() != 4 || handle.is_some() {
+                    return false;
+                }
+                handle = Some(u32::from_be_bytes(value.try_into().unwrap()));
+            }
+            (_, b"phandle" | b"linux,phandle")
+                if requested.is_some_and(|id| value == id.to_be_bytes()) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        true
+    });
+    let display = requested?;
+    (valid.is_ok()
+        && controller
+        && compatible
+        && enabled.unwrap_or(true)
+        && !matches!(display, 0 | u32::MAX)
+        && handle == Some(display))
+    .then_some(display)
+}

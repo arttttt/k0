@@ -24,7 +24,7 @@ struct Window {
 }
 
 /// Keeps the frame alive across storage. A successful retirement is the
-/// only point at which the CPU may hand its RAM to the next stage.
+/// only way to reuse the frame unless the next stage reserves it.
 #[must_use]
 pub struct Scanout<'a> {
     original: Window,
@@ -190,6 +190,15 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
         }
         result.restored = self.restore(live.original);
         dc.write(HEADER, header);
+    }
+
+    /// Recheck both banks, sibling windows and the linear RGBA format
+    /// after storage. Adoption also rejects pending updates.
+    pub fn confirms(&mut self, live: &Scanout<'_>, address: u32) -> bool {
+        let header = self.io.read(HEADER);
+        let observed = self.adopt(address);
+        self.io.write(HEADER, header);
+        observed == Some(live.visible)
     }
 
     /// Retire the borrowed window in a single frame-boundary update.

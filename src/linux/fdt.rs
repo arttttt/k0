@@ -50,6 +50,10 @@ impl<'a> Node<'a> {
         Some(())
     }
 
+    pub(super) fn children_offset(&self) -> usize {
+        self.offset + self.data.len()
+    }
+
     /// Missing keys are distinct from empty booleans. Reject repeated keys.
     pub fn properties<const N: usize>(&self, keys: [&[u8]; N]) -> Option<[Option<&'a [u8]>; N]> {
         let mut values = [None; N];

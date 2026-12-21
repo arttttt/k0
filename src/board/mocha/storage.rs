@@ -38,6 +38,9 @@ pub(super) fn run<R: Port, T: Timer>(
         let mut attempt = |modes, measurements: &mut Option<Measurements>| {
             let job = Job {
                 request: &request,
+                #[cfg(all(feature = "logo", feature = "split"))]
+                fullscreen: request.signed_plan
+                    && inputs.display == k0::config::request::DisplayRequest::Logo,
                 marker: fields.marker,
                 source,
                 ram: &ram,

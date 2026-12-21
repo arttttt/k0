@@ -17,9 +17,22 @@ use k0::{
 pub(crate) struct Target {
     kernel: u32,
     tree: u32,
+    #[cfg(all(feature = "logo", feature = "split"))]
+    scanout_tree: Option<u32>,
 }
 
 impl Target {
+    #[cfg(all(feature = "logo", feature = "split"))]
+    pub(super) fn keep_frame(&mut self, confirmed: impl FnOnce() -> bool) -> bool {
+        if let Some(tree) = self.scanout_tree
+            && confirmed()
+        {
+            self.tree = tree;
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn addresses(self) -> (u32, u32) {
         (self.kernel, self.tree)
     }
@@ -38,6 +51,8 @@ impl Checked<'_, '_> {
         Some(Target {
             kernel,
             tree: self.info.tree,
+            #[cfg(all(feature = "logo", feature = "split"))]
+            scanout_tree: self.info.scanout_tree,
         })
     }
 }
@@ -47,6 +62,8 @@ pub(super) struct Details {
     pub digest: [u8; 32],
     pub tree: u32,
     pub length: u32,
+    #[cfg(all(feature = "logo", feature = "split"))]
+    scanout_tree: Option<u32>,
 }
 
 pub(super) enum Failure {
@@ -69,6 +86,8 @@ impl From<k0::drivers::mmc::sdhci::SessionError> for Failure {
 
 pub(super) struct Job<'a, 'b, 'ram> {
     pub request: &'b Verification<'a>,
+    #[cfg(all(feature = "logo", feature = "split"))]
+    pub fullscreen: bool,
     pub marker: Option<&'a str>,
     pub source: &'b BootSource<'a>,
     pub ram: &'b Staging<EntryMemory<'ram>>,
@@ -108,6 +127,8 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
         let linux = Linux {
             firmware,
             request: self.request,
+            #[cfg(all(feature = "logo", feature = "split"))]
+            fullscreen: self.fullscreen,
             initrd: self.initrd.clone(),
             marker: self.marker,
         };
@@ -135,7 +156,18 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                                 self.source,
                                 policy,
                                 &mut record,
-                                |sizes| reserve(lease.grant()?.lend(), self.initrd.clone(), sizes),
+                                |sizes| {
+                                    #[cfg(feature = "logo")]
+                                    let sizes = if self.fullscreen {
+                                        // Two independent trees. The first is always usable if
+                                        // late display checks fail after closing storage.
+                                        let [k, r, dt] = sizes;
+                                        [k, r, dt.checked_add(secondary_offset(dt)?)?]
+                                    } else {
+                                        sizes
+                                    };
+                                    reserve(lease.grant()?.lend(), self.initrd.clone(), sizes)
+                                },
                             )?
                             else {
                                 return Ok(None);
@@ -219,7 +251,15 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
     }
 }
 
+#[cfg(all(feature = "logo", feature = "split"))]
+fn secondary_offset(len: u32) -> Option<u32> {
+    len.checked_add(memory::TREE_EXTRA)?
+        .checked_next_multiple_of(4096)
+}
+
 struct Linux<'a> {
+    #[cfg(all(feature = "logo", feature = "split"))]
+    fullscreen: bool,
     firmware: &'a str,
     request: &'a Verification<'a>,
     initrd: Range<u32>,
@@ -246,6 +286,15 @@ impl Linux<'_> {
             Profile::Public => None,
             Profile::Dev => Some(c"serial0:115200n8"),
         };
+        #[cfg(all(feature = "logo", feature = "split"))]
+        let scanout = self
+            .fullscreen
+            .then(|| {
+                let display = tree::display(buffers.parts[2], stdout)?;
+                let len = k0::linux::tree_size(buffers.parts[2], u32::MAX).ok()?;
+                Some((display, secondary_offset(len as u32)?))
+            })
+            .flatten();
         let edited = args::compose(
             self.request.profile,
             prepared.command,
@@ -270,7 +319,15 @@ impl Linux<'_> {
             buffers.clear();
             return Err(Failure::PrepareTree);
         };
+        #[cfg(all(feature = "logo", feature = "split"))]
+        let scanout_tree = scanout.and_then(|(display, offset)| {
+            let (plain, alternative) = buffers.parts[2].split_at_mut_checked(offset as usize)?;
+            super::logo::SCREEN.publish(plain, display, alternative)?;
+            dt.checked_add(offset)
+        });
         Ok(Details {
+            #[cfg(all(feature = "logo", feature = "split"))]
+            scanout_tree,
             kernel: (self.request.mode != ReleaseMode::Inspect).then_some(kernel),
             digest: prepared.digest,
             tree: dt,

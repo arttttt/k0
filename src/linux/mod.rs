@@ -1,5 +1,6 @@
 pub mod chosen;
 mod fdt;
+pub mod framebuffer;
 
 pub(crate) use fdt::scan_chosen;
 pub use fdt::{BootArgsInfo, BootArgsStatus, Node, tree_size, visit_nodes};

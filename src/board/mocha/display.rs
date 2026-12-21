@@ -17,9 +17,10 @@ pub(super) fn run<'a>(
     _ram: &mut EntryMemory<'a>,
     #[cfg(feature = "logo")] held: &mut Option<Scanout<'a>>,
     request: DisplayRequest,
-    release: bool,
+    verification: Option<&k0::config::request::Verification<'_>>,
     mut trace: Option<&mut Trace<'_>>,
 ) -> Result<(), Error> {
+    let release = verification.is_some();
     if request == DisplayRequest::PanelState {
         let trace = trace.ok_or(Error::Tree)?;
         use k0::probe::display::Stream;
@@ -50,7 +51,10 @@ pub(super) fn run<'a>(
         if request == DisplayRequest::Logo && dsi {
             use super::logo::{Mode, show};
             let mode = if release {
-                Mode::Boot(held)
+                Mode::Boot {
+                    held,
+                    fullscreen: verification.is_some_and(|request| request.signed_plan),
+                }
             } else {
                 Mode::Probe(trace.as_deref_mut().ok_or(Error::Tree)?)
             };
@@ -88,15 +92,29 @@ pub(super) fn run<'a>(
 }
 
 #[cfg(all(feature = "logo", feature = "storage"))]
-pub(super) fn retire(
+pub(super) fn finish(
     clocks: &mut Clocks,
     timer: &impl Timer,
     live: Scanout<'_>,
+    #[cfg(feature = "split")] destination: &mut super::Destination,
 ) -> Result<(), Error> {
-    let stopped = clocks.with_display(timer, |io, dsi, _| {
-        dsi && Display::new(io, timer, RESOLUTION).retire(live)
+    let ready = clocks.with_display(timer, |io, dsi, _soc| {
+        if !dsi {
+            return false;
+        }
+        #[cfg(feature = "split")]
+        if let super::Destination::Release(target) = destination
+            && target.keep_frame(|| {
+                _soc.display_translation()[2] == 0
+                    && Display::new(io, timer, RESOLUTION)
+                        .confirms(&live, super::logo::SCREEN.address)
+            })
+        {
+            return true;
+        }
+        Display::new(io, timer, RESOLUTION).retire(live)
     });
-    if matches!(stopped, Ok(true)) {
+    if matches!(ready, Ok(true)) {
         Ok(())
     } else {
         Err(Error::Scanout)

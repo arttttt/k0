@@ -13,6 +13,13 @@ use k0::{
 };
 
 const WIDTH: u16 = 512;
+#[cfg(feature = "split")]
+pub(super) const SCREEN: k0::linux::framebuffer::Rgba = k0::linux::framebuffer::Rgba {
+    width: super::RESOLUTION.width,
+    height: SCREEN_HEIGHT,
+    address: super::memory::MEMORY.staging.end
+        - super::RESOLUTION.width as u32 * SCREEN_HEIGHT as u32 * 4,
+};
 const SCREEN_HEIGHT: u16 = super::RESOLUTION.height;
 const LOGO_HEIGHT: u16 = 256;
 const VERSION_HEIGHT: u16 = 64;
@@ -25,7 +32,10 @@ const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rle"));
 
 pub(super) enum Mode<'call, 'trace, 'ram> {
     Probe(&'call mut Trace<'trace>),
-    Boot(&'call mut Option<Scanout<'ram>>),
+    Boot {
+        held: &'call mut Option<Scanout<'ram>>,
+        fullscreen: bool,
+    },
 }
 
 pub(super) fn show<'a, R: Registers, T: Timer>(
@@ -42,26 +52,37 @@ pub(super) fn show<'a, R: Registers, T: Timer>(
     if translation[2] != 0 {
         return Ok(0);
     }
-    let (mut report, live) = display.present(super::memory::FRAMEBUFFER.start, TOP, || {
+    let (width, height, top) = if matches!(
+        mode,
+        Mode::Boot {
+            fullscreen: true,
+            ..
+        }
+    ) {
+        (super::RESOLUTION.width, SCREEN_HEIGHT, 0)
+    } else {
+        (WIDTH, HEIGHT, TOP)
+    };
+    let (mut report, live) = display.present(super::memory::FRAMEBUFFER.start, top, || {
         let bands = [
             Band {
-                top: 0,
+                top: TOP - top,
                 height: LOGO_HEIGHT,
                 runs: LOGO,
             },
             Band {
-                top: HEIGHT - VERSION_HEIGHT,
+                top: SCREEN_HEIGHT - BOTTOM_MARGIN - VERSION_HEIGHT - top,
                 height: VERSION_HEIGHT,
                 runs: VERSION,
             },
         ];
-        let surface = ram.scanout_words(u32::from(WIDTH) * u32::from(HEIGHT), BLACK)?;
-        Frame::compose(WIDTH, HEIGHT, &bands, BLACK, surface)
+        let surface = ram.scanout_words(u32::from(width) * u32::from(height), BLACK)?;
+        Frame::centered(width, height, WIDTH, &bands, BLACK, surface)
     });
     if let Some(live) = live {
         match mode {
             Mode::Probe(_) => display.probe(live, &mut report),
-            Mode::Boot(held) => {
+            Mode::Boot { held, .. } => {
                 *held = Some(live);
                 return Ok(report.stage);
             }

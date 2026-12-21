@@ -14,6 +14,43 @@ pub struct Band<'a> {
 }
 
 impl<'a> Frame<'a> {
+    /// Center the same bands on a wider prefilled surface. A run can
+    /// span rows, but must never paint the left or right margins.
+    #[cfg(feature = "logo")]
+    pub fn centered(
+        width: u16,
+        height: u16,
+        band_width: u16,
+        bands: &[Band<'_>],
+        background: u32,
+        output: &'a mut [u32],
+    ) -> Option<Self> {
+        let left = usize::from(width.checked_sub(band_width)?) / 2;
+        let stride = usize::from(width);
+        let row = usize::from(band_width);
+        if row == 0 || output.is_empty() || stride.checked_mul(usize::from(height))? != output.len()
+        {
+            return None;
+        }
+        let mut next = 0;
+        for band in bands {
+            let end = band.top.checked_add(band.height)?;
+            if band.height == 0 || band.top < next || end > height {
+                return None;
+            }
+            let mut rows = output[usize::from(band.top) * stride..usize::from(end) * stride]
+                .chunks_exact_mut(stride)
+                .map(|line| &mut line[left..left + row]);
+            Self::paint_rows(band.runs, Some(background), &mut rows)?;
+            next = end;
+        }
+        Some(Self {
+            pixels: output,
+            width,
+            height,
+        })
+    }
+
     /// Overlay disjoint bands on a surface prefilled with `background`.
     /// Validate every run, including those that need no additional stores.
     #[cfg(feature = "logo")]
@@ -24,29 +61,7 @@ impl<'a> Frame<'a> {
         background: u32,
         output: &'a mut [u32],
     ) -> Option<Self> {
-        let stride = usize::from(width);
-        if output.is_empty() || stride.checked_mul(usize::from(height))? != output.len() {
-            return None;
-        }
-        let mut next = 0;
-        for band in bands {
-            let end = band.top.checked_add(band.height)?;
-            if band.height == 0 || band.top < next || end > height {
-                return None;
-            }
-            let offset = usize::from(band.top) * stride;
-            Self::paint(
-                band.runs,
-                Some(background),
-                &mut output[offset..usize::from(end) * stride],
-            )?;
-            next = end;
-        }
-        Some(Self {
-            pixels: output,
-            width,
-            height,
-        })
+        Self::centered(width, height, width, bands, background, output)
     }
 
     /// Render a complete opaque frame directly into the caller's storage.
@@ -88,24 +103,40 @@ impl<'a> Frame<'a> {
         })
     }
 
-    fn paint(encoded: &[u8], background: Option<u32>, mut pixels: &mut [u32]) -> Option<()> {
+    fn paint(encoded: &[u8], background: Option<u32>, pixels: &mut [u32]) -> Option<()> {
+        Self::paint_rows(encoded, background, &mut core::iter::once(pixels))
+    }
+
+    fn paint_rows<'b>(
+        encoded: &[u8],
+        background: Option<u32>,
+        rows: &mut impl Iterator<Item = &'b mut [u32]>,
+    ) -> Option<()> {
+        let mut pixels = rows.next()?;
         let (runs, tail) = encoded.as_chunks::<6>();
         if !tail.is_empty() {
             return None;
         }
         for &[lo, hi, r, g, b, a] in runs {
-            let count = usize::from(u16::from_le_bytes([lo, hi]));
+            let mut count = usize::from(u16::from_le_bytes([lo, hi]));
             if count == 0 || a != 255 {
                 return None;
             }
-            let (run, rest) = pixels.split_at_mut_checked(count)?;
             let color = u32::from_ne_bytes([r, g, b, a]);
-            if Some(color) != background {
-                run.fill(color);
+            while count != 0 {
+                if pixels.is_empty() {
+                    pixels = rows.next()?;
+                }
+                let n = count.min(pixels.len());
+                let (run, rest) = pixels.split_at_mut(n);
+                if Some(color) != background {
+                    run.fill(color);
+                }
+                pixels = rest;
+                count -= n;
             }
-            pixels = rest;
         }
-        pixels.is_empty().then_some(())
+        (pixels.is_empty() && rows.next().is_none()).then_some(())
     }
 
     pub(super) fn address(&self) -> Option<u32> {
@@ -143,6 +174,31 @@ mod tests {
         assert!(Frame::compose(1, 5, &[empty], background, &mut out).is_none());
         assert!(Frame::compose(1, 4, &[row(1)], background, &mut out).is_none());
         assert!(Frame::compose(5, 1, &[row(0)], background, &mut out).is_none());
+    }
+
+    #[cfg(feature = "logo")]
+    #[test]
+    fn runs_wrap_inside_centered_rows() {
+        let color = u32::from_ne_bytes([1, 2, 3, 255]);
+        let mut surface = [0; 16];
+        for count in [3, 5, 4] {
+            let data = [count, 0, 1, 2, 3, 255];
+            let band = Band {
+                top: 1,
+                height: 2,
+                runs: &data,
+            };
+            assert_eq!(
+                Frame::centered(4, 4, 2, &[band], 0, &mut surface).is_some(),
+                count == 4
+            );
+        }
+        assert_eq!(
+            surface,
+            [
+                0, 0, 0, 0, 0, color, color, 0, 0, color, color, 0, 0, 0, 0, 0, 0
+            ]
+        );
     }
 
     #[test]

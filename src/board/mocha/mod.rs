@@ -90,7 +90,7 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     #[cfg(feature = "logo")]
                     &mut held,
                     inputs.display,
-                    inputs.verification.is_some(),
+                    inputs.verification.as_ref(),
                     trace.as_mut(),
                 )?;
             }
@@ -174,9 +174,17 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     clocks.request_bootloader();
                     return Err(Error::Recovery);
                 }
+                #[cfg(all(feature = "logo", feature = "split"))]
+                let mut destination = destination;
                 #[cfg(feature = "logo")]
                 if let Some(live) = held {
-                    display::retire(&mut clocks, &timer, live)?;
+                    display::finish(
+                        &mut clocks,
+                        &timer,
+                        live,
+                        #[cfg(feature = "split")]
+                        &mut destination,
+                    )?;
                 }
                 #[cfg(feature = "split")]
                 if let (Destination::Embedded, Some(out)) = (&destination, output) {
