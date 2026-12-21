@@ -27,6 +27,10 @@ binary
 library
   probe             → drivers, storage, fs, formats::{zip, android}, linux, config::request
   probe::stage      → boot::buffers, sha2
+  drivers/usb       → drivers::{Registers, Timer, clock}
+  fastboot          → sha2, loader::stage (download limit)
+  fastboot::usb     → fastboot, drivers::{Timer, usb packet sizes and speed}
+    chipidea        → fastboot::usb::{Port, Bulk}, drivers::usb::chipidea
   drivers/clock     → drivers::Registers
   drivers/watchdog  → drivers::Registers (trial model only)
   drivers/mmc       → drivers::{Registers, Timer, clock}, storage::{Block, ReadBlocks}
@@ -215,6 +219,8 @@ and the recovery object cannot issue panel commands.
 | Own writable staging slices and clear them on failure | [boot/buffers](../src/boot/buffers.rs) | Trace layout, hashes, disk I/O |
 | Check a location independent of its transport | [source](../src/config/source.rs) | Device access, executing an image |
 | Validate Linux images and expose bounded DTB fields | [linux](../src/linux/) | Disk reads, controller state |
+| Interpret a Fastboot command | [fastboot](../src/fastboot/) | USB registers, board identity selection, execution |
+| Adapt one USB controller | [USB adapter](../src/fastboot/usb/chipidea.rs) | Image policy, clock acquisition |
 | Implement a controller or card protocol | [drivers](../src/drivers/) | GPT, paths, trace encoding |
 | Decode a bounded frame and program the display window | [drivers/display](../src/drivers/display/) | Physical RAM allocation, board wiring and image selection |
 | Validate and translate partition-relative reads | [storage](../src/storage/) | Card commands, filesystem types |
