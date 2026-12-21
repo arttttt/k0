@@ -9,7 +9,7 @@ use k0::{
         request::{Profile, TrialState},
         source::BootSource,
     },
-    formats::k0br::{Medium, V1_SIZE, V2_SIZE},
+    formats::k0br::{Medium, SIZE as REPORT_BYTES},
     linux::chosen,
     loader::release::{
         Policy, plan,
@@ -54,8 +54,7 @@ const OTHER_CONFIRM: u32 = 10;
 const FRACTIONAL_PERIOD: u32 = 11;
 const EXCESSIVE_PERIOD: u32 = 12;
 const NO_REPORT: u32 = 13;
-const V2_BOOT: u32 = 14;
-const OTHER_V2: u32 = 15;
+const OTHER_BOOT: u32 = 15;
 const UNCERTAIN: u32 = 16;
 const CLOSE_FAILED: u32 = 17;
 const LATE_COMMIT: u32 = 18;
@@ -180,7 +179,7 @@ impl StateIo for Disk<'_> {
 
 #[repr(C)]
 pub struct Exchange {
-    data: [u8; 32 + V2_SIZE],
+    data: [u8; 32 + REPORT_BYTES],
     watchdog: [u32; 3],
     signed: [u8; plan::SIZE],
     record_reads: RecordReads,
@@ -215,14 +214,14 @@ pub extern "C" fn simulate_trial(
         readback: &readback,
     };
     let state = (op != MISSING_OPT_IN).then_some(TrialState::AppTailV1);
-    let other = matches!(op, OTHER_PORT | OTHER_CONFIRM | NO_REPORT | OTHER_V2);
+    let other = matches!(op, OTHER_PORT | OTHER_CONFIRM | NO_REPORT | OTHER_BOOT);
     let (label, path) = if other {
         (OTHER_LABEL, "/boot/next")
     } else {
         (MOCHA_LABEL, "/kernels/boot-plan.bin")
     };
     let ms = match op {
-        OTHER_PORT | OTHER_CONFIRM | NO_REPORT | OTHER_V2 => OTHER_PERIOD_MS,
+        OTHER_PORT | OTHER_CONFIRM | NO_REPORT | OTHER_BOOT => OTHER_PERIOD_MS,
         FRACTIONAL_PERIOD => 12_500,
         EXCESSIVE_PERIOD => 300_000,
         _ => MOCHA_PERIOD_MS,
@@ -251,13 +250,14 @@ pub extern "C" fn simulate_trial(
     let mut report = if op == NO_REPORT {
         Report::disabled(Profile::Dev)
     } else {
-        let legacy = BootSource::new(MOCHA_LABEL, "/kernels/boot-plan.bin", None).unwrap();
-        let (size, origin) = if matches!(op, V2_BOOT | OTHER_V2) {
-            (V2_SIZE, &source)
+        // A report for a different GPT label must fail before disk access.
+        let mismatched = BootSource::new(MOCHA_LABEL, "/kernels/boot-plan.bin", None).unwrap();
+        let origin = if op == OTHER_PORT {
+            &mismatched
         } else {
-            (V1_SIZE, &legacy)
+            &source
         };
-        Report::for_source(Profile::Dev, size, Medium::Emmc, origin).unwrap()
+        Report::for_source(Profile::Dev, Medium::Emmc, origin)
     };
     let mut control = AppTail {
         tail,
@@ -280,7 +280,7 @@ pub extern "C" fn simulate_trial(
             .is_none()
         );
         assert_eq!(disk.reads, 0);
-        // Exercise the state protocol in isolation. No K0BR v1 is emitted.
+        // Exercise the state protocol in isolation. No report is emitted.
         let Some(verified) = plan::verify(&config.signed, &policy, label) else {
             return 0;
         };

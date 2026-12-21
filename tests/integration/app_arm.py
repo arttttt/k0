@@ -15,7 +15,7 @@ import normal_boot
 from unittest.mock import patch
 import watchdog
 from pack_split import field, public_key
-from plan_boot import REQUEST, boot_result, encode, v2_result
+from plan_boot import REPORT_BYTES, REQUEST, boot_result, encode
 from probe_image import unpack
 from ram_pair import overlay, repack
 from split_kit import prepare_kits, signed_record
@@ -29,8 +29,7 @@ A, B = SIZE-MIB, SIZE-MIB//2
 CONFIG, SCRATCH = 72*MIB, 73*MIB
 (BOOT, CONFIRM, NO_WATCHDOG, ARM_FAILED, TORN, FLUSH_FAILED, NO_OPT_IN, LATE,
  READBACK, OTHER_PORT, OTHER_CONFIRM, FRACTIONAL_PERIOD, EXCESSIVE_PERIOD, NO_REPORT,
- V2_BOOT, OTHER_V2, UNCERTAIN, CLOSE_FAILED, LATE_COMMIT, WORKING_IO, WORKING_ONLY_BUDGET) = range(21)
-REPORT_BYTES = 176
+ _RESERVED, OTHER_BOOT, UNCERTAIN, CLOSE_FAILED, LATE_COMMIT, WORKING_IO, WORKING_ONLY_BUDGET) = range(21)
 WATCHDOG_REGS = struct.Struct("<III")
 OTHER_SECONDS = 12
 # Faults of the state medium, combined with an operation by faulty().
@@ -151,7 +150,7 @@ def run(tmp, control):
         cpu.mem_map(SCRATCH, 16*MIB)
         cpu.mem_write(BASE, binary)
         cpu.mem_write(DISK, disk)
-        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation in (OTHER_PORT, OTHER_CONFIRM, NO_REPORT, OTHER_V2) else "APP"))
+        cpu.mem_write(DISK+SIZE, headers("OS-B" if operation in (OTHER_PORT, OTHER_CONFIRM, NO_REPORT, OTHER_BOOT) else "APP"))
         for offset, data in zip((A, B), pair, strict=True):
             cpu.mem_write(DISK+offset, data)
         if patch:
@@ -171,7 +170,7 @@ def run(tmp, control):
         tail = bytearray(disk[A:])
         tail[:512], tail[B-A:B-A+512] = after
         assert bytes(cpu.mem_read(DISK+A, MIB)) == tail
-        result = bytes(cpu.mem_read(CONFIG+32, REPORT_BYTES if operation in (V2_BOOT, OTHER_PORT, OTHER_V2) else 128))
+        result = bytes(cpu.mem_read(CONFIG+32, REPORT_BYTES))
         flag = cpu.reg_read(UC_ARM_REG_R0)
         registers = WATCHDOG_REGS.unpack(cpu.mem_read(CONFIG+len(key)+REPORT_BYTES, WATCHDOG_REGS.size))
         if reads is not None:
@@ -180,17 +179,17 @@ def run(tmp, control):
             counters = struct.Struct("<II")
             reads.before_write, reads.total = counters.unpack(cpu.mem_read(offset, counters.size))
         if operation in (UNCERTAIN, CLOSE_FAILED):
-            assert flag == normal_boot.WATCHDOG_STOP and result == bytes(128)
+            assert flag == normal_boot.WATCHDOG_STOP and result == bytes(REPORT_BYTES)
             assert registers[0] and registers[1] and registers[2] == int(operation == CLOSE_FAILED)
             return after
-        if operation in (OTHER_PORT, OTHER_V2):
+        if operation in (OTHER_PORT, OTHER_BOOT):
             if flag:
                 assert registers == (watchdog.ENABLE | watchdog.PERIODIC | watchdog.RELOAD,
                                      watchdog.PMC_TO_CAR | (OTHER_SECONDS << 4) | watchdog.TIMER5,
                                      watchdog.ENABLED)
             else:
                 assert registers == (0, 0, 0)
-            if operation == OTHER_V2:
+            if operation == OTHER_BOOT:
                 return flag, after, result
             assert result == bytes(REPORT_BYTES)
             return flag, after
@@ -204,7 +203,7 @@ def run(tmp, control):
                 watchdog.check_handoff(registers, struct.unpack_from(">I", result, 84)[0])
             else:
                 assert registers == ((watchdog.ENABLE if operation == NO_WATCHDOG else 0), 0, 0)
-            assert result[:5] == b"K0BR" + bytes([2 if operation == V2_BOOT else 1])
+            assert result[:5] == b"K0BR\x02"
             decode(result)
             print(f"operation={operation} armed={flag} role={result[6]} reason={result[7]}", flush=True)
         return flag, after, result
@@ -218,10 +217,10 @@ def run(tmp, control):
     assert start((ready, ready), NO_REPORT) == working_archive
     print("OS-B without a ticket channel selected working and preserved both records", flush=True)
     assert start((ready, ready), OTHER_PORT, alternate) == (OTHER_SECONDS * 1000, (ready, used))
-    expected = bytearray(boot_result(alternate, 2, 0, b"model", True))
+    expected = bytearray(boot_result(alternate, 2, 0, b"model", True, label="OS-B"))
     expected[80] = 1
     struct.pack_into(">I", expected, 84, OTHER_SECONDS * 1000)
-    assert start((ready, ready), OTHER_V2) == (1, (ready, used), v2_result(expected, "OS-B"))
+    assert start((ready, ready), OTHER_BOOT) == (1, (ready, used), expected)
     identity = sha256(alternate).digest() + alternate[8:16][::-1] + bytes([1]) + alternate[448:512]
     assert start((ready, used), OTHER_CONFIRM, identity)[:2] == (1, (done, used))
     print("OS-B model verified debit, 12 s watchdog and confirmation", flush=True)
@@ -236,8 +235,6 @@ def run(tmp, control):
         if pending:
             expected[80] = 1
             struct.pack_into(">I", expected, 84, 30000)
-        if operation == V2_BOOT:
-            expected = v2_result(expected)
         assert result == expected, (result.hex(), expected.hex())
         assert flag == int(pending) and stored == (after or before)
         return result, stored
@@ -251,7 +248,6 @@ def run(tmp, control):
     boot(initial, 1, 6, operation=LATE_COMMIT)
     for op in (UNCERTAIN, CLOSE_FAILED):
         assert start(initial, op) == attempt
-    boot(initial, 2, operation=V2_BOOT, after=attempt, pending=True)
     debit, confirmation = RecordReads(), RecordReads()
     result, charged = boot(initial, 2, after=attempt, pending=True, reads=debit)
     identity = result[48:80]+result[8:16]+result[80:81]+plan[448:480]+result[16:48]
@@ -286,11 +282,9 @@ def run(tmp, control):
     # grants a trial or a working kit from it.
     flags, = struct.unpack_from("<I", disk, 1024+96)
     dirty = 1024+96, struct.pack("<I", flags | 4)
-    unread = boot_result(None, 0, 2, b"model", True)
+    recovery = boot_result(None, 0, 10, b"model", True)
     for pair in (initial, attempt, accepted):
-        assert start(pair, patch=dirty) == (0, pair, unread)
-        recovery = v2_result(boot_result(None, 0, 10, b"model", True))
-        assert start(pair, V2_BOOT, patch=dirty) == (0, pair, recovery)
+        assert start(pair, patch=dirty) == (0, pair, recovery)
     assert start(attempt, CONFIRM, identity, patch=dirty)[:2] == (0, attempt)
 
     # A failed debit write ends the session. The next boot of each pair

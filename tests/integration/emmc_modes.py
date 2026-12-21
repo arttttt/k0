@@ -12,7 +12,7 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R1, UC_ARM_REG_R2
 from emmc_tree import board_tree, node
 import logo
 import normal_boot
-from plan_boot import REQUEST, boot_result, encode, v2_result
+from plan_boot import REQUEST, boot_result, encode
 from probe_image import unpack
 from ram_pair import kit_pair, overlay, repack
 import release
@@ -514,7 +514,7 @@ def run(tmp, control, rails_only):
         select_tree()
 
     def select_tree(payload=binary):
-        chosen = overlay(dtb.read_bytes(), REQUEST.replace("00 " * 128, "00 " * 176))
+        chosen = overlay(dtb.read_bytes(), REQUEST)
         for filename, image in (("control.img", kernel), ("k0.img", payload)):
             (pair / filename).write_bytes(repack(base, image, chosen))
 
@@ -523,7 +523,7 @@ def run(tmp, control, rails_only):
         role, reason, case = (1, 0, "valid") if signed else (0, 2, "bad-plan")
         if name == "cleanup-error":
             reason = 3
-        result = v2_result(boot_result(signed, role, reason, kernel))
+        result = boot_result(signed, role, reason, kernel)
         normal_boot.exercise(tmp, pair, working.image, disk, case, None, split=True,
                              full=True, result=result, model=FastCard(disk, name, expected, delays))
 

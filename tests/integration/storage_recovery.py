@@ -7,7 +7,7 @@ import tempfile
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R2
 
-from plan_boot import REQUEST, boot_result
+from plan_boot import REPORT_BYTES, REQUEST, boot_result
 from probe_image import unpack
 from ram_pair import overlay
 from recovery import BOOTLOADER, PMC
@@ -64,8 +64,8 @@ def exercise(tmp, control, payload, bootloader, card, plan=None):
         assert cpu.mem_read(PMC + 0x50, 4) == struct.pack("<I", BOOTLOADER)
         assert cpu.mem_read(PMC, 4) == struct.pack("<I", 16)
     else:
-        pos = output_offset(tree, b"k0,boot-result", 128)
-        assert cpu.mem_read(IN_TREE + pos, 128) == boot_result(plan, 0, 3, kernel)
+        pos = output_offset(tree, b"k0,boot-result", REPORT_BYTES)
+        assert cpu.mem_read(IN_TREE + pos, REPORT_BYTES) == boot_result(plan, 0, 3, kernel)
 
 
 def check(tmp, control, payload, bootloader, fail_command, stuck):

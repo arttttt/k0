@@ -29,6 +29,10 @@ def check(directory, package, kernel, tree, linked):
     info = json.loads(files["k0.json"])
     assert info["board"] == "mocha" and info["target"] == "armv7a-none-eabi"
     assert info["size"] == len(files["k0.template"])
+    if {"handoff", "split"}.issubset(info["features"]):
+        assert info["boot_report"] == {"version": 2, "bytes": 176}
+    else:
+        assert "boot_report" not in info
     assert b"k0,probe\0" not in tree and b"k0,handoff\0" not in tree
     output = directory / "k0-linux.bin"
     payload = run(package, kernel, output)

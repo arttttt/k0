@@ -12,14 +12,14 @@ pub fn for_request(inputs: &Handoff<'_>) -> Result<Report, Error> {
         .as_ref()
         .map(|v| v.profile)
         .unwrap_or_default();
-    let Some(output) = &inputs.boot_result else {
+    if inputs.boot_result.is_none() {
         return Ok(Report::disabled(profile));
-    };
+    }
     let medium = match inputs.device {
         BootDevice::Emmc => Medium::Emmc,
         #[cfg(feature = "sd")]
         BootDevice::Sd => Medium::Sd,
     };
     let source = inputs.source.as_ref().ok_or(Error::Tree)?;
-    Report::for_source(profile, output.len(), medium, source).ok_or(Error::Tree)
+    Ok(Report::for_source(profile, medium, source))
 }

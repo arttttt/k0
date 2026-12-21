@@ -9,10 +9,9 @@ from typing import NamedTuple
 
 
 PROPERTY = Path("/sys/firmware/devicetree/base/chosen/k0,boot-result")
-# Header, generation, actual and plan hashes, trial fields, requested hash, reserved.
-V1 = struct.Struct(">4s4BQ32s32s4BI32s8s")
-LOCATION = struct.Struct(">BB36s10s")
-V2_SIZE = V1.size + LOCATION.size
+# Identity, trial fields, reserved bytes and the requested storage location.
+WIRE = struct.Struct(">4s4BQ32s32s4BI32s8sBB36s10s")
+VERSION = 2
 DISK, EMBEDDED_IMAGE = 1, 2
 MEDIA = {1: "eMMC", 2: "SD"}
 EMBEDDED, WORKING, TRIAL = range(3)
@@ -52,24 +51,20 @@ class Report(NamedTuple):
 
 
 def decode(data):
-    if len(data) not in (V1.size, V2_SIZE):
-        raise ValueError(f"expected {V1.size} or {V2_SIZE} bytes")
+    if len(data) != WIRE.size:
+        raise ValueError(f"expected {WIRE.size} bytes")
     if not any(data):
         raise ValueError("no report (empty k0,boot-result)")
-    magic, version, *fields, reserved = V1.unpack_from(data)
+    magic, version, *fields, reserved, device, length, label, padding = WIRE.unpack(data)
     if magic != b"K0BR":
         raise ValueError("invalid K0BR magic")
-    if version == 1 and len(data) == V1.size:
-        medium, partition = "eMMC", "APP"
-    elif version == 2 and len(data) == V2_SIZE:
-        device, length, label, padding = LOCATION.unpack_from(data, V1.size)
-        if (device not in MEDIA or not 1 <= length <= len(label)
-                or any(label[length:] + padding)
-                or not re.fullmatch(rb"[A-Za-z0-9._-]+", label[:length])):
-            raise ValueError("invalid requested medium or partition")
-        medium, partition = MEDIA[device], label[:length].decode("ascii")
-    else:
-        raise ValueError(f"unsupported K0BR version {version} or length")
+    if version != VERSION:
+        raise ValueError(f"unsupported K0BR version {version}")
+    if (device not in MEDIA or not 1 <= length <= len(label)
+            or any(label[length:] + padding)
+            or not re.fullmatch(rb"[A-Za-z0-9._-]+", label[:length])):
+        raise ValueError("invalid requested medium or partition")
+    medium, partition = MEDIA[device], label[:length].decode("ascii")
     if any(reserved):
         raise ValueError("nonzero reserved bytes")
     r = Report(*fields, version, medium, partition)
@@ -79,8 +74,6 @@ def decode(data):
         raise ValueError("unknown profile or reason")
     if (r.source == EMBEDDED_IMAGE) != (r.role == EMBEDDED):
         raise ValueError("source and role disagree")
-    if r.reason == 10 and r.version != 2:
-        raise ValueError("journal recovery reason requires K0BR v2")
     if (r.reason in (2, 10) and r.requested) or (r.reason == 5 and not r.requested):
         raise ValueError("reason disagrees with plan availability")
     if r.reason in (6, 7, 8, 9) and not r.limit:
@@ -113,19 +106,15 @@ def decode(data):
 
 
 def explain(r):
-    if r.version == 1:
-        source = "APP" if r.source == DISK else "LNX"
-    else:
-        source = f"{r.medium} {r.partition}" if r.source == DISK else "RAM"
+    source = f"{r.medium} {r.partition}" if r.source == DISK else "RAM"
     requested = ROLES[r.requested] if r.requested else "unknown"
     lines = [
         f"K0BR v{r.version}    Handoff to {source} / {ROLES[r.role]}",
         f"Reason [{r.reason}]  {REASONS[r.reason]}",
         f"Requested   {requested}",
         f"Profile     {PROFILES[r.profile]}",
+        f"Plan source {r.medium} {r.partition}",
     ]
-    if r.version == 2:
-        lines.append(f"Plan source {r.medium} {r.partition}")
     if r.generation:
         lines.append(f"Generation  {r.generation}")
     if r.attempt:
@@ -152,10 +141,10 @@ def main():
     try:
         # Read one extra byte to catch oversized inputs without loading a whole image.
         if args.report == "-":
-            data = sys.stdin.buffer.read(V2_SIZE + 1)
+            data = sys.stdin.buffer.read(WIRE.size + 1)
         else:
             with Path(args.report).open("rb") as stream:
-                data = stream.read(V2_SIZE + 1)
+                data = stream.read(WIRE.size + 1)
         print(explain(decode(data)))
     except (OSError, ValueError) as error:
         parser.exit(1, f"k0br: {error}\n")

@@ -13,7 +13,7 @@ import zipfile
 from kit_choice import build, sign
 import normal_boot
 from pack_split import NAMES, field
-from plan_boot import REQUEST, boot_result, encode, publish, v2_result
+from plan_boot import REQUEST, boot_result, encode, publish
 from ram_pair import overlay, repack
 import release
 
@@ -87,18 +87,18 @@ def prepare(args, tmp):
     (folder / "kernel-manifest.bin").write_bytes(header + sign(key, header))
     plan = encode(root, key, 1, "APP", KIT)
     publish(root / "kernels/boot-plan.bin", plan)
-    request = REQUEST.replace("00 " * 128, "00 " * 176) + 'k0,profile = "dev";'
+    request = REQUEST + 'k0,profile = "dev";'
     incoming = overlay(tree, request)
     binary = (tmp / "out/mocha/k0.bin").read_bytes()
     (pair / "control.img").write_bytes(repack(base, kernel, incoming))
     (pair / "k0.img").write_bytes(repack(base, binary, incoming))
-    result = v2_result(boot_result(plan, 1, 0, kernel, dev=True))
+    result = boot_result(plan, 1, 0, kernel, dev=True)
     disk = release.make_volume(tmp)
     normal_boot.exercise(tmp, pair, direct, disk, "valid", None,
                          split=True, full=True, result=result)
     disk[1024 + 96] |= 4
     normal_boot.exercise(tmp, pair, direct, disk, "dirty", None, split=True, full=True,
-                         result=v2_result(boot_result(None, 0, 10, kernel, dev=True)))
+                         result=boot_result(None, 0, 10, kernel, dev=True))
     shutil.copyfile(tmp / "test.raw", out / "public.raw")
     shutil.copytree(root, out / "APP")
     (out / "k0.img").write_bytes((pair / "k0.img").read_bytes())

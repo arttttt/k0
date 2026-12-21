@@ -67,7 +67,7 @@ a trial. A reset during a writable mount can leave ext4 requiring
 journal recovery. In that case even a durable spent record cannot make
 the plan readable. k0 refuses the filesystem before inspecting trial
 state. If the superblock sets `needs_recovery`, embedded Linux receives
-reason 10 in K0BR v2 or the legacy plan error 2 in v1. A bootloader
+reason 10 in K0BR v2. A bootloader
 recovery request still returns to the bootloader instead. k0
 cannot promise working or reason 7. Repair the volume offline before
 retrying. k0 never replays a journal.
@@ -143,32 +143,25 @@ manifest layouts and reject a v1/v2 name mismatch.
 
 ## Boot report
 
-Reserve an all-zero byte array in the firmware `/chosen/k0,boot-result`
-property. The exact length selects the format. Omit the property for no
-report. Both versions require signed-plan mode with embedded fallback.
-Do not set `k0,on-failure` with a report.
+For a K0BR v2 report, reserve exactly 176 zero bytes (44 cells) in
+the firmware property `/chosen/k0,boot-result`. Omit the property to
+boot without a report. A report requires signed-plan mode with embedded
+fallback. It conflicts with `k0,on-failure`.
 
-| Request | Output |
-| --- | --- |
-| 176 zero bytes (44 cells) | K0BR v2 for any supported medium and GPT label |
-| 128 zero bytes (32 cells) | K0BR v1 for eMMC APP only |
-
-Upgrade k0 and OS readers **before** switching to 176 bytes. Older
-firmware stops in `wfi` on this request, before it can start even the
-embedded Linux image. A new k0 continues to emit v1 for
-existing 128-byte images. Wrong sizes, nonzero bytes and duplicate
-properties are errors. There is no implicit downgrade.
+Any other length, nonzero data or duplicate property stops entry before
+either kernel can run. When updating an existing image, check the
+[package contract](integration.md#boot-report-contract) before replacing k0.
 
 On disk handoff k0 writes the selected kit's Linux tree. On embedded
 fallback it fills the original property. Read either with
 [`tools/k0br.py`](../README.md#read-a-boot-report). Integers are big endian.
 Hashes include signatures. An all-zero buffer means no report.
 
-| Offset | Bytes | K0BR common fields |
+| Offset | Bytes | K0BR v2 fields |
 | --- | --- | --- |
 | 0 | 4 | ASCII `K0BR` |
-| 4 | 1 | Version 1 or 2 |
-| 5 | 1 | Actual source, 1 disk or 2 embedded RAM (v1 names them APP and LNX) |
+| 4 | 1 | Version 2 |
+| 5 | 1 | Actual source, 1 disk or 2 embedded RAM |
 | 6 | 1 | Actual role, 0 embedded, 1 working, 2 trial |
 | 7 | 1 | Reason from the table below |
 | 8 | 8 | Signed plan generation |
@@ -182,12 +175,12 @@ Hashes include signatures. An all-zero buffer means no report.
 | 88 | 32 | SHA-256 of requested kernel-manifest.bin |
 | 120 | 8 | Reserved, all zero |
 
-K0BR v2 appends the requested plan location. On embedded fallback this
+The report includes the requested plan location. On embedded fallback this
 location still identifies the attempted storage request. Byte 5 always
 identifies the actual handoff. The location is diagnostic input from
 the request and cannot authorize a write or establish a valid plan.
 
-| Offset | Bytes | K0BR v2 extension |
+| Offset | Bytes | Requested location |
 | --- | --- | --- |
 | 128 | 1 | Requested medium, 1 eMMC or 2 SD |
 | 129 | 1 | GPT label length in bytes, 1 through 36 |
@@ -213,7 +206,7 @@ manifest on fallback. Embedded handoff identifies the embedded kernel.
 | 7 | Trial | Positive | Working | Attempt consumed without confirmation |
 | 8 | Trial | Positive | Working | Watchdog unavailable or confirmed inactive |
 | 9 | Trial | Positive | Working or embedded | State write, flush or readback failed |
-| 10 | Unknown | 0 | Embedded | Plan filesystem requires journal recovery (v2 only) |
+| 10 | Unknown | 0 | Embedded | Plan filesystem requires journal recovery |
 
 The last failure wins. A transport error during commit terminates the
 session with reason 9. A comparison failure with usable media may still

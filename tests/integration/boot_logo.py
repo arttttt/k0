@@ -11,7 +11,7 @@ import framebuffer
 import logo
 import normal_boot
 from kit_choice import ROOT
-from plan_boot import REQUEST, boot_result, encode, v2_result
+from plan_boot import REQUEST, boot_result, encode
 from probe_image import unpack
 from ram_pair import kit_pair, overlay, repack
 import release
@@ -56,7 +56,7 @@ def run(tmp, control, trees=None):
         normal_boot.exercise(tmp, fallback, base, disk, "bad-plan", frame, split=True,
                              full=True, result=boot_result(None, 0, 2, kernel, dev=dev))
 
-    pair = pair_at("split", overlay(tree, REQUEST.replace("00 " * 128, "00 " * 176)))
+    pair = pair_at("split", overlay(tree, REQUEST))
     root = tmp / "root"
     plan = encode(root, key, 1, "APP", working.path)
     path = root / "kernels/boot-plan.bin"
@@ -66,7 +66,7 @@ def run(tmp, control, trees=None):
             path.unlink()
         disk = release.make_volume(tmp, sectors=131072)
         normal_boot.exercise(tmp, pair, working.image, disk, case, frame, split=True,
-                             full=True, result=v2_result(boot_result(signed, role, reason, kernel)))
+                             full=True, result=boot_result(signed, role, reason, kernel))
 
     # Re-sign only the trial DT. A failed trial must never enable scanout
     # for the unmarked working kit chosen below.
@@ -74,7 +74,7 @@ def run(tmp, control, trees=None):
     selected = encode(root, key, 2, "APP", working.path, trial.path)
     path.write_bytes(selected)
     disk = release.make_volume(tmp, sectors=131072)
-    result = v2_result(boot_result(selected, 2, 0, kernel))
+    result = boot_result(selected, 2, 0, kernel)
     for display in ("live", "inactive", "unconfirmed"):
         normal_boot.exercise(tmp, pair, candidate, disk, "valid", frame, split=True,
                              full=True, result=result, display_case=display,
@@ -96,9 +96,9 @@ def run(tmp, control, trees=None):
     (trial.folder(tmp) / "board.dtb").unlink()
     normal_boot.exercise(tmp, pair, working.image, release.make_volume(tmp, sectors=131072),
                          "valid", frame, split=True, full=True,
-                         result=v2_result(boot_result(both, 1, 4, kernel)))
+                         result=boot_result(both, 1, 4, kernel))
 
-    # Installed images still request the original APP filenames and a v1 report.
+    # K0PLAN v1 filenames are independent of the report format.
     pair = pair_at("installed", overlay(tree, REQUEST.replace("boot-plan.bin", "plan.bin")))
     old = working.folder(tmp) / "kit.bin"
     old.write_bytes(old.with_name("kernel-manifest.bin").read_bytes())
@@ -110,7 +110,7 @@ def run(tmp, control, trees=None):
                              full=True, result=boot_result(installed, 1, 0, kernel),
                              display_case=display)
 
-    # Reproduce the dev profile with K0BR v1 on the same display path.
+    # Reproduce the dev profile with K0BR v2 on the same display path.
     from app_arm import dev_image
     dev = dev_image(tmp, key, working)
     dev_request = REQUEST + 'k0,profile = "dev";'

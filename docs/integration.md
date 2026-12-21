@@ -166,11 +166,20 @@ K0PLAN v2 requires `kernel-manifest.bin`. K0PLAN v1 still requires
 path in sync with the installed plan. Renaming a manifest alone will
 break that plan.
 
-For an optional K0BR v2 report with embedded fallback, reserve 176 zero
-bytes (44 cells) in `/chosen/k0,boot-result`. A 128-byte reservation
-keeps K0BR v1 on eMMC APP. Upgrade k0 and report readers first. Older
-k0 builds halt on the larger request even before embedded fallback.
-The plan and report versions can migrate independently.
+### Boot report contract
+
+A package with both `handoff` and `split` includes `boot_report` in
+`k0.json` with `{"version": 2, "bytes": 176}`. A package without this field
+makes no promise about report support. The outer image builder supplies
+the firmware tree. The ZIP only attaches the kernel and cannot check that tree.
+
+For a signed plan with embedded fallback, omit `/chosen/k0,boot-result`
+or reserve exactly 176 zero bytes (44 cells). **A 128-byte reservation
+halts k0 before either kernel can run.** Update the firmware DTB and
+report reader together with the template. Never replace only the template
+in an image with the old reservation. Check both the selected kit and
+embedded fallback with the assembled image before deploying it. The
+[report layout](boot-plan.md#boot-report) is independent of the plan version.
 
 ## Build the package from k0 source
 

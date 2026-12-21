@@ -14,9 +14,10 @@ KERNEL = bytes(range(96, 128))
 
 
 def report(reason=0, role=2, requested=2, pending=False):
-    # Independent byte offsets from the K0BR v1 wire format.
-    raw = bytearray(128)
-    raw[:8] = b"K0BR\x01" + bytes([1 if role else 2, role, reason])
+    # Independent byte offsets from the K0BR v2 wire format.
+    raw = bytearray(176)
+    raw[128:133] = bytes([1, 3]) + b"APP"
+    raw[:8] = b"K0BR\x02" + bytes([1 if role else 2, role, reason])
     raw[16:48] = (KERNEL, WORKING, TRIAL)[role]
     raw[82] = 1
     if requested:
@@ -73,7 +74,7 @@ class BootReport(unittest.TestCase):
                 self.assertIn(f"Reason [{reason}]", output)
                 self.assertIn(description, output)
                 self.assertIn("public", output)
-                self.assertIn("APP / working" if role else "LNX / embedded", output)
+                self.assertIn("APP / working" if role else "RAM / embedded", output)
                 self.assertIn((WORKING if role else KERNEL).hex(), output)
                 if requested == 2:
                     self.assertIn(TRIAL.hex(), output)
@@ -84,9 +85,6 @@ class BootReport(unittest.TestCase):
     def test_journal_recovery_precedes_plan_selection_in_v2(self):
         for role, requested in ((0, 0), (0, 1), (1, 1)):
             raw = report(10, role, requested)
-            self.assertEqual(run_reader("-", data=raw).returncode, 1)
-            raw[4] = 2
-            raw += bytes([1, 3]) + b"APP" + bytes(43)
             result = run_reader("-", data=raw)
             if role or requested:
                 self.assertEqual(result.returncode, 1)
@@ -107,8 +105,7 @@ class BootReport(unittest.TestCase):
         for medium, name in ((1, "eMMC"), (2, "SD")):
             for role, reason in ((1, 0), (0, 3)):
                 raw = report(reason, role, 1)
-                raw[4] = 2
-                raw += bytes([medium, 4]) + b"OS-B" + bytes(42)
+                raw[128:] = bytes([medium, 4]) + b"OS-B" + bytes(42)
                 result = run_reader("-", data=raw)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 output = result.stdout.decode()
@@ -116,8 +113,7 @@ class BootReport(unittest.TestCase):
                 self.assertIn(f"{name} OS-B / working" if role else "RAM / embedded", output)
                 self.assertNotIn("LNX", output)
         raw = report(pending=True)
-        raw[4] = 2
-        raw += bytes([2, 36]) + b"Z" * 36 + bytes(10)
+        raw[128:] = bytes([2, 36]) + b"Z" * 36 + bytes(10)
         self.assertIn(b"30000 ms", run_reader("-", data=raw).stdout)
         for offset, value in ((4, 1), (128, 0), (128, 3), (129, 0), (129, 35),
                               (129, 37), (130, 47), (165, 0), (166, 1), (175, 1)):
@@ -147,9 +143,10 @@ class BootReport(unittest.TestCase):
             self.assertEqual(missing.returncode, 1)
             self.assertNotIn(b"Traceback", missing.stderr)
         good = report(pending=True)
-        invalid = [b"", bytes(128), good[:-1], good + b"x",
+        old_report = b"K0BR\x01" + good[5:128]
+        invalid = [b"", old_report, bytes(176), good[:-1], good + b"x",
                    report(3, 1, 2), report(4, 1, 1), report(7, 0, 2)]
-        for offset, value in [(0, 0), (4, 2), (5, 2), (6, 9), (7, 99), (7, 4), (80, 2),
+        for offset, value in [(0, 0), (4, 1), (5, 2), (6, 9), (7, 99), (7, 4), (80, 2),
                               (80, 0), (82, 2), (83, 0), (88, 0), (127, 1)]:
             bad = good.copy()
             bad[offset] = value

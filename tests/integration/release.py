@@ -376,7 +376,7 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
     if nonce is not None:
         expected.append(f'k0,probe = "1-{nonce}";')
     if result is not None:
-        assert len(result) in (128, 176) and blob.count(result) == 1
+        assert len(result) == 176 and blob.count(result) == 1
         prop = chosen[len(expected)].strip()
         assert prop.startswith("k0,boot-result = <") and prop.endswith(">;")
         words = prop.split("<")[1][:-2].split()

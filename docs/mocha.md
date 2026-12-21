@@ -181,10 +181,9 @@ the generic reader. Keep the packer and installer in sync. k0 never
 opens a partition named `LNX` for fallback. Linux userspace selects its
 own root filesystem.
 
-The [Mocha port](../src/board/mocha/reporting.rs) selects the report
-format before any peripheral access. [K0BR v2](boot-plan.md#boot-report)
-records the selected medium and GPT label. A 128-byte v1 request still
-requires eMMC `APP`. Both versions support embedded fallback.
+The [Mocha port](../src/board/mocha/reporting.rs) binds the selected
+medium and GPT label to [K0BR v2](boot-plan.md#boot-report) before
+peripheral access. Embedded fallback preserves the requested location.
 
 ## Finding eMMC
 

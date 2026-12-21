@@ -159,8 +159,9 @@ DTB request are both required to enter its kernel.
 
 The standalone [K0BR reader](tools/k0br.py) needs Python 3.9+ and the
 standard library. Run it on Linux to read the device tree property, or
-give it a saved 176-byte K0BR v2 or 128-byte v1 report on any host.
-See [report layout and compatibility](docs/boot-plan.md#boot-report).
+give it a saved 176-byte K0BR v2 report on any host.
+See the [report layout](docs/boot-plan.md#boot-report) and
+[firmware input requirements](docs/integration.md#firmware-contract).
 
 ```sh
 python3 tools/k0br.py

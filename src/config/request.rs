@@ -69,7 +69,7 @@ pub enum BootDevice {
 
 pub struct Handoff<'a> {
     pub verification: Option<Verification<'a>>,
-    pub boot_result: Option<&'a mut [u8]>,
+    pub boot_result: Option<&'a mut [u8; crate::formats::k0br::SIZE]>,
     pub initrd: Option<Range<u32>>,
     pub source: Option<BootSource<'a>>,
     pub device: BootDevice,
@@ -227,7 +227,7 @@ impl Fields {
             }
             name if name == crate::formats::k0br::PROPERTY.to_bytes() => {
                 if self.boot_result.is_some()
-                    || !crate::formats::k0br::supported_size(data.len())
+                    || data.len() != crate::formats::k0br::SIZE
                     || data.iter().any(|&v| v != 0)
                 {
                     return None;
@@ -605,7 +605,11 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     Ok(Handoff {
         device: fields.device.unwrap_or_default(),
         recovery: fields.recovery,
-        boot_result: (!boot_result.is_empty()).then_some(boot_result),
+        boot_result: if boot_result.is_empty() {
+            None
+        } else {
+            Some(boot_result.try_into().map_err(|_| Error::Tree)?)
+        },
         verification,
         initrd,
         source,

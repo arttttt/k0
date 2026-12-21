@@ -2,21 +2,17 @@
 //! storage location independently of the payload actually entered.
 use crate::{
     config::{request::Profile, source::BootSource},
-    formats::k0br::{self, Medium, V1_SIZE, V2_SIZE, field},
+    formats::k0br::{self, Medium, SIZE, field},
 };
 use sha2::{Digest, Sha256};
 
 type Hash = [u8; 32];
 
-pub struct Bytes([u8; V2_SIZE]);
+pub struct Bytes([u8; SIZE]);
 impl core::ops::Deref for Bytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        if self.0[field::VERSION] == 1 {
-            &self.0[..V1_SIZE]
-        } else {
-            &self.0
-        }
+        &self.0
     }
 }
 
@@ -46,14 +42,14 @@ pub enum Reason {
 
 #[derive(Clone)]
 pub struct Report {
-    bytes: [u8; V2_SIZE],
+    bytes: [u8; SIZE],
     enabled: bool,
 }
 
 impl Report {
     pub fn disabled(profile: Profile) -> Self {
-        let mut bytes = [0; V2_SIZE];
-        bytes[field::HEADER].copy_from_slice(b"K0BR\x01");
+        let mut bytes = [0; SIZE];
+        bytes[field::HEADER].copy_from_slice(b"K0BR\x02");
         bytes[field::REASON] = Reason::Media as u8;
         bytes[field::PROFILE] = profile as u8;
         Self {
@@ -62,36 +58,20 @@ impl Report {
         }
     }
 
-    /// The firmware reserves exactly one supported wire size. No truncation
-    /// or implicit downgrade is allowed for unrepresentable v1 locations.
-    pub fn for_source(
-        profile: Profile,
-        size: usize,
-        medium: Medium,
-        source: &BootSource<'_>,
-    ) -> Option<Self> {
+    /// BootSource has already validated the GPT label.
+    pub fn for_source(profile: Profile, medium: Medium, source: &BootSource<'_>) -> Self {
         let mut report = Self::disabled(profile);
-        match size {
-            V1_SIZE if k0br::legacy_source(medium, source.partition()) => {}
-            V2_SIZE => {
-                let name = source.partition().as_bytes();
-                report.bytes[field::VERSION] = 2;
-                report.bytes[field::MEDIUM] = medium as u8;
-                report.bytes[field::LABEL_SIZE] = name.len() as u8;
-                report.bytes[field::LABEL..][..name.len()].copy_from_slice(name);
-            }
-            _ => return None,
-        }
+        let name = source.partition().as_bytes();
+        report.bytes[field::MEDIUM] = medium as u8;
+        report.bytes[field::LABEL_SIZE] = name.len() as u8;
+        report.bytes[field::LABEL..][..name.len()].copy_from_slice(name);
         report.enabled = true;
-        Some(report)
+        report
     }
 
     pub(super) fn accepts(&self, partition: &str) -> bool {
         if !self.enabled {
             return true;
-        }
-        if self.bytes[field::VERSION] == 1 {
-            return k0br::legacy_source(Medium::Emmc, partition);
         }
         let len = self.bytes[field::LABEL_SIZE] as usize;
         self.bytes[field::LABEL..][..len] == *partition.as_bytes()
@@ -118,11 +98,7 @@ impl Report {
     }
 
     pub fn reason(&mut self, reason: Reason) {
-        // Legacy readers only understand the original plan-unavailable code.
-        self.bytes[field::REASON] = match (self.bytes[field::VERSION], reason) {
-            (1, Reason::NeedsRecovery) => Reason::Plan,
-            _ => reason,
-        } as u8;
+        self.bytes[field::REASON] = reason as u8;
     }
 
     fn encode(&self, source: u8, role: Role, digest: Hash) -> Bytes {

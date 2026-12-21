@@ -7,6 +7,8 @@ import subprocess
 import sys
 import zipfile
 
+import k0br
+
 
 def layout(elf, nm, size):
     symbols = subprocess.check_output([nm, "--defined-only", elf], text=True)
@@ -30,6 +32,8 @@ def export(directory, board, target, nm, base, initrd, workspace):
         raise ValueError("no room for zImage in the board's payload window")
     info.update(board=board, target=target, size=len(template), max_payload=capacity,
                 size_word=layout(directory / "k0.elf", nm, len(template)))
+    if {"handoff", "split"}.issubset(info["features"]):
+        info["boot_report"] = {"version": k0br.VERSION, "bytes": k0br.WIRE.size}
     files = {
         "__main__.py": Path("tools/attach_zimage.py").read_bytes(),
         "INTEGRATION.md": Path("docs/integration.md").read_bytes(),

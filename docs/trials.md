@@ -22,8 +22,7 @@ boot. Mocha stays read-only even with `k0,trial-state = "app-tail-v1";`.
 
 The model supplies the allowed GPT label and watchdog period together.
 The request and signed plan must both match that label. A second model
-uses `OS-B` and 12 seconds. The legacy K0BR v1 request cannot describe
-that source and is rejected before I/O. With K0BR v2 the test checks
+uses `OS-B` and 12 seconds. With K0BR v2 the test checks
 the entire selection path on a synthetic disk, including the attempt
 debit, watchdog registers, exact ticket bytes and confirmation.
 The Tegra124 timer accepts whole seconds from 1 through 255. The model
@@ -82,7 +81,7 @@ tail is unusable or the attempt limit differs from 1, k0 skips the
 trial and verifies working. If the filesystem needs journal recovery,
 k0 cannot read the plan or either kit. It follows the configured
 [recovery path](boot-plan.md#release-and-installation) before reading
-the records (K0BR v2 reason 10, v1 reason 2 on embedded handoff).
+the records (K0BR v2 reason 10 on embedded handoff).
 
 #### Record layout
 

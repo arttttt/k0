@@ -463,9 +463,9 @@ the session. The board supplies a read-only trial policy on Mocha.
 The [ARM state model](trials.md#app-tail-model) composes the loader with a
 durable store and watchdog through `plan::Control`. The control decides
 whether to admit an automatic trial. A pending attempt carries the same
-nonzero period into the report and the watchdog commit. The port checks
-whether the requested K0BR version can represent the medium and partition
-before acquiring peripherals. Only the checked target can reach the entry code.
+nonzero period into the report and the watchdog commit. The request parser
+checks the fixed K0BR v2 reservation. The port binds the requested
+medium and partition before acquiring peripherals. Only the checked target can reach the entry code.
 The optional [boot report](boot-plan.md#boot-report) identifies the Linux that receives control.
 
 The [request parser](../src/config/request.rs) distinguishes three modes.
