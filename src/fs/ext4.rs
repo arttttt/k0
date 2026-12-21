@@ -95,7 +95,11 @@ impl Geometry {
             return Err(Error::Format);
         }
         let log = le32(sb, 24);
+        const INCOMPAT_RECOVER: u32 = 1 << 2;
         let flags = le32(sb, 96);
+        if flags & INCOMPAT_RECOVER != 0 {
+            return Err(Error::NeedsRecovery);
+        }
         // FILETYPE, EXTENTS, 64BIT, FLEX_BG and CSUM_SEED. Refuse recovery and
         // layouts with relocated descriptor blocks or nonstandard clusters.
         if log > 2

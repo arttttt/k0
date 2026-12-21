@@ -89,7 +89,7 @@ def prepare(args, tmp):
                          split=True, full=True, result=result)
     disk[1024 + 96] |= 4
     normal_boot.exercise(tmp, pair, direct, disk, "dirty", None, split=True, full=True,
-                         result=v2_result(boot_result(None, 0, 2, kernel, dev=True)))
+                         result=v2_result(boot_result(None, 0, 10, kernel, dev=True)))
     import shutil
     shutil.copytree(root, out / "APP")
     (out / "k0.img").write_bytes((pair / "k0.img").read_bytes())

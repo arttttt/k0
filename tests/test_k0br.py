@@ -81,6 +81,19 @@ class BootReport(unittest.TestCase):
                     self.assertIn("unknown", output)
                     self.assertNotIn("Boot plan", output)
 
+    def test_journal_recovery_precedes_plan_selection_in_v2(self):
+        for role, requested in ((0, 0), (0, 1), (1, 1)):
+            raw = report(10, role, requested)
+            self.assertEqual(run_reader("-", data=raw).returncode, 1)
+            raw[4] = 2
+            raw += bytes([1, 3]) + b"APP" + bytes(43)
+            result = run_reader("-", data=raw)
+            if role or requested:
+                self.assertEqual(result.returncode, 1)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b"needs journal recovery", result.stdout)
+
     def test_no_ticket_does_not_imply_confirmation(self):
         for limit in (0, 1):
             raw = report()

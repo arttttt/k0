@@ -96,7 +96,9 @@ impl Plan<'_> {
     }
 }
 
-enum Selection<'a> {
+enum PlanRead<'a> {
+    Unavailable,
+    NeedsRecovery,
     Signed(Plan<'a>),
     Override(Plan<'a>),
 }
@@ -280,12 +282,14 @@ pub fn load<D: Session, O>(
     if !report.accepts(source.partition()) {
         return Ok(None);
     }
-    let Some(selection) = read(disk, source, policy, &mut raw)? else {
-        return Ok(None);
-    };
-    let (plan, forced) = match selection {
-        Selection::Override(p) => (p, true),
-        Selection::Signed(p) => (p, false),
+    let (plan, forced) = match read(disk, source, policy, &mut raw)? {
+        PlanRead::Unavailable => return Ok(None),
+        PlanRead::NeedsRecovery => {
+            report.reason(Reason::NeedsRecovery);
+            return Ok(None);
+        }
+        PlanRead::Override(p) => (p, true),
+        PlanRead::Signed(p) => (p, false),
     };
     let (role, requested) = plan.requested();
     report.requested(
@@ -373,35 +377,36 @@ fn read<'a, D: ReadBlocks>(
     source: &BootSource<'_>,
     policy: &Policy<'_>,
     raw: &'a mut [u8; SIZE],
-) -> Result<Option<Selection<'a>>, D::Error> {
+) -> Result<PlanRead<'a>, D::Error> {
     let mut part = match gpt::open(disk, source.partition()) {
         Ok(p) => p,
         Err(gpt::Error::Io(e)) => return Err(e),
-        _ => return Ok(None),
+        _ => return Ok(PlanRead::Unavailable),
     };
     match fs::read_file(&mut part, source.path(), raw) {
         Ok(SIZE) => {}
+        Err(fs::Error::NeedsRecovery) => return Ok(PlanRead::NeedsRecovery),
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
-        _ => return Ok(None),
+        _ => return Ok(PlanRead::Unavailable),
     }
     let Some(plan) = verify(raw, policy, source.partition()) else {
-        return Ok(None);
+        return Ok(PlanRead::Unavailable);
     };
     if !matches!(plan.mode, Mode::Working) {
         let mut name = [0; 255];
         let Some(marker) = path(&mut name, source.path(), ".working") else {
-            return Ok(None);
+            return Ok(PlanRead::Unavailable);
         };
         let mut command = [0; 8];
         match fs::read_file(&mut part, marker, &mut command) {
-            Err(fs::Error::Missing) => return Ok(Some(Selection::Signed(plan))),
+            Err(fs::Error::Missing) => return Ok(PlanRead::Signed(plan)),
             Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
             // Malformed or unreadable local overrides never opt into trial.
             _ => {}
         }
-        return Ok(Some(Selection::Override(plan)));
+        return Ok(PlanRead::Override(plan));
     }
-    Ok(Some(Selection::Signed(plan)))
+    Ok(PlanRead::Signed(plan))
 }
 
 pub fn fetch<'a, D: ReadBlocks>(

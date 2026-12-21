@@ -266,6 +266,8 @@ def run(tmp, control):
     unread = boot_result(None, 0, 2, b"model", True)
     for pair in (initial, attempt, accepted):
         assert start(pair, patch=dirty) == (0, pair, unread)
+        recovery = v2_result(boot_result(None, 0, 10, b"model", True))
+        assert start(pair, V2_BOOT, patch=dirty) == (0, pair, recovery)
     assert start(attempt, CONFIRM, identity, patch=dirty)[:2] == (0, attempt)
 
     # A failed debit write ends the session. The next boot of each pair

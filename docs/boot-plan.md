@@ -66,8 +66,9 @@ system. A running system must keep APP unmounted or read-only during
 a trial. A reset during a writable mount can leave ext4 requiring
 journal recovery. In that case even a durable spent record cannot make
 the plan readable. k0 refuses the filesystem before inspecting trial
-state. It starts the embedded kernel with reason 2 if reporting was
-requested, or follows the configured bootloader recovery path. It
+state. If the superblock sets `needs_recovery`, embedded Linux receives
+reason 10 in K0BR v2 or the legacy plan error 2 in v1. A bootloader
+recovery request still returns to the bootloader instead. k0
 cannot promise working or reason 7. Repair the volume offline before
 retrying. k0 never replays a journal.
 
@@ -212,6 +213,7 @@ manifest on fallback. Embedded handoff identifies the embedded kernel.
 | 7 | Trial | Positive | Working | Attempt consumed without confirmation |
 | 8 | Trial | Positive | Working | Watchdog unavailable or confirmed inactive |
 | 9 | Trial | Positive | Working or embedded | State write, flush or readback failed |
+| 10 | Unknown | 0 | Embedded | Plan filesystem requires journal recovery (v2 only) |
 
 The last failure wins. A transport error during commit terminates the
 session with reason 9. A comparison failure with usable media may still

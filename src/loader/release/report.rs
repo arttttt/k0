@@ -41,6 +41,7 @@ pub enum Reason {
     Exhausted = 7,
     Watchdog = 8,
     Commit = 9,
+    NeedsRecovery = 10,
 }
 
 #[derive(Clone)]
@@ -117,7 +118,11 @@ impl Report {
     }
 
     pub fn reason(&mut self, reason: Reason) {
-        self.bytes[field::REASON] = reason as u8;
+        // Legacy readers only understand the original plan-unavailable code.
+        self.bytes[field::REASON] = match (self.bytes[field::VERSION], reason) {
+            (1, Reason::NeedsRecovery) => Reason::Plan,
+            _ => reason,
+        } as u8;
     }
 
     fn encode(&self, source: u8, role: Role, digest: Hash) -> Bytes {
