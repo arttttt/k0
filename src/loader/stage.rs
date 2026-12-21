@@ -42,6 +42,23 @@ pub(super) fn copy<'a, R: ReadAt>(
     Ok(Some(buffers))
 }
 
+/// Sections and the primary command line of one legacy image. The kit
+/// path and a USB download share section placement, zImage, ramdisk and
+/// DT checks. `image` holds the same bytes as `source`.
+pub(super) fn sections<'a, 'i, R: ReadAt>(
+    image: &'i [u8],
+    source: &mut R,
+    reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
+) -> Result<Option<(Buffers<'a>, &'i str)>, R::Error> {
+    let Some(command) = android::command_line(image) else {
+        return Ok(None);
+    };
+    let Some(buffers) = copy(source, reserve)? else {
+        return Ok(None);
+    };
+    Ok(Some((buffers, command)))
+}
+
 pub(super) fn valid(parts: &[&mut [u8]; 3], tree_size: u32) -> bool {
     let [kernel, ramdisk, tree] = parts;
     linux::valid_zimage(kernel)
@@ -87,15 +104,28 @@ pub fn read<'a, D: ReadBlocks>(
     }
 }
 
-/// Accept only a legacy Android layout from an already authenticated
-/// download. Reuse section placement, zImage, ramdisk and DT checks.
+/// A staged legacy image with an owned copy of its command line. The
+/// copy exists because the download buffer is cleared right after staging.
+#[cfg(feature = "fastboot")]
+pub struct Staged<'a> {
+    pub buffers: Buffers<'a>,
+    pub command: android::Command,
+}
+
+/// Stage a legacy Android layout from an already authenticated download.
+/// The checks are those of the kit path. The port decides in its own
+/// callback whether the device tree and command line suit the board.
 #[cfg(feature = "fastboot")]
 pub fn downloaded<'a>(
     image: &[u8],
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
-) -> Option<Buffers<'a>> {
+) -> Option<Staged<'a>> {
     if image.len() > LIMIT as usize {
         return None;
     }
-    copy(&mut crate::storage::Bytes(image), reserve).ok()?
+    let (buffers, command) = sections(image, &mut crate::storage::Bytes(image), reserve).ok()?;
+    Some(Staged {
+        buffers,
+        command: android::Command::copy(command)?,
+    })
 }

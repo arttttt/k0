@@ -17,6 +17,31 @@ pub fn command_line(image: &[u8]) -> Option<&str> {
     core::str::from_utf8(&field[..end]).ok()
 }
 
+/// A command line copied out of a legacy image, for a caller that
+/// clears the image before using it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Command {
+    text: [u8; CMDLINE_SIZE - 1],
+    len: usize,
+}
+
+impl Command {
+    /// None when the line does not fit the header field.
+    pub fn copy(value: &str) -> Option<Self> {
+        let bytes = value.as_bytes();
+        let mut text = [0; CMDLINE_SIZE - 1];
+        text.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(Self {
+            text,
+            len: bytes.len(),
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.text[..self.len]).unwrap_or("")
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
     Io(E),

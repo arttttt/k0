@@ -119,8 +119,12 @@ fn descriptors_are_disjoint_and_visible_to_both_owners() {
             }
         }
         let mut out = [0; CONTROL_PACKET];
-        ring.copy_out(&mut out);
+        assert!(ring.copy_out(&mut out));
         assert_eq!(out, [42; CONTROL_PACKET]);
+        // A buffer longer than the received packet yields zeros, not success.
+        let mut long = [7; CONTROL_PACKET + 1];
+        assert!(!ring.copy_out(&mut long));
+        assert_eq!(long, [0; CONTROL_PACKET + 1]);
         ring.page.device[SETUP..SETUP + 8].fill(7);
         assert_eq!(ring.setup_packet(), Some([7; 8]));
         drop(ring);

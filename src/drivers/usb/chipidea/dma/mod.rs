@@ -120,6 +120,13 @@ impl<'a, P: Page> Ring<'a, P> {
         self.active.fill(false);
         self.received = 0;
     }
+    /// Mark one lane idle after a confirmed flush.
+    pub(super) fn retire(&mut self, ep: Endpoint, dir: Direction) {
+        self.active[ep.index(dir)] = false;
+        if ep == Endpoint::Bulk && dir == Direction::Out {
+            self.received = 0;
+        }
+    }
     pub(super) fn size(&self, ep: Endpoint) -> usize {
         if ep == Endpoint::Control {
             CONTROL_PACKET
@@ -211,17 +218,19 @@ impl<P: Page> Queues for Ring<'_, P> {
     fn completion(&mut self, dir: Direction) -> u32 {
         self.finish(Endpoint::Bulk, dir)
     }
-    fn copy_out(&self, data: &mut [u8]) {
+    /// A length other than the received packet yields zeros and False,
+    /// so the caller cannot mistake missing bytes for a command.
+    fn copy_out(&self, data: &mut [u8]) -> bool {
         let lane = Endpoint::Bulk.index(Direction::Out);
         if self.failed || self.active[lane] || data.len() > self.received {
             data.fill(0);
-            return;
+            return false;
         }
         self.page.read(DATA_BASE + lane * MAX_PACKET, data);
+        true
     }
     fn flushed(&mut self, dir: Direction) {
-        self.active[Endpoint::Bulk.index(dir)] = false;
-        self.received = 0;
+        self.retire(Endpoint::Bulk, dir);
     }
     fn quarantine(&mut self) {
         self.failed = true;

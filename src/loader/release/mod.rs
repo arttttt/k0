@@ -3,7 +3,7 @@ use super::stage;
 use crate::{
     boot::buffers::Buffers,
     config::source::BootSource,
-    formats::{android, zip},
+    formats::zip,
     fs,
     storage::{Bytes, ReadAt, ReadBlocks, gpt},
 };
@@ -140,8 +140,7 @@ impl<'a> Download<'a> {
             .archive
             .get(member.offset() as usize..)?
             .get(..member.size() as usize)?;
-        let command = android::command_line(image)?;
-        let buffers = stage::copy(&mut member, reserve).ok()??;
+        let (buffers, command) = stage::sections(image, &mut member, reserve).ok()??;
         Some(Prepared {
             buffers,
             command,

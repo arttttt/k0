@@ -1,120 +1,190 @@
 //! Poll a port with an installed endpoint list. The board owns controller
-//! start/stop, the speed negotiated by the PHY and the DMA grant.
+//! start/stop and the DMA grant. The port observes VBUS through the
+//! presence callback and the link speed after a bus reset.
 use super::{
     dma::{Endpoint, Page, Ring},
     *,
 };
 
-const USB_STATUS: usize = 4;
-const SETUP_DISTANCE: usize = 4;
-const EP0: usize = EP1 - 4;
+/// HOSTPC1_DEVLC in device mode, TRM 19.13.1.30 at 0x1b4.
+const SPEED: usize = 0x84;
+const USB_STATUS: usize = 0x04;
+const EP0: usize = 0xec;
+const SPEED_SHIFT: u32 = 25;
+const SPEED_MASK: u32 = 3;
+const FULL_SPEED: u32 = 0;
+const HIGH_SPEED: u32 = 2;
+/// ENDPTSETUPSTAT. Bit 0 is EP0.
+const SETUP_STATUS: usize = 0xd8;
+/// USBSTS.URI: set once the controller detected a reset and entered the
+/// default state, so the speed is readable when it is seen.
 const RESET: u32 = 1 << 6;
+/// USBCMD.SUTW: setup packet tripwire, TRM 19.13.1.18.
 const TRIPWIRE: u32 = 1 << 13;
 const ADDRESS_SHIFT: u32 = 25;
-const CLEAR_TOGGLES: u32 = (1 << 6) | (1 << 22);
-const STALL: u32 = 1 | (1 << 16);
+// ENDPTCTRL1, TRM 19.13.1.41.
+const RX_STALL: u32 = 1;
+const TX_STALL: u32 = 1 << 16;
+/// Writing one restarts the data PID sequence at DATA0.
+const RX_TOGGLE: u32 = 1 << 6;
+const TX_TOGGLE: u32 = 1 << 22;
+const CLEAR_TOGGLES: u32 = RX_TOGGLE | TX_TOGGLE;
+const STALL: u32 = RX_STALL | TX_STALL;
 const CONTROL_PAIR: u32 = 1 | (1 << 16);
 const DATA_PAIR: u32 = CONTROL_PAIR << 1;
 const OWNED: u32 = CONTROL_PAIR | DATA_PAIR;
+/// USB 2.0 9.2.6.1 gives the host 500 ms for a control stage.
+/// Timer::wait bounds one poll to 100 ms.
+const STAGE_WAITS: usize = 5;
+const ENDPOINTS: [Endpoint; 2] = [Endpoint::Control, Endpoint::Bulk];
+// Host endpoint addresses of the two bulk directions.
+const BULK_OUT: u8 = 0x01;
+const BULK_IN: u8 = 0x81;
 
-pub(super) fn pending(regs: &impl Registers, base: usize) -> Option<Error> {
+pub(super) fn pending(regs: &impl Registers) -> Option<Error> {
     if regs.read(USB_STATUS) & RESET != 0 {
         Some(Error::Reset)
-    } else if regs.read(base - SETUP_DISTANCE) & 1 != 0 {
+    } else if regs.read(SETUP_STATUS) & 1 != 0 {
         Some(Error::SetupPending)
     } else {
         None
     }
 }
 
+/// Link speed negotiated by the PHY after a bus reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speed {
+    Full,
+    High,
+}
+
+/// How a connection ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The caller must stop the controller. The host sees a disconnect
+    /// and a later start connects the device again.
+    Released,
+    /// A bus reset arrived. The address is lost and the host enumerates
+    /// again; the link stays usable.
+    Reset,
+}
+
 pub struct Link<'a, 'p, R, T, P: Page> {
     regs: &'a mut R,
     timer: &'a T,
     ring: &'a mut Ring<'p, P>,
-    layout: Layout,
-    base: usize,
+    presence: &'a dyn Presence,
+    closed: bool,
 }
 
 impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
-    pub fn claim(
+    /// The caller has installed the endpoint list and started the
+    /// controller. Only device::with_device constructs a link.
+    pub(super) fn start(
         regs: &'a mut R,
         timer: &'a T,
         ring: &'a mut Ring<'p, P>,
-        layout: Layout,
-    ) -> Result<Self, Error> {
-        if !ring.connected() || regs.read(LIST) != ring.list_address() {
-            return Err(Error::Unavailable);
-        }
-        Ok(Self {
+        presence: &'a dyn Presence,
+    ) -> Self {
+        Self {
             regs,
             timer,
             ring,
-            layout,
-            base: layout.prime(),
-        })
+            presence,
+            closed: false,
+        }
     }
 
+    /// Hand the borrows back after the last exchange.
+    pub(super) fn release(self) -> (&'a mut R, &'a mut Ring<'p, P>) {
+        (self.regs, self.ring)
+    }
+
+    /// Maximum packet size the endpoint list was built for.
     pub fn packet(&self) -> usize {
         self.ring.size(Endpoint::Bulk)
     }
 
+    /// True while the DMA page is usable and the cable supplies VBUS.
+    pub fn present(&self) -> bool {
+        !self.closed && self.link()
+    }
+
+    fn link(&self) -> bool {
+        self.ring.connected() && self.presence.present()
+    }
+
+    /// Speed negotiated by the PHY. Valid after USBSTS.URI was seen.
+    pub fn speed(&self) -> Result<Speed, Error> {
+        match (self.regs.read(SPEED) >> SPEED_SHIFT) & SPEED_MASK {
+            FULL_SPEED => Ok(Speed::Full),
+            HIGH_SPEED => Ok(Speed::High),
+            _ => Err(Error::Unavailable),
+        }
+    }
+
+    /// One bulk exchange at a time. The controller observes SETUP and
+    /// reset events while it is borrowed.
     pub fn bulk(&mut self) -> Result<Controller<'_, R, T, Ring<'p, P>>, Error> {
+        if self.closed || !self.ring.connected() {
+            return Err(Error::Disconnected);
+        }
         let packet = self.packet();
-        let mut bus = Controller::claim(self.regs, self.timer, self.ring, self.layout, packet)?;
+        let mut bus = Controller::claim(self.regs, self.timer, self.ring, packet, self.presence)?;
         bus.observe_events = true;
         Ok(bus)
     }
 
-    fn flush(&mut self, mask: u32) -> Result<(), Error> {
-        self.regs.write(self.base + FLUSH, mask);
+    /// Stop the selected queues after a confirmed flush.
+    fn flush(&mut self, mask: u32, endpoints: &[Endpoint]) -> Result<(), Error> {
+        self.regs.write(FLUSH, mask);
         if !self.timer.wait(|| {
             [PRIME, FLUSH, STATUS]
                 .iter()
-                .all(|off| self.regs.read(self.base + off) & mask == 0)
+                .all(|off| self.regs.read(off) & mask == 0)
         }) {
             self.ring.quarantine();
             return Err(Error::Quarantined);
         }
-        self.regs.write(self.base + COMPLETE, mask);
-        if mask == OWNED {
-            self.ring.cleared();
-        } else {
+        self.regs.write(COMPLETE, mask);
+        for ep in endpoints {
             for dir in [Direction::Out, Direction::In] {
-                self.ring.flushed(dir);
+                self.ring.retire(*ep, dir);
             }
         }
         Ok(())
     }
 
-    pub fn reset_pending(&self) -> bool {
-        self.regs.read(USB_STATUS) & RESET != 0
-    }
-
-    /// The caller must revoke its session before polling for new requests.
-    /// After reset, wait for the port to settle and renegotiate speed.
-    pub fn stop(&mut self) -> Result<(), Error> {
-        self.regs.write(self.base + EP1, 0);
-        self.flush(OWNED)?;
-        self.regs.write(ADDRESS, 0);
+    /// End every transfer of this connection and disable EP1. The caller
+    /// must stop the controller after Ended::Released; a later start
+    /// connects the device again.
+    pub fn stop(&mut self) -> Result<Ended, Error> {
+        self.regs.write(EP1, 0);
+        self.flush(OWNED, &ENDPOINTS)?;
         if self.regs.read(USB_STATUS) & RESET != 0 {
-            self.regs.write(self.base - SETUP_DISTANCE, 1);
+            self.regs.write(SETUP_STATUS, 1);
             self.regs.write(USB_STATUS, RESET);
-            return Err(Error::Reset);
+            return Ok(Ended::Reset);
         }
-        Ok(())
+        // The host keeps its address until the controller stops. This
+        // link must never answer there again.
+        self.closed = true;
+        self.regs.write(ADDRESS, 0);
+        Ok(Ended::Released)
     }
 
+    /// One SETUP packet, or None while EP0 stays idle. SetupPending means
+    /// a newer SETUP packet replaced the one just read.
     pub fn setup(&mut self) -> Result<Option<[u8; 8]>, Error> {
-        if !self.ring.connected() {
+        if !self.present() {
             return Err(Error::Disconnected);
         }
-        match pending(self.regs, self.base) {
+        match pending(self.regs) {
             None => return Ok(None),
             Some(Error::SetupPending) => {}
             Some(e) => return Err(e),
         }
-        let status = self.base - SETUP_DISTANCE;
-        self.regs.write(status, 1);
+        self.regs.write(SETUP_STATUS, 1);
         let mut packet = None;
         let stable = self.timer.wait(|| {
             self.regs.write(COMMAND, self.regs.read(COMMAND) | TRIPWIRE);
@@ -126,14 +196,14 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         if !stable {
             return Err(Error::Timeout);
         }
-        if let Some(reason) = pending(self.regs, self.base) {
+        if let Some(reason) = pending(self.regs) {
             return Err(reason);
         }
         packet.map(Some).ok_or(Error::Disconnected)
     }
 
     fn control(&mut self, dir: Direction, bytes: &[u8]) -> Result<(), Error> {
-        if let Some(reason) = pending(self.regs, self.base) {
+        if let Some(reason) = pending(self.regs) {
             return Err(reason);
         }
         let mask = dir.bit() >> 1;
@@ -142,7 +212,7 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         }
         if [PRIME, FLUSH, STATUS, COMPLETE]
             .iter()
-            .any(|offset| self.regs.read(self.base + offset) & mask != 0)
+            .any(|offset| self.regs.read(offset) & mask != 0)
         {
             return Err(Error::Busy);
         }
@@ -150,16 +220,18 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         if !self.ring.enqueue(Endpoint::Control, dir, token, bytes) {
             return Err(Error::Busy);
         }
-        self.regs.write(self.base + PRIME, mask);
-        let done = self.timer.wait(|| {
-            !self.ring.connected()
-                || pending(self.regs, self.base).is_some()
-                || self.regs.read(self.base + COMPLETE) & mask != 0
+        self.regs.write(PRIME, mask);
+        // A newer SETUP packet supersedes the transfer at once. A host
+        // that is merely slow may still finish the stage in time.
+        let done = (0..STAGE_WAITS).any(|_| {
+            self.timer.wait(|| {
+                !self.link() || pending(self.regs).is_some() || self.regs.read(COMPLETE) & mask != 0
+            })
         });
-        if !self.ring.connected() {
+        if !self.link() {
             return Err(Error::Disconnected);
         }
-        if let Some(reason) = pending(self.regs, self.base) {
+        if let Some(reason) = pending(self.regs) {
             return Err(reason);
         }
         if !done {
@@ -169,15 +241,17 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         if token & ((REMAINING << 16) | 0xff) != 0
             || [PRIME, STATUS]
                 .iter()
-                .any(|off| self.regs.read(self.base + off) & mask != 0)
+                .any(|off| self.regs.read(off) & mask != 0)
         {
             return Err(Error::Transfer);
         }
-        self.regs.write(self.base + COMPLETE, mask);
+        self.regs.write(COMPLETE, mask);
         Ok(())
     }
 
-    /// Only control reads of up to one packet and no-data writes are supported.
+    /// Control reads of up to one packet and no-data writes. A failed
+    /// transfer retires EP0 only; EP1, the address and the configuration
+    /// stay as they are.
     pub fn reply(&mut self, data: &[u8]) -> Result<(), Error> {
         let result = if data.is_empty() {
             self.control(Direction::In, &[])
@@ -186,17 +260,18 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
                 .and_then(|_| self.control(Direction::Out, &[]))
         };
         if result.is_err() {
-            self.flush(OWNED)?;
+            self.flush(CONTROL_PAIR, &[Endpoint::Control])?;
         }
         result
     }
 
+    /// Complete the status stage and only then apply the address.
     pub fn address(&mut self, address: u8) -> Result<(), Error> {
         if address > 127 {
             return Err(Error::Unavailable);
         }
         self.reply(&[])?;
-        if let Some(reason) = pending(self.regs, self.base) {
+        if let Some(reason) = pending(self.regs) {
             return Err(reason);
         }
         self.regs
@@ -204,26 +279,75 @@ impl<'a, 'p, R: Registers, T: Timer, P: Page> Link<'a, 'p, R, T, P> {
         Ok(())
     }
 
+    /// Enable or quiesce EP1 before acknowledging a configuration.
     pub fn configure(&mut self, packet: Option<usize>) -> Result<(), Error> {
-        self.regs.write(self.base + EP1, 0);
-        self.flush(DATA_PAIR)?;
+        self.regs.write(EP1, 0);
+        self.flush(DATA_PAIR, &[Endpoint::Bulk])?;
         if let Some(size) = packet {
             if size != self.packet() || !self.ring.connected() {
                 return Err(Error::Unavailable);
             }
-            if let Some(reason) = pending(self.regs, self.base) {
+            if let Some(reason) = pending(self.regs) {
                 return Err(reason);
             }
-            self.regs.write(self.base + EP1, CONTROL | CLEAR_TOGGLES);
-            if self.regs.read(self.base + EP1) & MASK != CONTROL {
+            self.regs.write(EP1, CONTROL | CLEAR_TOGGLES);
+            if self.regs.read(EP1) & MASK != CONTROL {
                 return Err(Error::Unavailable);
             }
         }
         Ok(())
     }
 
+    /// Stall EP0 until the next SETUP packet.
     pub fn stall(&mut self) {
-        let reg = self.base + EP0;
+        let reg = EP0;
         self.regs.write(reg, self.regs.read(reg) | STALL);
+    }
+
+    /// The stall bit and the data toggle reset bit of one bulk direction.
+    fn direction(endpoint: u8) -> Option<(u32, u32)> {
+        match endpoint {
+            BULK_OUT => Some((RX_STALL, RX_TOGGLE)),
+            BULK_IN => Some((TX_STALL, TX_TOGGLE)),
+            _ => None,
+        }
+    }
+
+    /// Halt state of one bulk endpoint address.
+    pub fn halted(&self, endpoint: u8) -> Result<bool, Error> {
+        let (stall, _) = Self::direction(endpoint).ok_or(Error::Unavailable)?;
+        Ok(self.regs.read(EP1) & stall != 0)
+    }
+
+    /// USB 2.0 9.4.5: clearing a halt also resets the data toggle to DATA0.
+    pub fn clear_halt(&mut self, endpoint: u8) -> Result<(), Error> {
+        let (stall, toggle) = Self::direction(endpoint).ok_or(Error::Unavailable)?;
+        let busy = if endpoint == BULK_IN {
+            Direction::In.bit()
+        } else {
+            Direction::Out.bit()
+        };
+        if [PRIME, FLUSH, STATUS, COMPLETE]
+            .iter()
+            .any(|off| self.regs.read(off) & busy != 0)
+        {
+            return Err(Error::Busy);
+        }
+        self.regs
+            .write(EP1, (self.regs.read(EP1) & !stall) | toggle);
+        if self.regs.read(EP1) & stall != 0 {
+            return Err(Error::Transfer);
+        }
+        Ok(())
+    }
+
+    /// USB 2.0 9.4.5: halt one bulk endpoint until the host clears it.
+    pub fn halt(&mut self, endpoint: u8) -> Result<(), Error> {
+        let (stall, _) = Self::direction(endpoint).ok_or(Error::Unavailable)?;
+        self.regs.write(EP1, self.regs.read(EP1) | stall);
+        if self.regs.read(EP1) & stall == 0 {
+            return Err(Error::Transfer);
+        }
+        Ok(())
     }
 }
