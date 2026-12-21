@@ -19,8 +19,7 @@ use k0::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
-    process,
+    fs, process,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -88,7 +87,8 @@ impl ReadBlocks for Disk {
 }
 
 impl StateIo for Disk {
-    fn write_record(&mut self, lba: u32, data: &Block) -> Result<(), ()> {
+    fn write_record(&mut self, op: k0::loader::release::trial::Write<'_>) -> Result<(), ()> {
+        let (lba, data) = (op.sector(), op.bytes());
         self.events.push(Some(lba));
         self.put(lba, data);
         Ok(())
@@ -110,9 +110,9 @@ impl Watchdog for Dog {
         period_ms == PERIOD_MS
     }
 
-    fn arm(&mut self, period_ms: u32) -> bool {
+    fn arm(&mut self, period_ms: u32) -> plan::WatchdogState {
         self.armed.push(period_ms);
-        true
+        plan::WatchdogState::Armed
     }
 }
 
@@ -224,7 +224,14 @@ fn policy() -> Policy<'static> {
 
 fn inspect(disk: &mut Disk) -> Seen {
     let mut control = control();
-    match control.inspect(disk, &source(), PLAN, &policy()).unwrap() {
+    match control
+        .inspect(
+            disk,
+            &source(),
+            &plan::verify(PLAN, &policy(), "APP").unwrap(),
+        )
+        .unwrap()
+    {
         Admission::Pending { watchdog_ms, .. } => Seen::Pending(watchdog_ms.get()),
         Admission::Ready => Seen::Ready,
         Admission::Skip(reason) => Seen::Skip(reason),
@@ -255,12 +262,19 @@ fn debit_and_confirmation_write_the_reference_records() {
     let mut disk = disk();
     let mut control = control();
     let Admission::Pending { token, .. } = control
-        .inspect(&mut disk, &source(), PLAN, &policy())
+        .inspect(
+            &mut disk,
+            &source(),
+            &plan::verify(PLAN, &policy(), "APP").unwrap(),
+        )
         .unwrap()
     else {
         panic!("fresh records did not offer an attempt");
     };
-    assert_eq!(control.commit(&mut disk, token, PERIOD_MS).unwrap(), None);
+    assert_eq!(
+        control.commit(&mut disk, token, PERIOD_MS).unwrap(),
+        plan::Commit::Armed
+    );
     assert_eq!(control.watchdog.armed, [PERIOD_MS]);
     assert_eq!(disk.events, [Some(B), None]);
     assert_eq!(disk.sector(A), FRESH);
@@ -310,7 +324,11 @@ fn any_changed_byte_invalidates_either_record() {
         for offset in 0..512 {
             let pos = lba as usize * 512 + offset;
             disk.bytes[pos] ^= 1;
-            assert_eq!(inspect(&mut disk), UNAVAILABLE, "sector {lba} byte {offset}");
+            assert_eq!(
+                inspect(&mut disk),
+                UNAVAILABLE,
+                "sector {lba} byte {offset}"
+            );
             disk.bytes[pos] ^= 1;
         }
     }

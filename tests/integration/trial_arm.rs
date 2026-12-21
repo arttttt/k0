@@ -35,7 +35,8 @@ impl DedicatedState for Disk<'_> {
     const STATE_LABEL: &'static str = "K0STATE";
 }
 impl StateIo for Disk<'_> {
-    fn write_record(&mut self, lba: u32, data: &Block) -> Result<(), ()> {
+    fn write_record(&mut self, op: k0::loader::release::trial::Write<'_>) -> Result<(), ()> {
+        let (lba, data) = (op.sector(), op.bytes());
         self.step += 1;
         if self.step == self.fault {
             return Err(());

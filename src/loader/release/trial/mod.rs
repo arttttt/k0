@@ -5,8 +5,24 @@ use crate::storage::{Block, ReadBlocks, crc32, gpt};
 
 pub mod app;
 
+/// A single write to a sector selected by the validated state protocol.
+/// The media adapter cannot construct an operation or change its destination.
+pub struct Write<'a> {
+    sector: u32,
+    bytes: &'a Block,
+}
+
+impl Write<'_> {
+    pub fn sector(&self) -> u32 {
+        self.sector
+    }
+    pub fn bytes(&self) -> &Block {
+        self.bytes
+    }
+}
+
 pub trait StateIo: ReadBlocks {
-    fn write_record(&mut self, sector: u32, bytes: &Block) -> Result<(), Self::Error>;
+    fn write_record(&mut self, op: Write<'_>) -> Result<(), Self::Error>;
     /// Complete all media writes, including the volatile device cache.
     fn flush(&mut self) -> Result<(), Self::Error>;
 }
@@ -67,13 +83,17 @@ struct Record {
 }
 impl Record {
     fn encode(self) -> Block {
+        self.encode_layout(b"K0TRY\x01\0\0", 0)
+    }
+    fn encode_layout(self, magic: &[u8; 8], sequence: u64) -> Block {
         let mut bytes = [0; 512];
-        bytes[..8].copy_from_slice(b"K0TRY\x01\0\0");
+        bytes[..8].copy_from_slice(magic);
         bytes[8..16].copy_from_slice(&self.binding.generation.to_le_bytes());
         bytes[16..19].copy_from_slice(&[self.binding.limit, self.spent, u8::from(self.confirmed)]);
         bytes[24..56].copy_from_slice(&self.binding.plan);
         bytes[56..88].copy_from_slice(&self.binding.trial.archive);
         bytes[88..120].copy_from_slice(&self.binding.trial.descriptor);
+        bytes[120..128].copy_from_slice(&sequence.to_le_bytes());
         let crc = !crc32(!0, &bytes[..508]);
         bytes[508..].copy_from_slice(&crc.to_le_bytes());
         bytes
@@ -151,7 +171,12 @@ impl<'a, D: DedicatedState> Store<'a, D> {
     fn commit(&mut self, record: Record) -> Result<(), Error<D::Error>> {
         let data = record.encode();
         for lba in self.sectors {
-            self.disk.write_record(lba, &data).map_err(Error::Write)?;
+            self.disk
+                .write_record(Write {
+                    sector: lba,
+                    bytes: &data,
+                })
+                .map_err(Error::Write)?;
             self.disk.flush().map_err(Error::Flush)?;
         }
         if self.load()? != Some(record) {

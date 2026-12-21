@@ -103,7 +103,8 @@ impl ReadBlocks for Disk<'_> {
     }
 }
 impl StateIo for Disk<'_> {
-    fn write_record(&mut self, lba: u32, data: &Block) -> Result<(), ()> {
+    fn write_record(&mut self, op: k0::loader::release::trial::Write<'_>) -> Result<(), ()> {
+        let (lba, data) = (op.sector(), op.bytes());
         let index = lba.checked_sub(APP).ok_or(())? as usize;
         assert!(index == VOLUME - 2048 || index == VOLUME - 1024);
         assert!(!self.flushed.get());

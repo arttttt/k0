@@ -113,7 +113,8 @@ impl ReadBlocks for Disk {
     }
 }
 impl StateIo for Disk {
-    fn write_record(&mut self, lba: u32, bytes: &Block) -> Result<(), ()> {
+    fn write_record(&mut self, op: super::Write<'_>) -> Result<(), ()> {
+        let (lba, bytes) = (op.sector(), op.bytes());
         assert!([FIRST, LAST].contains(&(lba as usize)));
         let fail = self.fault();
         if fail && !self.torn {

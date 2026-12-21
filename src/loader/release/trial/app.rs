@@ -1,5 +1,5 @@
 //! Single-attempt partition tail. Only model disks implement StateIo.
-use super::{Binding, Kit, Policy, Record, StateIo, Ticket, crc32, gpt, plan};
+use super::{Binding, Kit, Policy, Record, StateIo, Ticket, Write, gpt, plan};
 use crate::{
     config::{request::TrialState, source::BootSource},
     fs,
@@ -64,26 +64,17 @@ enum Phase {
 
 impl Phase {
     fn encode(self, binding: Binding) -> Block {
-        let mut bytes = [0; 512];
-        bytes[..8].copy_from_slice(b"K0TRY\x02\0\0");
-        bytes[8..16].copy_from_slice(&binding.generation.to_le_bytes());
         let sequence: u64 = match self {
             Self::Fresh => 0,
             Self::Spent => 1,
             Self::Confirmed => 2,
         };
-        bytes[16..19].copy_from_slice(&[
-            binding.limit,
-            u8::from(self != Self::Fresh),
-            u8::from(self == Self::Confirmed),
-        ]);
-        bytes[24..56].copy_from_slice(&binding.plan);
-        bytes[56..88].copy_from_slice(&binding.trial.archive);
-        bytes[88..120].copy_from_slice(&binding.trial.descriptor);
-        bytes[120..128].copy_from_slice(&sequence.to_le_bytes());
-        let crc = !crc32(!0, &bytes[..508]);
-        bytes[508..].copy_from_slice(&crc.to_le_bytes());
-        bytes
+        Record {
+            binding,
+            spent: u8::from(self != Self::Fresh),
+            confirmed: self == Self::Confirmed,
+        }
+        .encode_layout(b"K0TRY\x02\0\0", sequence)
     }
 }
 
@@ -150,7 +141,10 @@ impl Pending<'_> {
         {
             return Ok(false);
         }
-        disk.write_record(lba, &next.encode(self.binding))?;
+        disk.write_record(Write {
+            sector: lba,
+            bytes: &next.encode(self.binding),
+        })?;
         disk.flush()?;
         Ok(self.phase(disk)? == Some(next))
     }
