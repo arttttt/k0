@@ -9,6 +9,9 @@ from unicorn import UC_PROT_READ, Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_READ
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 
+TREE_ERROR = 5  # boot::Error::Tree in the ARM entry ABI
+
+
 def check_alignment(cpu, access, addr, size, value, data):
     if addr % min(size, 4):
         raise AssertionError(f"Unaligned {size}-byte access at {addr:#x}, "
@@ -38,14 +41,16 @@ def exercise(payload, prefix, tree, expected, base, dtb, *, accepted=True, perip
     cpu.emu_start(base, entry, count=2000000)
     assert cpu.mem_read(dtb, len(tree)) == expected
     assert cpu.mem_read(entry, len(payload) - prefix) == payload[prefix:]
+    status = cpu.reg_read(UC_ARM_REG_R0)
     if not accepted:
         assert cpu.reg_read(UC_ARM_REG_PC) != entry
-        assert cpu.reg_read(UC_ARM_REG_R0) != 0
+        assert status != 0
     else:
         assert cpu.reg_read(UC_ARM_REG_PC) == entry
-        assert cpu.reg_read(UC_ARM_REG_R0) == 0
+        assert status == 0
         assert cpu.reg_read(UC_ARM_REG_R1) == 0x1234
         assert cpu.reg_read(UC_ARM_REG_R2) == dtb
+    return status
 
 
 def check_embedded(payload, prefix, tree, *, rejected_trees=()):
@@ -57,8 +62,9 @@ def check_embedded(payload, prefix, tree, *, rejected_trees=()):
         exercise(bad, prefix, tree, tree, base, dtb, accepted=False, peripherals=False)
         invalid_tree = bytes(4) + tree[4:]
         for rejected in (invalid_tree, *rejected_trees):
-            exercise(payload, prefix, rejected, rejected, base, dtb,
-                     accepted=False, peripherals=False)
+            status = exercise(payload, prefix, rejected, rejected, base, dtb,
+                              accepted=False, peripherals=False)
+            assert status == TREE_ERROR, status
     print("Embedded boot, invalid kernel and invalid tree checked without MMIO at two addresses")
 
 
