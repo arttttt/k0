@@ -109,10 +109,7 @@ mod tests {
         diagnostic::expire(&mut timer, &mut wdt, &clock, false);
         let writes = (timer.writes.get(), wdt.writes.get());
         assert!(!available(&timer, &wdt));
-        assert_eq!(
-            start(&mut timer, &mut wdt, 30_000),
-            Err(Failure::Uncertain)
-        );
+        assert_eq!(start(&mut timer, &mut wdt, 30_000), Err(Failure::Uncertain));
         assert_eq!((timer.writes.get(), wdt.writes.get()), writes);
     }
 }

@@ -518,6 +518,46 @@ fn reset_policy_is_confined_to_an_explicit_full_handoff() {
 }
 
 #[test]
+fn the_watchdog_probe_needs_a_recovery_only_request() {
+    let policy = ("k0,on-failure", b"bootloader\0".as_slice());
+    let request = [
+        (SOURCE, b"APP\0/os/kernel.zip\0boot.img\0".as_slice()),
+        ("k0,manifest", b"/os/latest.json\0"),
+        ("k0,handoff", &[0, 0, 0, 2]),
+        ("k0,archive-sha256", &[1; 32]),
+        ("k0,kernel-version", b"test\0"),
+        policy,
+    ];
+    let with = |extra: &[(&'static str, &'static [u8])]| {
+        let mut fields = request.to_vec();
+        fields.extend_from_slice(extra);
+        tree(&fields)
+    };
+    let built = cfg!(feature = "wdt-probe");
+    for (value, service) in [(b"expire\0".as_slice(), false), (b"service\0", true)] {
+        let mut blob = with(&[("k0,wdt-probe", value)]);
+        match parse(&mut blob) {
+            Ok(handoff) => {
+                assert!(built && handoff.recovery);
+                assert_eq!(handoff.watchdog, Some(service));
+            }
+            Err(_) => assert!(!built),
+        }
+        // Without the recovery-only policy the property is never accepted.
+        let mut fields = request[..5].to_vec();
+        fields.push(("k0,wdt-probe", value));
+        assert!(parse(&mut tree(&fields)).is_err());
+    }
+    for value in [b"".as_slice(), b"expire", b"Expire\0", b"service\0\0"] {
+        assert!(parse(&mut with(&[("k0,wdt-probe", value)])).is_err());
+    }
+    let probe = ("k0,wdt-probe", b"expire\0".as_slice());
+    assert!(parse(&mut with(&[probe, probe])).is_err());
+    assert!(parse(&mut with(&[probe, ("k0,display", &[0, 0, 0, 1])])).is_err());
+    assert!(parse(&mut with(&[probe, ("k0,signed-plan", b"")])).is_err());
+}
+
+#[test]
 fn signed_plan_excludes_per_kit_and_diagnostic_overrides() {
     let source = (SOURCE, b"APP\0/kernels/plan.bin\0".as_slice());
     let request = [
