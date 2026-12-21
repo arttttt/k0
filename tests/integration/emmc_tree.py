@@ -1,6 +1,7 @@
 """Check Mocha's eMMC selection on a real --acm --verify probe pair."""
 
 import argparse
+import os
 import struct
 import subprocess
 import tempfile
@@ -73,6 +74,8 @@ def variants(tree):
         return splice(tree, pos, pos + 8 + ((old + 3) & ~3), data)
 
     yield "original", tree
+    yield "one-line", replace(mmc[b"bus-width"],cells(1))
+    yield "four-lines", replace(mmc[b"bus-width"],cells(4))
     swapped = bytearray(tree)
     a, b = aliases[b"mmc0"] + 4, aliases[b"mmc2"] + 4
     assert tree.startswith(b"/mmc@700b0600\0", a + 4)
@@ -115,7 +118,7 @@ def variants(tree):
     yield "missing", splice(tree, start, end, b"")
     yield "duplicate-reg", replace(other[b"reg"], cells(0, 0x700b0600, 0, 0x200))
     yield "duplicate-node", splice(tree, end, end, tree[start:end])
-    yield "bus-width", replace(mmc[b"bus-width"], cells(4))
+    yield "bus-width", replace(mmc[b"bus-width"], cells(3))
     yield "clocks", replace(mmc[b"clocks"], cells(handle, 14))
     yield "resets", replace(mmc[b"resets"], cells(handle, 14))
     yield "gated", tree
@@ -153,7 +156,7 @@ def exercise(case, tree, kernel, payload, nonce):
     incoming = cpu.mem_read(IN_TREE, len(tree))
     _, report = check_firmware(tree, incoming, nonce, embedded, len(payload))
     assert report == bytes(40), case
-    assert bool(reads) == (case in ("original", "swapped", "renumbered")), (case, reads)
+    assert bool(reads) == (case in ("original", "swapped", "renumbered", "one-line", "four-lines")), (case, reads)
     assert all(0x600 <= off and off + size <= 0x800 for off, size in reads), (case, reads)
     print(f"{case}: {len(reads)} SDMMC4 reads, embedded fallback")
 
@@ -177,6 +180,36 @@ def release_tree(tmp, directory):
     return subprocess.check_output(["fdtoverlay", "-i", base, "-o", "-", overlay])
 
 
+def board_tree(payload):
+    """Match the exact DTB embedded by src/board/link.rs."""
+    source = Path(__file__).resolve().parents[2] / "src/board/mocha/mocha.dts"
+    board = subprocess.check_output([os.getenv("DTC", "dtc"), "-I", "dts", "-O", "dtb", "-o", "-", source])
+    assert payload.count(board) == 1
+    return board
+
+
+def invalid_profiles(payload):
+    board = board_tree(payload)
+    _, _, props = node(board, b"mmc@700b0600")
+    # Free space in the embedded blob by omitting the optional DDR flag.
+    # All required properties stay valid while HSM gets a nonempty value.
+    ddr = props[b"mmc-ddr-1_8v"] - 4
+    smaller = splice(board, ddr, ddr + 12, b"")
+    _, _, fields = node(smaller, b"mmc@700b0600")
+    hsm = fields[b"k0,high-speed-mode"]
+    malformed = splice(smaller, hsm, hsm + 8, cells(4) + smaller[hsm + 4:hsm + 8] + cells(1))
+    yield "nonempty-hsm", payload.replace(board, malformed.ljust(len(board), b"\x00"))
+    for prop, invalid in ((b"k0,tap-delay", 256), (b"k0,trim-delay", 32),
+                          (b"k0,ddr-trim-delay", 32), (b"k0,calibration-offsets", 128),
+                          (b"k0,drive-ohms", 0)):
+        changed = bytearray(board)
+        struct.pack_into(">I", changed, props[prop] + 8, invalid)
+        yield "invalid-" + prop.decode(), payload.replace(board, changed)
+        # Keep the embedded DTB size and all offsets unchanged.
+        missing = board.replace(prop + b"\0", b"x" + prop[1:] + b"\0")
+        yield "missing-" + prop.decode(), payload.replace(board, missing)
+
+
 def main(directory):
     kernel, initrd, tree = sections(directory / "control.img")
     payload, other_initrd, other_tree = sections(directory / "k0.img")
@@ -190,6 +223,8 @@ def main(directory):
             incoming = firmware(Path(work), fixture, initrd, BOOTARGS, False)
             for case, blob in variants(incoming):
                 exercise(case, blob, kernel, payload, directory.name)
+            for case, profile in invalid_profiles(payload):
+                exercise(case, incoming, kernel, profile, directory.name)
 
 
 if __name__ == "__main__":

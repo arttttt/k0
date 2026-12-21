@@ -2,6 +2,10 @@
 
 use k0::config::request::{ReleaseMode, parse};
 
+#[cfg(feature = "split")]
+#[path = "../src/board/mocha/reporting.rs"]
+mod reporting;
+
 fn tree(properties: &[(&str, &[u8])]) -> Vec<u8> {
     let mut blob = vec![0; 56];
     let mut names = Vec::new();
@@ -548,4 +552,130 @@ fn signed_plan_excludes_per_kit_and_diagnostic_overrides() {
     let mut fields = request;
     fields[0] = (SOURCE, b"APP\0/os/kernel.zip\0boot.img\0");
     assert!(parse(&mut tree(&fields)).is_err());
+}
+
+#[test]
+fn signed_result_needs_an_exclusive_zeroed_field_and_embedded_fallback() {
+    use k0::config::request::{Profile, TrialState};
+    use k0::formats::k0br::V1_SIZE as RESULT_SIZE;
+    let fields = [
+        (SOURCE, b"APP\0/kernels/plan.bin\0".as_slice()),
+        ("k0,handoff", &[0, 0, 0, 2]),
+        ("k0,signed-plan", &[]),
+        ("k0,profile", b"dev\0"),
+        ("k0,boot-result", &[0; RESULT_SIZE]),
+        ("k0,trial-state", b"app-tail-v1\0"),
+    ];
+    let mut blob = tree(&fields);
+    let before = blob.clone();
+    if cfg!(all(feature = "split", feature = "handoff")) {
+        let inputs = parse(&mut blob).unwrap();
+        #[cfg(feature = "split")]
+        reporting::for_request(&inputs).unwrap();
+        let request = inputs.verification.unwrap();
+        assert_eq!(request.profile, Profile::Dev);
+        assert_eq!(request.trial_state, Some(TrialState::AppTailV1));
+        assert_eq!(inputs.boot_result.unwrap(), &[0; RESULT_SIZE]);
+        assert_eq!(blob, before);
+    } else {
+        assert!(parse(&mut blob).is_err());
+    }
+    let invalid = |props: &[(&str, &[u8])]| {
+        let mut blob = tree(props);
+        let before = blob.clone();
+        assert!(parse(&mut blob).is_err());
+        assert_eq!(blob, before);
+    };
+    for extra in [
+        fields[3],
+        fields[4],
+        fields[5],
+        ("k0,on-failure", b"bootloader\0"),
+    ] {
+        let mut props = fields.to_vec();
+        props.push(extra);
+        invalid(&props);
+    }
+    for (index, data) in [
+        (3, b"dev".as_slice()),
+        (3, b"Dev\0"),
+        (4, &[1; RESULT_SIZE]),
+        (4, &[0; RESULT_SIZE - 1]),
+        (4, &[0; RESULT_SIZE + 1]),
+        (5, b"automatic\0"),
+    ] {
+        let mut props = fields;
+        props[index].1 = data;
+        invalid(&props);
+    }
+    let mut props = fields.to_vec();
+    props.remove(4);
+    invalid(&props);
+    for field in &fields[3..] {
+        invalid(&[*field]);
+    }
+}
+
+#[cfg(all(feature = "split", feature = "handoff"))]
+#[test]
+fn mocha_report_checks_the_medium_and_partition_without_pinning_a_path() {
+    use k0::formats::k0br::V1_SIZE as RESULT_SIZE;
+    for (location, device, supported) in [
+        (b"APP\0/new/plan\0".as_slice(), b"emmc\0".as_slice(), true),
+        (b"OS-B\0/boot/next\0", b"emmc\0", false),
+        (b"APP\0/new/plan\0", b"sd\0", false),
+    ] {
+        if device == b"sd\0" && !cfg!(feature = "sd") {
+            continue;
+        }
+        let mut props = vec![
+            (SOURCE, location),
+            ("k0,boot-device", device),
+            ("k0,handoff", &[0, 0, 0, 2]),
+            ("k0,signed-plan", &[]),
+        ];
+        for report in [false, true] {
+            if report {
+                props.push(("k0,boot-result", &[0; RESULT_SIZE]));
+            }
+            let mut blob = tree(&props);
+            let before = blob.clone();
+            let inputs = parse(&mut blob).unwrap();
+            assert_eq!(
+                reporting::for_request(&inputs).is_ok(),
+                !report || supported
+            );
+            assert_eq!(blob, before);
+        }
+    }
+}
+
+#[cfg(all(feature = "split", feature = "handoff"))]
+#[test]
+fn report_v2_preserves_requested_storage_on_fallback() {
+    use k0::formats::k0br::V2_SIZE;
+    for (device, medium) in [(b"emmc\0".as_slice(), 1), (b"sd\0", 2)] {
+        if medium == 2 && !cfg!(feature = "sd") {
+            continue;
+        }
+        let mut props = [
+            (SOURCE, b"OS-B\0/boot/boot-plan.bin\0".as_slice()),
+            ("k0,boot-device", device),
+            ("k0,handoff", &[0, 0, 0, 2]),
+            ("k0,signed-plan", &[]),
+            ("k0,boot-result", &[0; V2_SIZE]),
+        ];
+        let mut blob = tree(&props);
+        let inputs = parse(&mut blob).unwrap();
+        let report = reporting::for_request(&inputs).unwrap().embedded(b"kernel");
+        assert_eq!(report.len(), V2_SIZE);
+        assert_eq!(&report[..7], b"K0BR\x02\x02\x00");
+        assert_eq!(&report[128..130], &[medium, 4]);
+        assert_eq!(&report[130..134], b"OS-B");
+        assert!(report[134..].iter().all(|&b| b == 0));
+        for bad in [&[0; V2_SIZE - 1][..], &[0; V2_SIZE + 1], &[1; V2_SIZE]] {
+            props[4].1 = bad;
+            assert!(parse(&mut tree(&props)).is_err());
+        }
+    }
 }

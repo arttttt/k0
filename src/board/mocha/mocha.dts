@@ -1,0 +1,43 @@
+/dts-v1/;
+
+/ {
+    compatible = "xiaomi,mocha", "nvidia,tegra124";
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    car: clock@60006000 {
+        compatible = "nvidia,tegra124-car";
+        reg = <0 0x60006000 0 0x1000>;
+        #clock-cells = <1>;
+        #reset-cells = <1>;
+    };
+
+    // SDMMC4 is the soldered eMMC. No SDIO or removable slot here.
+    mmc@700b0600 {
+        compatible = "nvidia,tegra124-sdhci";
+        reg = <0 0x700b0600 0 0x200>;
+        clocks = <&car 15>;
+        resets = <&car 15>;
+        clock-names = "sdhci";
+        reset-names = "sdhci";
+        bus-width = <8>;
+        non-removable;
+        // Fixed VCCQ on SMPS8. No rail changes during handoff.
+        mmc-hs200-1_8v;
+        mmc-ddr-1_8v;
+        // R24.1 tegra12_dvfs.c permits up to 82 MHz at the
+        // inherited 51 MHz operating point. DDR divides SDCLK by two.
+        max-frequency = <81600000>;
+        k0,sdr-max-hz = <25500000>;
+        k0,ddr-max-hz = <40800000>;
+        // R24.1 mocha-pinmux-e1780 drive_gma, K1 TRM table 63.
+        k0,drive-ohms = <50>;
+        k0,high-speed-mode;
+        // R24.1 tegra124-mocha-sdhci.dtsi, fixed 1.8 V signalling.
+        k0,calibration-offsets = <0x0202>;
+        k0,tap-delay = <4>;
+        k0,trim-delay = <4>;
+        k0,ddr-trim-delay = <0>;
+        k0,max-power-class = <13>;
+    };
+};

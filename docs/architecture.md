@@ -28,6 +28,7 @@ library
   probe             → drivers, storage, fs, formats::{zip, android}, linux, config::request
   probe::stage      → boot::buffers, sha2
   drivers/clock     → drivers::Registers
+  drivers/watchdog  → drivers::Registers (trial model only)
   drivers/mmc       → drivers::{Registers, Timer, clock}, storage::{Block, ReadBlocks}
   drivers/display   → drivers::{Registers, Timer, clock}, drivers/power
   drivers/gpio      → drivers::Registers
@@ -35,8 +36,8 @@ library
   drivers/power     → drivers::Timer
   drivers/pmic      → drivers::Timer, drivers/i2c
   drivers/backlight → drivers::Timer, drivers/i2c
-  linux             → boot
-  config::request   → boot, linux, config::source, fs::valid_path (ext4)
+  linux             → boot, formats::k0br
+  config::request   → boot, linux, formats::k0br, config::source, fs::valid_path (ext4)
   loader::stage     → boot::buffers, storage, config::source, fs, formats::{zip, android}, linux
   loader::release   → boot::buffers, loader::stage, config::source, storage, fs, sha2,
                       formats::{zip, android}, loader::release::manifest
@@ -46,6 +47,8 @@ library
   config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   formats::{zip, android} → storage::ReadAt
+  loader::release::report → config::request, formats::k0br, sha2
+  formats::k0br → core
   boot, storage     → core
 ```
 
@@ -72,6 +75,69 @@ Its constructor needs `ext4`, and archive members also require `zip`.
   and path to request. GPT validates partition boundaries. A filesystem
   recognizes its format from the medium. The result is bytes. Deciding
   whether those bytes may be executed is a separate boot decision.
+
+## Configuration and device trees
+
+A board defconfig selects the port and compiled modules. The board DTS
+describes resources available to k0 before opening a disk. An inherited
+entry may further restrict those resources based on firmware state.
+The SoC adapter validates register windows and grants access only to
+supported controllers. The board composes those resources with drivers.
+
+Keep the runtime boot request separate. The current ARM entry obtains it
+from the incoming tree. A future autonomous entry must provide its own
+source for the request and initialize any required resources. The kernel
+receives its matching Linux tree. The private board description stays in k0.
+
+## Hardware initialization
+
+A driver must have a path from the documented reset state to the state
+it uses. The board supplies wiring, clocks, resets, supplies and limits
+through composition. The driver sequences those resources, bounds each
+wait and checks the result before exposing the device. A board-specific
+register snapshot is a test fixture. It must never become the definition
+of a working device.
+
+Keep the entry contract explicit. An autonomous entry owns initialization
+of the resources it grants. A chainloaded entry can borrow a running
+resource after validating its configuration. Record the writable state
+before changing it and define what is restored or transferred at handoff.
+If the previous state cannot be recovered, stop using that resource.
+A passive diagnostic must remain read-only.
+
+Test reset, an already configured device, an incomplete transition and a
+failed restoration separately. Document any missing prerequisite in the
+port until its autonomous initialization path is implemented.
+
+## Selecting a device mode
+
+Use this pattern when a device can operate in multiple configurations.
+
+1. The device driver describes each supported mode with a typed constant.
+   A mode names the protocol timing, allowed widths and rate bounds.
+   Keep the programming sequence in the implementation of that mode.
+   Register offsets and bit masks belong to the controller driver.
+2. The board composes a device, a controller and the resources routed
+   to that connector. Supply allowed modes in preference order and
+   constrain them with the actual wiring, supply and clock limits.
+   A device tree describes facts such as connected lanes. It cannot
+   prove that the attached device supports a given rate.
+3. The protocol driver intersects those choices with device capabilities
+   and the rates the controller can actually generate. Decide on a
+   concrete setting before touching hardware. An unsupported choice
+   may be skipped. An incomplete transition requires recovery.
+4. The protocol driver orders the device and controller operations.
+   Confirm the result by readback or a transfer. Expose data access only
+   after verification. The owner of a failed transition must restore a
+   known state before trying a slower setting. If recovery is uncertain,
+   end the session and propagate that fact to the owner of the handoff.
+
+For example, an eMMC advertises timings in EXT_CSD. The port limits
+bus width and supplies a clock. SDHCI encodes the divider. For a panel
+the panel driver describes display timings, a DSI host constrains lane
+rates, and the board provides routed lanes, power and reset. Keep these
+types local to their protocols. A shared mode registry across unrelated
+devices would couple their lifecycles.
 
 ## Device contracts and board wiring
 
@@ -181,8 +247,8 @@ even if it compiles.
 | Firmware inputs | The private entry creates one `Firmware`. Its `prepare(self, …)` consumes it, checks the RAM layout and validates the image and tree. | The callback returns. It cannot retain a mutable DTB field. |
 | Peripheral access | A single `PeripheralAccess` value grants the right to acquire devices. It implements neither `Copy` nor `Clone`. | Acquisition consumes the value. |
 | Registers and time | Borrow registers exclusively for the interval in which the device can be accessed. Share the timer by immutable reference. | The enclosing callback ends before the clock owner withdraws access. |
-| [Display frame](display.md) | The driver borrows a frame from scratch RAM. The display controller can still read it after CPU writes stop. | Confirm restoration by reading the active window before allowing Linux to reuse RAM. An unconfirmed restore stops handoff. |
-| Storage controller state | The session owns cleanup of the state it changed. | The PIO session explicitly restores timing, control and clock, clears IRQ status and disables interrupts on success and failure. It reports the original error and whether CMD/DAT reset was unconfirmed. |
+| [Display frame](display.md) | The board holds a scanout handle across storage. Its frame is excluded from all staging allocations. | Verify window disable on boot or restoration after a standalone probe. If the controller could still fetch the frame, stop before handoff. |
+| Storage controller state | The session owns cleanup of the state it changed. | The PIO session explicitly restores timing, control and clock, clears IRQ status and disables interrupts on success and failure. It reports the original error separately from reset, card and controller recovery. |
 | Storage | A partition borrows its parent and exposes offsets relative to its own start. The caller owns the output buffer. | The partition borrow ends before its parent is reused. Only a successful read defines a valid byte count. |
 
 ### Device discovery
@@ -203,6 +269,8 @@ pub trait ReadBlocks {
     type Error;
     fn sectors(&self) -> u32;
     fn read(&mut self, lba: u32, out: &mut Block) -> Result<(), Self::Error>;
+    // Defaults to single-sector reads.
+    fn read_blocks(&mut self, lba: u32, out: &mut [Block]) -> Result<(), Self::Error>;
 }
 ```
 
@@ -212,8 +280,28 @@ Both a whole device and a checked partition implement
 Offset 20 fails before any device I/O. A filesystem uses the same
 interface on either side of that translation.
 
-A new eMMC transport implements [`Host`](../src/drivers/mmc/mod.rs)
-to reuse card identification. A new sector device can implement
+A new eMMC transport implements [`Host`](../src/drivers/mmc/mod.rs) and
+[`EmmcHost`](../src/drivers/mmc/emmc/mode.rs) for command I/O, clock
+selection, bus width and recovery. The [card protocol](../src/drivers/mmc/emmc/mod.rs)
+owns the order of CMD6, CMD23, CMD18, status checks and conditional CMD12.
+The board composes a list of [modes](../src/drivers/mmc/emmc/mode.rs)
+and a port. A mode describes its timing, widths and rate ceiling. The
+card protocol checks EXT_CSD and power requirements. The SDHCI session
+controls the clock gate, host signaling and CMD21. Its optional
+[PHY](../src/drivers/mmc/sdhci/phy.rs) supplies rates, programs platform
+registers, selects a sampling point and owns its restoration snapshot.
+The default PHY grants no advanced timings. A new SoC supplies its own
+PHY without adding board tests to the card protocol.
+
+A failed data read carries its timing and cleanup result through
+`SessionError`. The release policy can request a fresh lease only after
+confirmed restoration. The board lends the same staging window again
+after the first borrow ends and resets the report before a complete
+retry. Trace collection is optional and cannot authorize a retry.
+
+The default transfer limit is one sector. A transport advertising a higher
+limit must accept counted reads. A failed transfer invalidates the entire
+range and the lease, including bytes copied before the failure. A new sector device can implement
 `ReadBlocks` directly. In both cases GPT and filesystem code stay
 unchanged. A test can substitute an in-memory disk and verify that an
 invalid offset never reaches the parent.
@@ -333,12 +421,20 @@ for split kits, the expected digest of the signed record. Only the
 chosen paths, digests and requested kernel version reach k0. The reader
 does not know role names.
 
-With a [signed plan](boot-plan.md) the port instead supplies the plan path
-and public key. The plan reader authenticates both roles and resolves the
-working override before opening one kit. The resulting directory, pins
-and kernel version enter the same split reader. Automatic mode selects
-working until the board supports [durable trials](trials.md).
-A failure never triggers a search for a different kit.
+For a [signed plan](boot-plan.md), the incoming request supplies the
+partition label and path. The port provides the trusted public key.
+The plan reader authenticates both roles and resolves the working override.
+Each eligible role supplies its directory, pins and
+kernel version to the same split reader. A rejected trial can yield only
+to the working role in that verified plan. A transport failure ends
+the session. The board supplies a read-only trial policy on Mocha.
+The [ARM state model](trials.md#app-tail-model) composes the loader with a
+durable store and watchdog through `plan::Control`. The control decides
+whether to admit an automatic trial. A pending attempt carries the same
+nonzero period into the report and the watchdog commit. The port checks
+whether the requested K0BR version can represent the medium and partition
+before acquiring peripherals. Only the checked target can reach the entry code.
+The optional [boot report](boot-plan.md#boot-report) identifies the Linux that receives control.
 
 The [request parser](../src/config/request.rs) distinguishes three modes.
 Inspection edits a copy of the kit DTB and returns to the embedded kernel.
@@ -378,7 +474,9 @@ can pair the selected kernel with the temporary initramfs.
 
 A verification request without an archive member takes the optional
 [split reader](../src/loader/release/split.rs). It requires a pinned
-[`kit.bin`](kit-layouts.md#experimental-kitbin-v1) beside `zImage`.
+[kernel manifest](kit-layouts.md#kernel-manifest-v1) beside `zImage`.
+A direct request specifies the path in `k0,manifest`. For signed plans the
+[plan version](boot-plan.md#files-and-compatibility) selects the basename.
 The trusted request must provide both digests. The reader compares the
 SHA-256 of all 512 bytes with the selected record digest, verifies the
 signature over the first 448 bytes and checks the signed ZIP digest
@@ -387,7 +485,11 @@ disjoint destinations. The command line borrows the same record until
 the tree edit finishes. The record cannot choose physical addresses.
 
 The reader owns the grants through all file reads and hash checks.
-The controller session ends before hashing. Only the signed lengths
+Direct requests close the controller before hashing. A signed plan keeps
+one PIO session open through verification and tree editing to allow a
+working fallback. A short exclusive borrow of staging RAM ends before
+the next slot can reuse it. Cleanup failure discards the checked target.
+Only the signed lengths
 participate in SHA-256, leaving the DTB edit allowance outside the hash.
 A failed read, timeout or mismatch clears all three grants, including
 the allowance. This path never retries through the archive reader.

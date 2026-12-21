@@ -20,8 +20,10 @@ DC, CAR, MC, PMC, TIMER = 0x54200000, 0x60006000, 0x70019000, 0x7000e000, 0x6000
 DISP1, HOST1X = 1 << 27, 1 << 28
 ACCESS, ACTIVATE, HEADER = 0x040, 0x041, 0x042
 A, B, C = 0x10, 0x20, 0x40
-ADDRESS, POSITION, SIZE = 0x84000000, (896 << 16) | 512, (1088 << 16) | 512
 LENGTH = 512 * 1088 * 4
+STAGING_END = 0x88000000
+ADDRESS = STAGING_END - LENGTH
+POSITION, SIZE = (896 << 16) | 512, (1088 << 16) | 512
 REGS = (0x700, 0x701, 0x703, 0x704, 0x705, 0x706, 0x707, 0x708,
         0x709, 0x70a, 0x716, 0x800, 0x806, 0x808, 0x80b, 0x80d)
 EBT = (0x40000000, 0, 13, 0, 0x08000600, 0x08001800, 0x800, 0x800,
@@ -66,6 +68,7 @@ class Head:
         if case == "pending-window":
             self.shadow[A, 0x800] += 4096
         self.original_shadow = self.shadow.copy()
+        self.final = self.initial
         self.logo = self.initial | {(A, 0x704): POSITION, (A, 0x705): SIZE,
                                     (A, 0x706): (1088 << 16) | 2048,
                                     (A, 0x70a): 2048, (A, 0x800): ADDRESS}
@@ -79,9 +82,10 @@ class Head:
             self.capture = bytes(cpu.mem_read(self.active[A, 0x800], LENGTH))
             assert self.capture == self.raw
         else:
-            assert self.active == self.initial
+            assert self.active == self.final
             if self.shown is not None:
-                assert self.now - self.shown >= 3_000_000
+                if self.final == self.initial:
+                    assert self.now - self.shown >= 3_000_000
                 assert cpu.mem_read(ADDRESS, LENGTH) == self.capture
 
     def key(self, reg):
@@ -127,7 +131,7 @@ class Head:
                 self.pending = 0
                 return
             assert value == 3 and self.armed == self.shadow
-            assert self.armed == (self.initial if self.commits else self.logo), self.case
+            assert self.armed == (self.final if self.commits else self.logo), self.case
             if self.pending:
                 raise AssertionError("ACT_REQ without a fresh update")
             self.pending = value

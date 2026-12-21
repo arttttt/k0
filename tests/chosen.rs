@@ -161,3 +161,49 @@ fn ordinary_release_has_only_linux_properties() {
     assert_eq!(size, expected.len());
     assert_eq!(blob, expected);
 }
+
+#[test]
+fn dev_requires_one_exact_stdout_path_and_no_prior_result() {
+    use k0::linux::chosen::{inspect_with_stdout, prepare_with};
+    let stdout = Some(c"serial0:115200n8");
+    let path = ("stdout-path", b"serial0:115200n8\0".as_slice());
+    let report = [0x55; 128];
+    let write = |blob: &mut [u8]| prepare_with(blob, "dev", 1..2, None, stdout, Some(&report));
+    for props in [
+        vec![],
+        vec![path, path],
+        vec![("stdout-path", b"serial1:115200n8\0")],
+        vec![("stdout-path", b"serial0:115200n8")],
+        vec![path, ("k0,boot-result", &report)],
+        vec![path, ("bootargs", b"init=/bad\0")],
+    ] {
+        let mut blob = tree(1, &props);
+        blob.resize(blob.len() + 1024, 0);
+        let before = blob.clone();
+        assert!(inspect_with_stdout(&blob, stdout, |_, _| true).is_err());
+        assert!(write(&mut blob).is_err());
+        assert_eq!(blob, before);
+    }
+    let mut original = tree(1, &[path]);
+    assert!(inspect_with_stdout(&original, stdout, |_, _| true).is_ok());
+    assert!(inspect_with_stdout(&original, None, |_, _| true).is_err());
+    let before = original.clone();
+    assert_eq!(write(&mut original), Err(Error::Space));
+    assert_eq!(original, before);
+    original.resize(original.len() + 1024, 0);
+    let n = write(&mut original).unwrap();
+    assert_eq!(
+        original[..n]
+            .windows(report.len())
+            .filter(|b| *b == report)
+            .count(),
+        1
+    );
+    assert_eq!(
+        original[..n]
+            .windows(path.1.len())
+            .filter(|b| *b == path.1)
+            .count(),
+        1
+    );
+}

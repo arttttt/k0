@@ -3,6 +3,8 @@
 use super::{Policy, plan};
 use crate::storage::{Block, ReadBlocks, crc32, gpt};
 
+pub mod app;
+
 pub trait StateIo: ReadBlocks {
     fn write_record(&mut self, sector: u32, bytes: &Block) -> Result<(), Self::Error>;
     /// Complete all media writes, including the volatile device cache.
@@ -103,15 +105,21 @@ impl Ticket {
     }
 }
 
+/// Implement only on a disk with an exclusive raw state partition.
+/// Its label is fixed by the disk model, never by a boot request.
+pub trait DedicatedState: StateIo {
+    const STATE_LABEL: &'static str;
+}
+
 pub struct Store<'a, D> {
     disk: &'a mut D,
     sectors: [u32; 2],
     binding: Binding,
 }
-impl<'a, D: StateIo> Store<'a, D> {
-    /// Dedicated synthetic partition, never the APP filesystem.
+impl<'a, D: DedicatedState> Store<'a, D> {
+    /// The model supplies a dedicated partition outside the kit filesystem.
     pub fn open(disk: &'a mut D, binding: Binding) -> Result<Self, Error<D::Error>> {
-        let part = gpt::open(disk, "K0STATE").map_err(Error::Partition)?;
+        let part = gpt::open(disk, D::STATE_LABEL).map_err(Error::Partition)?;
         if part.sectors() < 2 {
             return Err(Error::Geometry);
         }

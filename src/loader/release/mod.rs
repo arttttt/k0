@@ -13,10 +13,13 @@ pub mod manifest;
 #[cfg(feature = "split")]
 pub mod plan;
 #[cfg(feature = "split")]
+pub mod report;
+#[cfg(feature = "split")]
 pub mod split;
 #[cfg(feature = "trial-model")]
 pub mod trial;
 
+#[derive(Clone, Copy)]
 pub struct Policy<'a> {
     pub key: &'a [u8; 32],
     pub device: &'a str,

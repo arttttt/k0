@@ -46,7 +46,7 @@ def kit_pair(out, base, binary, kit, record_digest, handoff, no_probe, full):
     split = record_digest is not None
     target = '"zImage"' if split else '"kernel.zip", "boot.img"'
     props = f'k0,boot-source = "APP", "{kit.path}/' + target[1:] + ';'
-    manifest = "kit.bin" if split else "latest.json"
+    manifest = "kernel-manifest.bin" if split else "latest.json"
     props += f'k0,manifest = "{kit.path}/{manifest}";'
     props += f'k0,archive-sha256 = [{bytes.fromhex(kit.digest).hex(" ")}];'
     if split:

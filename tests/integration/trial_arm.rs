@@ -4,7 +4,7 @@
 use k0::{
     loader::release::{
         Policy,
-        trial::{Binding, Choice, Kit, StateIo, Store},
+        trial::{Binding, Choice, DedicatedState, Kit, StateIo, Store},
     },
     storage::{Block, ReadBlocks},
 };
@@ -30,6 +30,9 @@ impl ReadBlocks for Disk<'_> {
         *out = *self.sectors.get(lba as usize).ok_or(())?;
         Ok(())
     }
+}
+impl DedicatedState for Disk<'_> {
+    const STATE_LABEL: &'static str = "K0STATE";
 }
 impl StateIo for Disk<'_> {
     fn write_record(&mut self, lba: u32, data: &Block) -> Result<(), ()> {

@@ -1,13 +1,13 @@
 //! Validate the memory and CPU contract of the first supported release.
 use k0::linux::chosen::{self, Item};
 
-pub fn compatible(tree: &[u8]) -> bool {
+pub fn compatible(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> bool {
     const TWO: &[u8] = &[0, 0, 0, 2];
     let mut seen = 0u32;
     if tree.get(16..20) != Some(&40u32.to_be_bytes()) || tree.get(40..56) != Some(&[0; 16]) {
         return false;
     }
-    let valid = chosen::inspect(tree, |path, item| {
+    let valid = chosen::inspect_with_stdout(tree, stdout, |path, item| {
         let Item::Property(key, value) = item else {
             return match path {
                 [node] if *node == b"memory" || node.starts_with(b"memory@") => {

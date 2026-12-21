@@ -11,12 +11,16 @@ The [ARM test](../tests/integration/split_kit.py) runs one k0 binary with
 both readers against the same GPT and 64 MiB ext4 image with 4 KiB
 blocks. The table compares the working kernel-1 kit in both formats.
 Both descriptors use a temporary test identity.
-Each CMD17 reads one 512-byte sector.
+This historical single-sector baseline used one CMD17 per 512 bytes.
+Current builds also issue counted CMD18 reads. For a signed working
+plan the ARM model read 19,251 sectors in 85 CMD17 and 153 CMD18 requests.
+Counts depend on the filesystem layout. The [clock and transfer notes](mocha.md#card-read-clock)
+describe the conditions for the wider bus.
 
 | Signed input | CMD17 | Bytes held in payload buffers | Stack watermark |
 | --- | ---: | ---: | ---: |
 | `latest.json` + `kernel.zip` | 21,018 | 20,573,162 | 12,816 |
-| `kit.bin` + three files | 19,234 | 9,830,016 | 12,816 |
+| `kernel-manifest.bin` + three files | 19,234 | 9,830,016 | 12,816 |
 
 The section buffers hold 7,944,712 bytes of zImage, 1,784,193 of initramfs,
 84,727 of DTB and 16,384 for edits. ZIP also needs a 10,743,146-byte copy.
@@ -70,7 +74,7 @@ must describe the entire kernel file. No current input needs an importer
 for concatenated images or a kernel built with
 [ARM_APPENDED_DTB](https://github.com/torvalds/linux/blob/master/arch/arm/Kconfig).
 
-## Experimental kit.bin v1
+## Kernel manifest v1
 
 The [reader](../src/loader/release/split.rs) requires an exact 512-byte file.
 Offsets are decimal bytes. Integers are little-endian u32. Text fields
@@ -114,7 +118,7 @@ supports [manual selection](../tools/mocha/README.md#manual-kit-selection).
 The example below creates its own descriptor for the model. The
 [integration package](integration.md) needs neither a signed record
 nor a particular distribution layout. Persistent selection, publication,
-updates and [automatic trials](trials.md) remain separate work.
+updates and [automatic trials](trials.md) have separate contracts.
 
 ## Reproduce
 
@@ -128,7 +132,7 @@ python3 -B tests/integration/pack_split.py out/example-1
 python3 -B tests/integration/split_kit.py "$BUILD" "$MKBOOTIMG"
 for profile in verify handoff; do
     for extra in "" split; do
-        make MODULES="$profile $extra display fast-emmc" ZIMAGE="$BUILD/zImage"
+        make MODULES="$profile $extra display" ZIMAGE="$BUILD/zImage"
         echo "$profile $extra $(( $(stat -c%s out/mocha/k0.bin) - $(stat -c%s "$BUILD/zImage") ))"
     done
 done

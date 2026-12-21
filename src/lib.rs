@@ -8,7 +8,6 @@ pub mod config;
 pub mod drivers;
 #[cfg(feature = "fastboot")]
 pub mod fastboot;
-#[cfg(any(feature = "android", feature = "zip"))]
 pub mod formats;
 #[cfg(feature = "ext4")]
 pub mod fs;

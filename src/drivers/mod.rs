@@ -19,6 +19,8 @@ pub mod power;
 pub mod reset;
 #[cfg(feature = "fastboot")]
 pub mod usb;
+#[cfg(feature = "trial-model")]
+pub mod watchdog;
 
 pub trait Registers {
     fn read(&self, offset: usize) -> u32;

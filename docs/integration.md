@@ -1,5 +1,8 @@
 # Integrating k0
 
+For signed kits on storage, build k0 with the [signed plan reader](boot-plan.md).
+The minimal integration package omits this reader.
+
 This guide covers the Xiaomi Mi Pad (`mocha`, ARMv7-A) with
 early firmware that has initialized RAM. The deliverable is a Python ZIP
 application containing k0. Start with the minimal profile to verify that
@@ -109,13 +112,50 @@ r0 for a validation failure.
 | 3 | DTB overlap with the loaded image |
 | 4 | Kernel offset, ARM zImage magic and exact length |
 | 5 | DTB header, structure and chosen properties |
+| 6 | Display controller may still be reading the k0 frame |
+| 7 | Requested bootloader reset returned without entering Linux |
 
 An address overflow can stop in assembly before Rust returns a code.
 Reaching the first zImage instruction with the register values above
 confirms the handoff. Check the kernel's own output from that point.
 
+## Signed storage profile
+
+For a ZIP built with the Mocha preset, the outer image builder supplies
+the request in the firmware tree. This example assumes a new layout
+with the signed plan on the GPT partition named `APP`.
+
+```dts
+/ {
+    chosen {
+        k0,signed-plan;
+        k0,boot-source = "APP", "/kernels/boot-plan.bin";
+        k0,handoff = <2>;
+        k0,display = <3>;
+    };
+};
+```
+
+Merge the properties into the existing `/chosen` node. Omit
+`k0,display` to leave the display alone. With a compatible live display,
+the logo stays visible during reads. Window A is disabled before Linux
+entry and the screen stays black until the next display owner draws.
+
+The signed plan version selects the manifest in each kernel directory.
+K0PLAN v2 requires `kernel-manifest.bin`. K0PLAN v1 still requires
+`kit.bin` and accepts the old `/kernels/plan.bin` path. Keep the tree
+path in sync with the installed plan. Renaming a manifest alone will
+break that plan.
+
+For an optional K0BR v2 report with embedded fallback, reserve 176 zero
+bytes (44 cells) in `/chosen/k0,boot-result`. A 128-byte reservation
+keeps K0BR v1 on eMMC APP. Upgrade k0 and report readers first. Older
+k0 builds halt on the larger request even before embedded fallback.
+The plan and report versions can migrate independently.
+
 ## Build the package from k0 source
 
+Storage builds also need the device tree compiler (`dtc`).
 On a Linux build host use GNU Make, Python 3.9+, stable Rust with Cargo,
 `llvm-objcopy` and `llvm-nm`. From the repository root run
 
@@ -124,6 +164,14 @@ rustup target add armv7a-none-eabi
 unset ZIMAGE K0_DEV_REVISION
 make integration BOARD=mocha MODULES=
 ```
+
+To build for signed kits, run `make mocha_defconfig` first and omit
+`MODULES=` from the integration command. Export `K0_PUBLIC_KEY` as the
+absolute path to the raw 32-byte public key used to verify the plan.
+For a development build also export `K0_DEV_REVISION=$(git rev-parse HEAD)`.
+Only the public key goes into the firmware. The logo needs
+`k0,display = <3>;` in the firmware tree along with the signed plan
+properties. The embedded kernel is attached when the ZIP is run.
 
 Make prints the ZIP hash and path under `out/mocha/integration/`. Use
 the exact path printed for this build. The filename includes the board

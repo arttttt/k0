@@ -1,4 +1,4 @@
-//! Populate an empty /chosen in a separate, writable copy of a release DTB.
+//! Populate a validated /chosen in a separate, writable copy of a release DTB.
 use core::{ffi::CStr, ops::Range};
 
 const MAX_TREE: usize = 2 * 1024 * 1024;
@@ -31,11 +31,21 @@ pub enum Item<'a> {
 
 /// Visit a packed release tree before editing. The root path is empty.
 pub fn inspect(tree: &[u8], visit: impl FnMut(&[&[u8]], Item<'_>) -> bool) -> Result<(), Error> {
-    layout(tree, visit).map(|_| ())
+    inspect_with_stdout(tree, None, visit)
+}
+
+/// Require exactly the selected output path, or an empty chosen node.
+pub fn inspect_with_stdout(
+    tree: &[u8],
+    stdout: Option<&CStr>,
+    visit: impl FnMut(&[&[u8]], Item<'_>) -> bool,
+) -> Result<(), Error> {
+    layout(tree, stdout, visit).map(|_| ())
 }
 
 fn layout(
     tree: &[u8],
+    stdout: Option<&CStr>,
     visit: impl FnMut(&[&[u8]], Item<'_>) -> bool,
 ) -> Result<(usize, usize, usize, usize), Error> {
     let size = super::tree_size(tree, u32::MAX).map_err(|_| Error::Tree)?;
@@ -54,7 +64,7 @@ fn layout(
         return Err(Error::Tree);
     }
     reservations(blob.get(reserve..structure).ok_or(Error::Tree)?)?;
-    let offset = structure + insertion(&blob[structure..strings], &blob[strings..], visit)?;
+    let offset = structure + insertion(&blob[structure..strings], &blob[strings..], stdout, visit)?;
     Ok((size, structure, strings, offset))
 }
 
@@ -63,6 +73,7 @@ fn layout(
 fn insertion(
     data: &[u8],
     strings: &[u8],
+    stdout: Option<&CStr>,
     mut visit: impl FnMut(&[&[u8]], Item<'_>) -> bool,
 ) -> Result<usize, Error> {
     let mut path: [&[u8]; 32] = [&[]; 32];
@@ -104,7 +115,21 @@ fn insertion(
                     return Err(Error::Chosen);
                 }
                 if depth == 1 && node == b"chosen" {
-                    if chosen.is_some() || word(data, pos)? != 2 {
+                    let mut end = pos;
+                    if let Some(path) = stdout {
+                        let value = path.to_bytes_with_nul();
+                        if word(data, pos)? != 3
+                            || word(data, pos + 4)? != value.len()
+                            || !strings
+                                .get(word(data, pos + 8)?..)
+                                .is_some_and(|s| s.starts_with(b"stdout-path\0"))
+                            || !data[pos + 12..].starts_with(value)
+                        {
+                            return Err(Error::Chosen);
+                        }
+                        end += 12 + value.len().next_multiple_of(4);
+                    }
+                    if chosen.is_some() || word(data, end)? != 2 {
                         return Err(Error::Chosen);
                     }
                     chosen = Some(pos);
@@ -177,24 +202,39 @@ pub fn prepare(
     initrd: Range<u32>,
     extra: Option<(&CStr, &str)>,
 ) -> Result<usize, Error> {
+    prepare_with(tree, bootargs, initrd, extra, None, None)
+}
+
+/// A binary report has no string terminator. Keep the approved stdout path intact.
+pub fn prepare_with(
+    tree: &mut [u8],
+    bootargs: &str,
+    initrd: Range<u32>,
+    extra: Option<(&CStr, &str)>,
+    stdout: Option<&CStr>,
+    report: Option<&[u8]>,
+) -> Result<usize, Error> {
     if initrd.is_empty() || initrd.start == 0 {
         return Err(Error::Initrd);
     }
     if bootargs.contains('\0') {
         return Err(Error::String);
     }
-    let (size, structure, strings, offset) = layout(tree, |_, _| true)?;
+    let (size, structure, strings, offset) = layout(tree, stdout, |_, _| true)?;
     let start = initrd.start.to_be_bytes();
     let end = initrd.end.to_be_bytes();
-    let mut props: [(&[u8], &[u8], bool); 4] = [
+    let mut props: [(&[u8], &[u8], bool); 5] = [
         (b"bootargs\0", bootargs.as_bytes(), true),
         (b"linux,initrd-start\0", &start, false),
         (b"linux,initrd-end\0", &end, false),
         (&[], &[], false),
+        (&[], &[], false),
     ];
-    let props = if let Some((key, value)) = extra {
+    let mut count = 3;
+    if let Some((key, value)) = extra {
         let name = key.to_bytes();
         if name.is_empty()
+            || matches!(name, b"stdout-path" | b"k0,boot-result")
             || name.len() > 127
             || !name.iter().copied().all(name_char)
             || props[..3].iter().any(|p| p.0 == key.to_bytes_with_nul())
@@ -204,10 +244,16 @@ pub fn prepare(
             return Err(Error::String);
         }
         props[3] = (key.to_bytes_with_nul(), value.as_bytes(), true);
-        &props[..]
-    } else {
-        &props[..3]
-    };
+        count += 1;
+    }
+    if let Some(bytes) = report {
+        if !crate::formats::k0br::supported_size(bytes.len()) {
+            return Err(Error::Space);
+        }
+        props[count] = (b"k0,boot-result\0", bytes, false);
+        count += 1;
+    }
+    let props = &props[..count];
     let mut grow = 0;
     let mut names = 0;
     for &(key, value, text) in props {

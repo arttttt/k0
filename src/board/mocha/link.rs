@@ -1,5 +1,7 @@
 //! The Mocha port selects its SoC adapter and linker layout.
 pub fn configure(verify: bool) {
+    #[cfg(feature = "storage")]
+    super::compile_tree("src/board/mocha/mocha.dts");
     println!("cargo::rustc-check-cfg=cfg(soc, values(\"tegra124\"))");
     println!("cargo::rustc-cfg=soc=\"tegra124\"");
     const NORMAL_STACK: usize = 8 * 1024;

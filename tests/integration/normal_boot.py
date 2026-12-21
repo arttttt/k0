@@ -16,21 +16,39 @@ from unicorn.arm_const import (
 
 import logo
 from probe_image import sections
+import recovery
 import release
 from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, USB_INITRD
 
 
 class BootDisplay(logo.Head):
-    """Use the card's finer timer tick once the original window is active."""
+    """The logo stays active across card access, then A is disabled."""
 
+    def __init__(self, case, frame):
+        super().__init__(case, frame)
+        self.final = self.initial | {(logo.A, 0x700): 0}
+
+        self.reset = []
+        self.reg.update({recovery.PMC: 0, recovery.PMC + 0x50: 0})
+
+    def write(self, cpu, off, size, value, base):
+        if base == logo.PMC:
+            assert size == 4 and base + off in (recovery.PMC, recovery.PMC + 0x50)
+            self.reset.append((base + off, value))
+            self.reg[base + off] = value
+            return
+        super().write(cpu, off, size, value, base)
+
+    # Use the card's finer timer tick outside a DC commit.
     def read(self, cpu, off, size, base):
-        if base == logo.TIMER and self.shown and self.active == self.initial:
+        if base == logo.TIMER and (self.shown or self.case == "inactive") and not self.pending:
             self.now += 5
             return (0xffff0000 + self.now) & 0xffffffff
         return super().read(cpu, off, size, base)
 
 
-def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False):
+def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
+             result=None, fault_block=None, label="APP", display_case="live", model=None):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     assert payload.endswith(kernel) and tree == other_tree and initrd == other_initrd
@@ -43,14 +61,24 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     tree = release.chosen_overlay(tmp, tree, initrd, BOOTARGS)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
-    card = release.Card(disk, case == "io")
+    card = model if model is not None else release.Card(disk, case == "io", fault_block, label=label)
     halted = case == "stuck-restore"
-    if not halted:
-        cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
+
+    def write(cpu, off, size, value, data):
+        if frame is not None and display_case != "inactive" and off == 0x60c:
+            assert head.active == head.logo
+            if not card.commands:
+                assert head.now - head.shown < 100_000
+                if display_case == "lost-clock":
+                    head.reg[logo.CAR + 0x10] &= ~logo.DISP1
+        card.write(cpu, off, size, value, data)
+
+    cpu.mmio_map(0x700b0000, 4096, card.read, None, write, None)
     if frame is not None:
         sctlr = (15, 0, 0, 1, 0, 0, 0)
         cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
-        head = BootDisplay("stuck-restore" if halted else "live", frame)
+        initial = "live" if display_case == "lost-clock" else display_case
+        head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame)
         head.reg[logo.CAR + 0x10] |= 1 << 15
         for base in (logo.DC, logo.CAR, logo.TIMER, logo.PMC, logo.MC):
             cpu.mmio_map(base, 0x4000 if base == logo.DC else 4096,
@@ -58,18 +86,24 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     else:
         cpu.mmio_map(logo.TIMER, 4096, card.timer, None, None, None)
         cpu.mem_map(logo.CAR, 4096)
+        if marked:
+            cpu.mem_map(logo.PMC, 4096)
         cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
         cpu.mem_write(logo.CAR + 0x164, struct.pack("<I", 14))
+        if model is not None:
+            model.setup_car(cpu, logo.CAR)
     for base, data in ((BASE, payload), (IN_TREE, tree), (USB_INITRD, initrd)):
         size = (len(data) + 4095) & ~4095
         cpu.mem_map(base, size)
         cpu.mem_write(base, data)
-        if base == USB_INITRD or (base == IN_TREE and not marked):
+        if base == USB_INITRD or (base == IN_TREE and not marked and (result is None or case == 'valid')):
             cpu.mem_protect(base, size, UC_PROT_READ)
     _, dt, end = release.destinations(image)
     cpu.mem_map(KERNEL, end - KERNEL)
-    if not halted and not split:
-        cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
+    if not split:
+        cpu.mem_map(SCRATCH, logo.STAGING_END - SCRATCH)
+    elif frame is not None:
+        cpu.mem_map(logo.ADDRESS, logo.LENGTH)
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)
     cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
     embedded = BASE + len(payload) - len(kernel)
@@ -85,31 +119,60 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if marked:
         nonce = pair.name
         trace, report = release.check_firmware(tree, incoming, nonce, embedded, len(payload))
-        assert int(trace[38], 16) == 3 and int(trace[39], 16) == 4
+        if frame is not None:
+            assert int(trace[38], 16) == 2
+        if case == "cleanup-error":
+            assert int(trace[39], 16) == 1 and report == bytes(40)
+        else:
+            assert int(trace[39], 16) == 4
         assert 0 < int(trace[33], 16) <= depth
+    elif result is not None and case != "valid":
+        offset = release.output_offset(tree, b"k0,boot-result", len(result))
+        assert incoming == tree[:offset] + result + tree[offset+len(result):], (
+            incoming[offset:offset+len(result)].hex(), result.hex())
     else:
         assert incoming == tree
     assert cpu.mem_read(embedded, len(kernel)) == kernel
     pc = cpu.reg_read(UC_ARM_REG_PC)
+    if frame is not None and (display_case == "lost-clock" or case == "recovery"):
+        assert head.capture == frame and cpu.mem_read(logo.ADDRESS, len(frame)) == frame
+        assert head.active == head.shadow == head.logo and len(head.commits) == 1
+        assert pc == stop and card.commands
+        if case == "recovery":
+            assert cpu.reg_read(UC_ARM_REG_R0) == 7
+            assert head.reset == [(recovery.PMC + 0x50, recovery.BOOTLOADER), (recovery.PMC, 16)]
+        else:
+            assert cpu.reg_read(UC_ARM_REG_R0) == 6 and not head.reset
+        print(f"{case}: {display_case}, no Linux entry, recovery={bool(head.reset)}")
+        return
     if frame is not None:
-        assert head.capture == frame and head.gates == [0x320, 0x324]
-        assert head.shadow == head.original_shadow
+        assert not head.reset
+    if frame is not None and display_case == "inactive":
+        assert not head.commits and head.capture is None and head.active == head.initial
+        assert head.shadow == head.initial and card.commands
+    elif frame is not None:
+        assert head.capture == frame and head.gates == [0x320, 0x324] * 2
+        assert head.shadow == head.final and (head.access, head.header) == (0, logo.C)
+        assert cpu.mem_read(logo.ADDRESS, len(frame)) == frame
+        assert len(head.commits) == (3 if case in logo.TIMEOUTS else 2)
         if halted:
-            assert pc == stop and head.active == head.logo and not card.commands
-            assert cpu.mem_read(KERNEL, len(frame)) == frame
-            print("Unconfirmed restore stops before eMMC and staging")
+            assert pc == stop and head.active == head.logo and card.commands
+            print("Unconfirmed disable stops after staging and before Linux")
             return
-        assert head.active == head.initial and len(head.commits) == 2
-    direct = case == "valid"
+        assert head.active == head.final
+    direct = case in ("valid", "retry-restore")
     assert pc == (KERNEL if direct else embedded), (case, hex(pc))
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
     assert cpu.reg_read(UC_ARM_REG_R2) == (dt if direct else IN_TREE)
     reads = card.check(trace)
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
-                              release.PLATFORM, full=full)
+                              release.PLATFORM, full=full, result=result)
     mode = "marked" if marked else "read-only DTB"
-    print(f"{case}: PC {pc:#x}, {reads} CMD17, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
+    if result is not None and not direct:
+        mode = "embedded with K0BR"
+    timing = f"{card.wire_ticks/51e6:.4f}s data" if model is None else model.name
+    print(f"{case}: PC {pc:#x}, {reads} sectors, {card.commands.count(17)} CMD17, {card.commands.count(18)} CMD18, {timing}, {mode}, stack watermark {depth}/{release.STACK}", flush=True)
     return card.app_blocks
 
 
@@ -125,7 +188,7 @@ def main(args):
             raw = args.logo.read_bytes()
             assert len(raw) == 512 * 2048 * 4
             frame = raw[896 * 2048:1984 * 2048]
-            for case in ("valid", "stuck-restore"):
+            for case in ("valid", "io", "retry-restore", "stuck-restore"):
                 exercise(tmp, args.pair, image, disk, case, frame, full=args.kit_handoff)
             if args.marked_pair:
                 exercise(tmp, args.marked_pair, image, disk, "valid", frame, marked=True, full=args.kit_handoff)

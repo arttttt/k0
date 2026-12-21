@@ -1,11 +1,24 @@
-//! Strict command line policy for the first Mocha release diagnostic.
+//! Only accept the console policy selected by the firmware tree.
+use k0::config::request::Profile;
+
+const DEVELOPMENT: &str =
+    "rdinit=/init fbcon=font:TER16x32 console=tty0 console=ttyS0,115200n8 consoleblank=0 panic=10";
 
 const RELEASE: &str = "rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet";
 
 /// Keep the release's init and console settings. Check the observed firmware
 /// reservations when present, but leave them in the entry diagnostics.
-pub fn compose<'a>(base: &str, firmware: &str, out: &'a mut [u8]) -> Option<&'a str> {
-    if base != RELEASE {
+pub fn compose<'a>(
+    profile: Profile,
+    base: &str,
+    firmware: &str,
+    out: &'a mut [u8],
+) -> Option<&'a str> {
+    let expected = match profile {
+        Profile::Public => RELEASE,
+        Profile::Dev => DEVELOPMENT,
+    };
+    if base != expected {
         return None;
     }
     let (mut mem, mut lp0, mut serial) = (None, None, None);
