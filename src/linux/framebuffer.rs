@@ -173,7 +173,9 @@ impl Framebuffer {
         })?;
         let (chosen, reserved) = (chosen?, reserved?);
         // Keep both insertions in scratch until all bounds are known.
-        let mut edits = Writer::new(&mut [0; 512], &mut [0; 192], names);
+        let mut tokens = [0; 512];
+        let mut keys = [0; 192];
+        let mut edits = Writer::new(&mut tokens, &mut keys, names);
         edits.property(c"#address-cells", TWO)?;
         edits.property(c"#size-cells", TWO)?;
         edits.property(c"ranges", &[])?;

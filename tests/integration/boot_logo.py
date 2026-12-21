@@ -18,7 +18,7 @@ import release
 from split_kit import prepare_kits
 
 
-def run(tmp, control):
+def run(tmp, control, trees=None):
     base = control.read_bytes()
     kernel, _, tree = unpack(base)
     (tmp / "zImage").write_bytes(kernel)
@@ -108,6 +108,11 @@ def run(tmp, control):
         normal_boot.exercise(tmp, dev_pair, dev, release.make_volume(tmp, sectors=131072),
                              "valid", frame, split=True, full=True, keep_frame=keep,
                              result=boot_result(dev_plan, 1, 0, kernel, dev=True))
+        if trees is not None:
+            output = trees / ("handoff" if keep else "control")
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "input.dtb").write_bytes(unpack(dev)[2])
+            (output / "linux.dtb").write_bytes((tmp / "out.dtb").read_bytes())
 
     (working.folder(tmp) / "latest.json").write_bytes(working.manifest)
     (working.folder(tmp) / "kernel.zip").write_bytes(working.archive)
@@ -125,5 +130,7 @@ def run(tmp, control):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("control", type=Path)
+    parser.add_argument("--trees", type=Path, help="save dev input and final Linux DTBs for comparison")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        run(Path(work), parser.parse_args().control)
+        run(Path(work), args.control, args.trees)
