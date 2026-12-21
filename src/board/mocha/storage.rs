@@ -31,7 +31,7 @@ pub(super) fn run<R: Port, T: Timer>(
             return Destination::Embedded;
         };
         let mut controller = controller;
-        let mut ram = _ram;
+        let ram = k0::boot::buffers::Staging::new(_ram);
         let mut observation = trace.as_ref().map(|_| Measurements::default());
         #[cfg(feature = "split")]
         let baseline = report.clone();
@@ -40,7 +40,7 @@ pub(super) fn run<R: Port, T: Timer>(
                 request: &request,
                 marker: fields.marker,
                 source,
-                ram: ram.lend(),
+                ram: &ram,
                 initrd: initrd.clone(),
             };
             let card = Card {
@@ -81,9 +81,9 @@ pub(super) fn run<R: Port, T: Timer>(
                     if let Some(out) = fields.verification {
                         trace.verified(
                             out,
-                            &checked.digest,
-                            checked.tree,
-                            checked.length,
+                            &checked.info.digest,
+                            checked.info.tree,
+                            checked.info.length,
                             _timer.now(),
                         );
                     }
@@ -100,7 +100,7 @@ pub(super) fn run<R: Port, T: Timer>(
         }
         return result
             .ok()
-            .and_then(|checked| checked.target)
+            .and_then(|checked| checked.into_target())
             .map_or(Destination::Embedded, Destination::Release);
     }
 

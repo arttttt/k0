@@ -3,7 +3,7 @@ use super::{args, card::Card, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
 use k0::{
-    boot::buffers::Buffers,
+    boot::buffers::{Buffers, Lease, Staging},
     config::{
         request::{MARKER, Profile, ReleaseMode, Verification},
         source::BootSource,
@@ -26,8 +26,24 @@ impl Target {
 }
 
 /// A successful inspection need not authorize transfer of control.
-pub(super) struct Checked {
-    pub target: Option<Target>,
+pub(super) struct Checked<'a, 'b> {
+    lease: Lease<'a, EntryMemory<'b>>,
+    pub info: Details,
+}
+
+impl Checked<'_, '_> {
+    pub fn into_target(self) -> Option<Target> {
+        let kernel = self.info.kernel?;
+        let _consumed = self.lease.seal()?;
+        Some(Target {
+            kernel,
+            tree: self.info.tree,
+        })
+    }
+}
+
+pub(super) struct Details {
+    kernel: Option<u32>,
     pub digest: [u8; 32],
     pub tree: u32,
     pub length: u32,
@@ -51,11 +67,11 @@ impl From<k0::drivers::mmc::sdhci::SessionError> for Failure {
     }
 }
 
-pub(super) struct Job<'a, 'b> {
+pub(super) struct Job<'a, 'b, 'ram> {
     pub request: &'b Verification<'a>,
     pub marker: Option<&'a str>,
     pub source: &'b BootSource<'a>,
-    pub ram: EntryMemory<'b>,
+    pub ram: &'b Staging<EntryMemory<'ram>>,
     pub initrd: Range<u32>,
 }
 
@@ -65,13 +81,13 @@ fn reserve(ram: EntryMemory<'_>, initrd: Range<u32>, mut sizes: [u32; 3]) -> Opt
     ram.reserve(plan, sizes)
 }
 
-impl Job<'_, '_> {
+impl<'b, 'ram> Job<'_, 'b, 'ram> {
     pub fn check<R: Port, T: Timer>(
-        mut self,
+        self,
         card: Card<'_, '_, R, T>,
         timer: &T,
         #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
-    ) -> Result<Checked, Failure> {
+    ) -> Result<Checked<'b, 'ram>, Failure> {
         let firmware = self.request.bootargs.ok_or(Failure::Fetch)?;
         let policy = Policy {
             key: include_bytes!(env!("K0_PUBLIC_KEY")),
@@ -104,13 +120,17 @@ impl Job<'_, '_> {
                         &mut exit,
                         &mut plan::ReadOnly,
                         |disk, slot, result| {
+                            let mut lease = self
+                                .ram
+                                .acquire()
+                                .ok_or(k0::drivers::mmc::Error::NotReady)?;
                             let Some(download) = plan::fetch(
                                 slot,
                                 disk,
                                 self.source,
                                 policy,
                                 &mut record,
-                                |sizes| reserve(self.ram.lend(), self.initrd.clone(), sizes),
+                                |sizes| reserve(lease.grant()?.lend(), self.initrd.clone(), sizes),
                             )?
                             else {
                                 return Ok(None);
@@ -125,16 +145,19 @@ impl Job<'_, '_> {
                             if disk.expired() {
                                 return Err(k0::drivers::mmc::Error::Timeout);
                             }
-                            Ok(target)
+                            Ok(target.map(|info| Checked { lease, info }))
                         },
                     )
                 })
                 .inspect_err(|_| report.transport_error());
-            if exit.must_stop(matches!(&checked, Ok(Some(target)) if target.target.is_some())) {
+            if exit.must_stop(matches!(&checked, Ok(Some(target)) if target.info.kernel.is_some()))
+            {
                 return Err(Failure::Stop);
             }
             return checked?.ok_or(Failure::Fetch);
         }
+        let mut lease = self.ram.acquire().ok_or(Failure::Fetch)?;
+        let mut ram = lease.grant().ok_or(Failure::Fetch)?.lend();
         let prepared = if self.source.member().is_none() {
             #[cfg(not(feature = "split"))]
             return Err(Failure::Fetch);
@@ -153,7 +176,7 @@ impl Job<'_, '_> {
                             policy,
                             kit_sha256,
                             &mut record,
-                            |sizes| reserve(self.ram, self.initrd.clone(), sizes),
+                            |sizes| reserve(ram, self.initrd.clone(), sizes),
                         )
                     })?
                     .ok_or(Failure::Fetch)?;
@@ -166,19 +189,20 @@ impl Job<'_, '_> {
             let downloaded = card
                 .read(|disk| {
                     fetch(disk, self.source, self.request.manifest, policy, |size| {
-                        self.ram.archive(size)
+                        ram.archive(size)
                     })
                 })?
                 .ok_or(Failure::Fetch)?;
             start = timer.now();
             downloaded
                 .prepare(
-                    |sizes| reserve(self.ram, self.initrd.clone(), sizes),
+                    |sizes| reserve(ram, self.initrd.clone(), sizes),
                     || expired(start),
                 )
                 .ok_or(Failure::Verify)?
         };
-        linux.prepare(prepared, None, || expired(start))
+        let info = linux.prepare(prepared, None, || expired(start))?;
+        Ok(Checked { lease, info })
     }
 }
 
@@ -195,7 +219,7 @@ impl Linux<'_> {
         mut prepared: Prepared<'_>,
         report: Option<&[u8]>,
         expired: impl FnOnce() -> bool,
-    ) -> Result<Checked, Failure> {
+    ) -> Result<Details, Failure> {
         let buffers = &mut prepared.buffers;
         let [kernel, _, dt] = buffers.starts;
         let initrd = match self.request.mode {
@@ -233,9 +257,8 @@ impl Linux<'_> {
             buffers.clear();
             return Err(Failure::PrepareTree);
         };
-        Ok(Checked {
-            target: (self.request.mode != ReleaseMode::Inspect)
-                .then_some(Target { kernel, tree: dt }),
+        Ok(Details {
+            kernel: (self.request.mode != ReleaseMode::Inspect).then_some(kernel),
             digest: prepared.digest,
             tree: dt,
             length: len as u32,
