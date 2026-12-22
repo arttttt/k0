@@ -291,7 +291,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
                               release.PLATFORM, full=full, result=result, scanout=keep_frame, profile=profile,
-                              retry=model is not None and model.name == "read-error")
+                              scenario=model.name if profile and model else None)
         if fullscreen:
             output = tmp / "out.dtb"
             if keep_frame:

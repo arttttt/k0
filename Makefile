@@ -90,7 +90,7 @@ ifneq ($(filter trial-model,$(FEATURES)),)
 endif
 	$(PYTHON) -B -m unittest discover -s tests -p test_k0br.py
 	$(PYTHON) -B -m unittest discover -s tests -p test_app_profile.py
-ifneq ($(filter split trial-model,$(FEATURES)),)
+ifneq ($(filter split trial-model app-profile ram-bench,$(FEATURES)),)
 	$(PYTHON) -B -m unittest discover -s tests -p test_boot_plan.py
 endif
 	$(CARGO) test --locked --lib --tests --no-default-features --features "$(FEATURES)"

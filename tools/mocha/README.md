@@ -899,6 +899,8 @@ a K0P1 record only on a successful dev signed boot. The normal input
 rules still reject a probe marker on a signed request. The outgoing
 Linux tree has its own `/chosen/k0,trace` string. Its first word identifies
 the layout, independent of the public 176-byte K0BR v2 property.
+Save one [USB status reply](#verify-over-usb) to `status.txt`.
+An embedded fallback has no phase report. Read the failure from K0BR.
 
 ```sh
 python3 -B tools/app_profile.py < status.txt
@@ -914,18 +916,19 @@ and uninstrumented boots in the same series.
 * `display` includes the optional logo. `setup` includes resource checks,
   card identification, timing negotiation and tuning.
 * `partition` covers GPT. Plan and manifest file phases cover filesystem
-  lookup and reads. Each check phase includes digest, signature and
-  policy checks up to the next phase.
+  lookup, reads, record digests and policy parsing. The check phases
+  isolate Ed25519 public key decoding and signature verification.
 * `reserve` includes placement and initialization. `components` covers
   filesystem access and reading the three payloads into final RAM.
-  `verify` includes the three hashes and structural validation.
-* `tree` covers Linux preparation. `close` includes card and controller
+  `verify` covers the three section hashes and digest comparisons.
+* `tree` covers structural validation and Linux preparation. `close` includes card and controller
   restoration. Repeated phases accumulate across candidates and sessions.
   In a diagnostic build, tree preparation includes locating the output
   slot by traversing the edited DTB after any framebuffer publication.
 * Command, CMD23, CMD13, buffer wait, FIFO and completion times are nested in
   the phases. Never add them to the total. `outside_pio_us` includes other
-  commands, CPU work, timer overhead and any incomplete failing intervals.
+  commands, CPU work and any incomplete failing intervals. Timer cost
+  is also present in measured intervals, with two reads per PIO block.
   Failed commands are counted separately before storage cleanup. The read histogram counts
   commands issued, including unsuccessful attempts. The card setting
   is the final negotiated setting. A retry also reports the prior mode,
@@ -940,7 +943,9 @@ before any component read. The shorter of the embedded and target kernel
 lengths bounds the sample. Fill, copy and zero times exclude validation.
 Timer cost covers 1000 reads plus the closing timestamp. The checks and
 the experiment are part of the reserve phase. Exclude these boots from
-the baseline. No cache control register is modified.
+the baseline. Offsets are bytes modulo 64. The benchmark consumes
+part of the same 58-second session budget as the payload. Expiry can
+lead to embedded fallback. No cache control register is modified.
 
 ### Manual kit selection
 
@@ -1010,6 +1015,9 @@ entry addresses, read isolation and explicit recovery on the same APP
 image. No test key or test kit is needed on the tablet.
 
 ### Trace fields
+
+For a leading word of `4b305031`, use the [K0P1 decoder](#measure-the-signed-app-boot)
+instead of this table.
 
 The `k0.trace` line contains zero-based hexadecimal fields. Dashes mean
 that the corresponding measurement was skipped.

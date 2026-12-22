@@ -341,6 +341,14 @@ The optional SDHCI observer receives named standard registers at entry
 and after cleanup. The board composes these observations with a vendor
 clock sample and either passive pad state or the recorded adjustment.
 Only [probe](../src/probe/storage.rs) assigns trace slots and stage codes.
+For a dev signed plan in an `app-profile` build, the observer also enables
+PIO timing. The loader announces phase boundaries without accessing a
+timer. The board ties these boundaries to the same timer as the driver.
+The [profile encoder](../src/probe/profile.rs) owns a distinct output
+layout. It locates a placeholder in the prepared Linux tree. After
+successful restoration and sealing, entry memory grants the corresponding
+field for writing. Neither the boot decision nor K0BR depends on the
+presence or contents of this optional output.
 A passive observation does not open a session or change the device.
 
 A failed data read carries its timing and cleanup result through

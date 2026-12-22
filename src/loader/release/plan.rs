@@ -393,7 +393,11 @@ fn read<'a, D: ReadBlocks>(
         _ => return Ok(PlanRead::Unavailable),
     }
     (reader.begin)(Step::PlanCheck);
-    let Some(plan) = verify(raw, &reader.policy, source.partition()) else {
+    if authenticate(raw, &reader.policy).is_none() {
+        return Ok(PlanRead::Unavailable);
+    }
+    (reader.begin)(Step::PlanFile);
+    let Some(plan) = parse(raw, &reader.policy, source.partition()) else {
         return Ok(PlanRead::Unavailable);
     };
     if !matches!(plan.mode, Mode::Working) {
@@ -452,11 +456,15 @@ pub fn fetch<'a, D: ReadBlocks>(
 }
 
 pub fn verify<'a>(raw: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Option<Plan<'a>> {
+    authenticate(raw, policy)?;
+    parse(raw, policy, partition)
+}
+
+fn authenticate(raw: &[u8; SIZE], policy: &Policy<'_>) -> Option<()> {
     let (body, sig) = raw.split_first_chunk::<SIGNED>()?;
     let key = VerifyingKey::from_bytes(policy.key).ok()?;
     key.verify_strict(body, &Signature::from_slice(sig).ok()?)
-        .ok()?;
-    parse(raw, policy, partition)
+        .ok()
 }
 
 #[cfg(test)]

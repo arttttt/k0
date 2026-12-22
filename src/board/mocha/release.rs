@@ -233,13 +233,19 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                             // read-only port can never arm a trial watchdog.
                             #[cfg(feature = "app-profile")]
                             mark(Phase::Verify);
-                            let target = download.prepare(|| disk.expired()).and_then(|prepared| {
-                                #[cfg(feature = "app-profile")]
-                                mark(Phase::Tree);
-                                linux
-                                    .prepare(prepared, result.as_deref(), || disk.expired())
-                                    .ok()
-                            });
+                            let target = download
+                                .prepare_with(
+                                    || disk.expired(),
+                                    || {
+                                        #[cfg(feature = "app-profile")]
+                                        mark(Phase::Tree);
+                                    },
+                                )
+                                .and_then(|prepared| {
+                                    linux
+                                        .prepare(prepared, result.as_deref(), || disk.expired())
+                                        .ok()
+                                });
                             let checked = target.map(|info| Checked {
                                 lease: Some(lease),
                                 info,

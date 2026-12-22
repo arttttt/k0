@@ -1,6 +1,9 @@
 //! Per-session PIO counters. No register samples or per-word timestamps.
 use super::Command;
 
+const BATCH_4K: usize = 8;
+const BATCH_16K: usize = 32;
+
 #[derive(Clone, Copy, Default)]
 pub struct Counters {
     pub single: u32,
@@ -26,8 +29,8 @@ impl Counters {
                 self.multi += 1;
                 self.sectors += blocks as u32;
                 let group = match blocks {
-                    8 => 0,
-                    32 => 1,
+                    BATCH_4K => 0,
+                    BATCH_16K => 1,
                     super::MAX_BLOCKS => 2,
                     _ => 3,
                 };

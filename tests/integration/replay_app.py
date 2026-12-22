@@ -78,7 +78,11 @@ def replay(fixture, binary, output, profile=False):
         disk = release.make_volume(tmp)
         check(disk, "valid", expected)
         if profile:
-            from emmc_modes import FastCard, HS, WIDTH8
+            from emmc_modes import FastCard, HS, WIDTH8, power
+            qualified = FastCard(disk, "qualified", (WIDTH8, 2, HS))
+            qualified.supply = power.PowerBus(0x47)
+            normal_boot.exercise(tmp, pair, direct, disk, "valid", None, split=True,
+                                 full=True, result=expected, profile=True, model=qualified)
             retry = FastCard(disk, "read-error", (WIDTH8, 2, HS))
             normal_boot.exercise(tmp, pair, direct, disk, "valid", None, split=True,
                                  full=True, result=expected, profile=True, model=retry)

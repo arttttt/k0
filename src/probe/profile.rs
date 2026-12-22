@@ -10,6 +10,9 @@ use crate::{
 };
 use core::cell::Cell;
 
+const HEADER_WORDS: usize = 2;
+const IO_AND_CPU_WORDS: usize = 20;
+const RAM_WORDS: usize = 6;
 const MAGIC: u32 = u32::from_be_bytes(*b"K0P1");
 pub const PROPERTY: &core::ffi::CStr = c"k0,trace";
 pub const EMPTY: &str = match core::str::from_utf8(&[b'-'; TRACE_BYTES]) {
@@ -143,9 +146,9 @@ impl Profile {
         let io = self.counters.get();
         let [eight, thirty_two, full, _] = io.batches;
         trace.record_many(0, [MAGIC, now.wrapping_sub(self.start)]);
-        trace.record_many(2, self.times.each_ref().map(Cell::get));
+        trace.record_many(HEADER_WORDS, self.times.each_ref().map(Cell::get));
         trace.record_many(
-            2 + PHASES,
+            HEADER_WORDS + PHASES,
             [
                 u32::from_be_bytes([selected, lanes, rejected, reason]),
                 u32::from_be_bytes([
@@ -178,11 +181,11 @@ impl Profile {
                 stack,
             ],
         );
-        const RAM_START: usize = 2 + PHASES + 20;
+        const RAM_START: usize = HEADER_WORDS + PHASES + IO_AND_CPU_WORDS;
         #[cfg(feature = "ram-bench")]
-        let words = self.ram.get().words();
+        let words: [u32; RAM_WORDS] = self.ram.get().words();
         #[cfg(not(feature = "ram-bench"))]
-        let words = [0; 6];
+        let words = [0; RAM_WORDS];
         trace.record_many(RAM_START, words);
     }
 }

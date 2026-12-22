@@ -4,14 +4,19 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from app_profile import decode
+from app_profile import FIELDS, PHASES, RAM, decode
+
+HEADER = ("magic", "total")
+HS200_X8 = int.from_bytes(bytes([4, 8, 0, 0]), "big")
+SDR_X4 = int.from_bytes(bytes([2, 4, 0, 0]), "big")
+READ_FAILURE = int.from_bytes(bytes([4, 10, 0, 1]), "big")
 
 
 def record(**changes):
-    words = [0x4B305031, 78, *range(1, 13), 0x04080000, 0, 163200000, 1, 0, 1,
+    words = [0x4B305031, 78, *range(1, 13), HS200_X8, 0, 163200000, 1, 0, 1,
              2, 4, 171, 1, 1, 1, 1, 2, 3, 5, 6, 1, 0x1000, 17600, *([0] * 6)]
     for index, value in changes.items():
-        words[int(index)] = value
+        words[(HEADER + PHASES + FIELDS + RAM).index(index)] = value
     return " ".join(f"{word:08x}" for word in words)
 
 
@@ -29,14 +34,16 @@ class AppProfile(unittest.TestCase):
         self.assertEqual(sum(actual["nested_pio_us"].values()) + actual["outside_pio_us"], 78)
 
     def test_retry(self):
-        actual = decode(record(**{"14": 0x02040000, "15": 0x040A0001, "17": 2,
-                                  "18": 163200000}))
+        actual = decode(record(setting=SDR_X4, failure=READ_FAILURE, sessions=2,
+                               failed_hz=163200000))
         self.assertFalse(actual["valid_for_speed"])
         self.assertEqual(actual["failed_mode"], "hs200")
         self.assertEqual(actual["failure_reason"], "read")
 
     def test_incomplete_or_inconsistent(self):
-        for raw in (record(**{"29": 800}), record()[:-1], record() + " 00000000",
-                    *[record(**{str(i): 42}) for i in (0, 1, 14, 21, 39)]):
+        for raw in (record(wait_us=800), record()[:-1], record() + " 00000000",
+                    record(failure=10 << 16), record(setting=HS200_X8 | 1),
+                    record(setting=0), record(hz=0),
+                    *[record(**{key: 42}) for key in ("magic", "total", "setting", "cmd18", "checks")]):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 decode(raw)

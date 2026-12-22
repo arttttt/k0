@@ -106,14 +106,14 @@ fn parse<'a>(data: &'a [u8; 448], policy: &Policy<'_>) -> Option<Header<'a>> {
     })
 }
 
-fn verify<'a>(record: &'a [u8; 512], policy: &Policy<'_>) -> Option<Header<'a>> {
+fn authenticate<'a>(record: &'a [u8; 512], policy: &Policy<'_>) -> Option<&'a [u8; 448]> {
     let (data, signature) = record.split_first_chunk::<448>()?;
     let signature = Signature::from_slice(signature).ok()?;
     VerifyingKey::from_bytes(policy.key)
         .ok()?
         .verify_strict(data, &signature)
         .ok()?;
-    parse(data, policy)
+    Some(data)
 }
 
 fn read_parts<D: ReadBlocks>(
@@ -178,13 +178,17 @@ pub fn fetch<'a, D: ReadBlocks>(
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
         _ => return Ok(None),
     }
-    (reader.begin)(Step::ManifestCheck);
     // Pin the entire signed record before granting any destination RAM.
     // The archive digest inside it identifies the release independently.
     if digest(record, || false).as_ref() != Some(kit_sha256) {
         return Ok(None);
     }
-    let Some(header) = verify(record, &reader.policy) else {
+    (reader.begin)(Step::ManifestCheck);
+    let Some(body) = authenticate(record, &reader.policy) else {
+        return Ok(None);
+    };
+    (reader.begin)(Step::ManifestFile);
+    let Some(header) = parse(body, &reader.policy) else {
         return Ok(None);
     };
     (reader.begin)(Step::Reserve);
@@ -208,11 +212,20 @@ pub fn fetch<'a, D: ReadBlocks>(
 impl<'a> Download<'a> {
     /// Never hash the extra DTB edit space.
     pub fn prepare(self, expired: impl Fn() -> bool) -> Option<Prepared<'a>> {
+        self.prepare_with(expired, || {})
+    }
+
+    pub fn prepare_with(
+        self,
+        expired: impl Fn() -> bool,
+        hashed: impl FnOnce(),
+    ) -> Option<Prepared<'a>> {
         let header = &self.header;
         let buffers = self.pending.buffers()?;
         let valid = buffers.parts.iter().enumerate().all(|(i, part)| {
             digest(&part[..header.sizes[i] as usize], &expired) == Some(header.hashes[i])
         });
+        hashed();
         if !valid || !stage::valid(&buffers.parts, header.sizes[2]) {
             return None;
         }

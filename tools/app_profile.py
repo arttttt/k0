@@ -15,6 +15,9 @@ FIELDS = ("setting", "failure", "hz", "sessions", "failed_hz", "tuning",
           "sctlr", "stack_bytes")
 RAM = ("bytes", "fill_us", "copy_us", "zero_us", "timer_1000_us", "checks")
 WORDS = 40
+FILL_OK, COPY_OK, ZERO_OK = 1, 2, 4
+SCTLR_BITS = {"mmu": 0, "dcache": 2, "icache": 12}
+BATCHES = (8, 32, 128)
 
 
 def decode(raw):
@@ -28,7 +31,9 @@ def decode(raw):
     stats = dict(zip(FIELDS, values[len(PHASES):len(PHASES)+len(FIELDS)], strict=True))
     sample = dict(zip(RAM, values[len(PHASES)+len(FIELDS):], strict=True))
     if sample["bytes"]:
-        if sample["checks"] != 7:
+        reserved, src, dst, checks = sample["checks"].to_bytes(4, "big")
+        sample.update(source_offset=src, target_offset=dst, checks=checks)
+        if reserved or max(src, dst) >= 64 or checks != (FILL_OK | COPY_OK | ZERO_OK):
             raise ValueError("RAM benchmark failed validation")
         stats["ram_bench"] = sample
     elif any(sample.values()):
@@ -37,7 +42,10 @@ def decode(raw):
         raise ValueError("Invalid phase sum")
     mode, lanes, rejected, reason = stats.pop("setting").to_bytes(4, "big")
     failed, cause, reserved, errors = stats.pop("failure").to_bytes(4, "big")
-    if (max(mode, rejected, failed) >= len(MODES) or lanes not in (0, 1, 4, 8)
+    if (max(mode, rejected, failed) >= len(MODES) or not mode or lanes not in (1, 4, 8)
+            or not stats["hz"] or bool(failed) != bool(cause) or bool(rejected) != bool(reason)
+            or bool(failed) != bool(stats["failed_hz"]) or bool(failed) != (stats["sessions"] == 2)
+            or (failed and cause != REASONS.index("read")) or stats["sessions"] > 2
             or max(reason, cause) >= len(REASONS) or reserved or not stats["sessions"]):
         raise ValueError("Invalid bus setting")
     stats.update(mode=MODES[mode], lanes=lanes, failed_commands=errors,
@@ -47,8 +55,8 @@ def decode(raw):
     stats["valid_for_speed"] = bool(stats["sessions"] == 1 and mode and lanes and stats["hz"]
                                     and not (failed or errors or rejected or sample["bytes"]))
     other = stats["cmd18"] - sum(stats[k] for k in ("batch8", "batch32", "batch128"))
-    remaining = stats["multi_sectors"] - sum(n * stats[f"batch{n}"] for n in (8, 32, 128))
-    if other < 0 or not 2 * other <= remaining <= 128 * other:
+    remaining = stats["multi_sectors"] - sum(n * stats[f"batch{n}"] for n in BATCHES)
+    if other < 0 or not 2 * other <= remaining <= max(BATCHES) * other:
         raise ValueError("Inconsistent CMD18 count")
     stats["other_batches"] = other
     stats["requested_sectors"] = stats["cmd17"] + stats["multi_sectors"]
@@ -57,7 +65,7 @@ def decode(raw):
     if residual < 0:
         raise ValueError("Overlapping PIO intervals")
     stats.update(nested_pio_us=nested, outside_pio_us=residual)
-    for bit, name in ((0, "mmu"), (2, "dcache"), (12, "icache")):
+    for name, bit in SCTLR_BITS.items():
         stats[name] = bool(stats["sctlr"] & (1 << bit))
     return dict(total_us=total, phases_us=phases, **stats)
 
