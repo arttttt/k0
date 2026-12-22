@@ -8,7 +8,7 @@ use k0::{
     config::request::Handoff,
     drivers::{
         Timer,
-        mmc::sdhci::{Controller, Port},
+        mmc::{sdhci::Controller, tegra::Monitor},
     },
     probe::Trace,
 };
@@ -19,7 +19,13 @@ pub(super) struct Boot<'a> {
     pub frame: Option<k0::boot::framebuffer::Framebuffer>,
 }
 
-pub(super) fn run<R: Port, T: Timer>(
+impl Measurements {
+    fn publish(self, trace: &mut Trace<'_>) {
+        trace.storage(self.samples.host, self.samples.platform, self.sectors);
+    }
+}
+
+pub(super) fn run<R: Monitor, T: Timer>(
     controller: Controller<'_, R, T>,
     ready: bool,
     _timer: &T,
@@ -74,7 +80,10 @@ pub(super) fn run<R: Port, T: Timer>(
         if let Err(Failure::Read(timing)) = result {
             observation = trace.as_ref().map(|_| Measurements::default());
             result = attempt(super::card::SDR, &mut observation);
-            if let Some(t) = observation.as_mut().and_then(|m| m.host.transfer.as_mut()) {
+            if let Some(t) = observation
+                .as_mut()
+                .and_then(|m| m.samples.host.transfer.as_mut())
+            {
                 t.status.rejected = Some((timing, k0::drivers::mmc::emmc::Rejection::Read));
             }
         }
@@ -84,7 +93,7 @@ pub(super) fn run<R: Port, T: Timer>(
         }
         if let (Some(mut trace), Some(observation)) = (trace, observation) {
             trace.firmware_args(fields.args_info);
-            trace.storage(observation.host, observation.sectors);
+            observation.publish(&mut trace);
             match &result {
                 Ok(checked) => {
                     if let Some(out) = fields.verification {
@@ -116,7 +125,7 @@ pub(super) fn run<R: Port, T: Timer>(
     let Some(mut trace) = trace else {
         return Destination::Embedded;
     };
-    let mut observation = Measurements::default();
+    let mut observation = Measurements::<super::card::Samples>::default();
     #[cfg(feature = "stage")]
     if let (Some(out), Some(source)) = (fields.stage, inputs.source.as_ref()) {
         let card = Card {
@@ -133,7 +142,7 @@ pub(super) fn run<R: Port, T: Timer>(
                 _ram.reserve(plan, sizes)
             })
         });
-        trace.storage(observation.host, observation.sectors);
+        observation.publish(&mut trace);
         if let Ok(Some(pending)) = staged
             && let Some(parts) = pending.accept()
         {
@@ -167,10 +176,10 @@ pub(super) fn run<R: Port, T: Timer>(
         && inputs.display == k0::config::request::DisplayRequest::Off;
     let _sizes = card
         .read(|disk| k0::probe::storage::read(disk, fields.sector, fields.partition, &mut trace));
-    if single_sector && let Some(sample) = observation.host.calibration {
+    if single_sector && let Some(sample) = observation.samples.platform.adjustment.take() {
         trace.calibration(sample);
     }
-    trace.storage(observation.host, observation.sectors);
+    observation.publish(&mut trace);
     #[cfg(all(feature = "ext4", feature = "android"))]
     if let (Some(out), Some(initrd), Ok(Some(sizes))) = (fields.plan, inputs.initrd, _sizes)
         && let Ok(plan) = super::memory::plan(_ram.image(), _ram.tree(), initrd, sizes)

@@ -31,7 +31,7 @@ pub(super) fn idle_clock(saved: u16) -> u16 {
 }
 
 pub(super) struct Clock {
-    hz: u32,
+    pub(super) hz: u32,
     encoded: u16,
 }
 

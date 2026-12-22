@@ -27,9 +27,9 @@ binary
 library
   probe             → boot, drivers, storage, fs, formats::{zip, android, fdt, zimage}, config::{request, firmware}
   probe::stage      → boot::buffers, sha2
-  drivers/clock     → drivers::Registers
+  drivers/clock     → drivers::{Registers, Timer}
   drivers/watchdog  → drivers::Registers (trial model only)
-  drivers/mmc       → drivers::{Registers, Timer, clock}, storage::{Block, ReadBlocks}
+  drivers/mmc       → drivers::{Registers, Timer, WAIT_WINDOW_MS, WAIT_WINDOW_US, clock::SdmmcClock}, storage::{Block, ReadBlocks}
   drivers/display   → drivers::{Registers, Timer, clock}, drivers/power, boot::framebuffer
   drivers/gpio      → drivers::Registers
   drivers/i2c       → drivers::{Registers, Timer}
@@ -320,11 +320,27 @@ owns the order of CMD6, CMD23, CMD18, status checks and conditional CMD12.
 The board composes a list of [modes](../src/drivers/mmc/emmc/mode.rs)
 and a port. A mode describes its timing, widths and rate ceiling. The
 card protocol checks EXT_CSD and power requirements. The SDHCI session
-controls the clock gate, host signaling and CMD21. Its optional
-[PHY](../src/drivers/mmc/sdhci/phy.rs) supplies rates, programs platform
-registers, selects a sampling point and owns its restoration snapshot.
-The default PHY grants no advanced timings. A new SoC supplies its own
-PHY without adding board tests to the card protocol.
+owns SDCLK, host signaling, CMD21 framing, error status and line resets.
+It verifies the requested rate against the actual divided clock before
+enabling the card clock. The default [PHY](../src/drivers/mmc/sdhci/phy.rs)
+grants no advanced timings. A PHY reports why preparation failed and keeps
+ownership of its changes until restoration succeeds. While calibration
+is busy the host must retain the internal clock and reject reuse.
+
+A tuning strategy starts a sequence, requests blocks and reads the
+completion, EXECUTE and SAMPLED flags independently. An automatic PHY
+can issue several CMD21s per sequence. The [Tegra strategy](../src/drivers/mmc/tegra/host.rs)
+instead asks the session to gate SDCLK for each TAP change and starts a
+new sequence per point. It owns the valid window, drain delay, signaling
+hold and DDR divider. Its clock resource owns the parent check, source
+selection and restoration. Only the SoC binding can combine a physical
+window, live gate and reset, pin group and writable source.
+
+The optional SDHCI observer receives named standard registers at entry
+and after cleanup. The board composes these observations with a vendor
+clock sample and either passive pad state or the recorded adjustment.
+Only [probe](../src/probe/storage.rs) assigns trace slots and stage codes.
+A passive observation does not open a session or change the device.
 
 A failed data read carries its timing and cleanup result through
 `SessionError`. The release policy can request a fresh lease only after

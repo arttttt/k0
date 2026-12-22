@@ -367,3 +367,21 @@ fn car_handle(node: Node<'_>) -> Option<&[u8]> {
     }
     Some(handle)
 }
+
+// SDMMC4 routing, Tegra K1 TRM 8.12.91–100. The native function is
+// zero on every pin in this group. No SDMMC3 mux is acquired.
+pub(super) fn sdmmc4_signals(
+    drive: u32,
+    mux: &impl k0::drivers::Registers,
+) -> k0::drivers::mmc::tegra::Signals {
+    const CLK: usize = 0x258;
+    const CMD: usize = 0x25c;
+    const DAT0: usize = 0x260;
+    const PIN_BYTES: usize = 4;
+    k0::drivers::mmc::tegra::Signals {
+        drive,
+        clock: mux.read(CLK),
+        command: mux.read(CMD),
+        data: core::array::from_fn(|i| mux.read(DAT0 + i * PIN_BYTES)),
+    }
+}

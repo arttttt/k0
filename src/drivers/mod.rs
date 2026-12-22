@@ -25,6 +25,10 @@ pub trait Registers {
     fn write(&self, offset: usize, value: u32);
 }
 
+pub(crate) const WAIT_WINDOW_MS: u16 = 100;
+pub(crate) const WAIT_WINDOW_US: u32 = WAIT_WINDOW_MS as u32 * 1_000;
+const WAIT_POLLS: usize = 2_000_000;
+
 pub trait Timer {
     fn now(&self) -> u32;
 
@@ -36,11 +40,11 @@ pub trait Timer {
 
     fn wait(&self, mut ready: impl FnMut() -> bool) -> bool {
         let start = self.now();
-        for _ in 0..2_000_000 {
+        for _ in 0..WAIT_POLLS {
             if ready() {
                 return true;
             }
-            if self.now().wrapping_sub(start) >= 100_000 {
+            if self.now().wrapping_sub(start) >= WAIT_WINDOW_US {
                 break;
             }
         }
@@ -60,6 +64,23 @@ mod tests {
             self.0.set(time.wrapping_add(1000));
             time
         }
+    }
+
+    #[test]
+    fn stopped_counter_terminates_at_the_poll_limit() {
+        struct Stopped;
+        impl Timer for Stopped {
+            fn now(&self) -> u32 {
+                0
+            }
+        }
+        let mut polls = 0;
+        assert!(!Stopped.wait(|| {
+            polls += 1;
+            assert!(polls <= WAIT_POLLS);
+            false
+        }));
+        assert_eq!(polls, WAIT_POLLS);
     }
 
     #[test]

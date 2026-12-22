@@ -1,5 +1,6 @@
 //! Bind the selected card protocol to its one-shot host session.
 use crate::hardware::soc::tegra124::Sdmmc;
+use k0::drivers::clock::tegra124::SDMMC_SOURCE_HZ;
 use k0::drivers::mmc::{
     emmc::{DDR52, HS_SDR, HS200, LEGACY, Mode},
     sdhci::Slot,
@@ -13,7 +14,7 @@ pub(super) const MODES: &[Mode] = &[HS200, DDR52, HS_SDR, LEGACY];
 pub(super) const SDR: &[Mode] = &[HS_SDR, LEGACY];
 
 #[cfg(feature = "sd")]
-const SD_MAX_HZ: u32 = tegra::LEGACY_HZ;
+const SD_MAX_HZ: u32 = SDMMC_SOURCE_HZ / tegra::LEGACY_DIVIDER;
 
 /// The R24.1 Mocha pinmux routes CLK unbiased
 /// and CMD pulled up. Also accept the K1 TRM 29.7.1.6 external pull-up layout.
@@ -23,12 +24,22 @@ pub(super) fn routed(signals: tegra::Signals) -> bool {
 }
 
 pub(super) fn emmc_slot(io: &impl Port, port: &Sdmmc) -> Slot {
-    tegra::emmc(io, port.width, port.max_hz.unwrap_or(0), port.delays())
+    tegra::emmc(
+        io,
+        SDMMC_SOURCE_HZ,
+        port.width,
+        port.max_hz.unwrap_or(0),
+        port.delays(),
+    )
 }
 
 #[cfg(feature = "sd")]
 pub(super) fn sd_slot(port: &Sdmmc) -> Slot {
-    tegra::slot(port.width, port.max_hz.unwrap_or(SD_MAX_HZ).min(SD_MAX_HZ))
+    tegra::slot(
+        SDMMC_SOURCE_HZ,
+        port.width,
+        port.max_hz.unwrap_or(SD_MAX_HZ).min(SD_MAX_HZ),
+    )
 }
 
 use k0::{
@@ -36,33 +47,57 @@ use k0::{
         Timer,
         mmc::{
             Error, UserArea,
-            sdhci::{Controller, Observation, Port, Session, SessionError},
+            sdhci::{
+                Controller, Initial, Observation, Observer, Port, Session, SessionError, Transfer,
+            },
         },
     },
     storage::ReadBlocks,
 };
 
 #[derive(Default)]
-pub(super) struct Measurements {
+pub(super) struct Samples {
     pub host: Observation,
+    pub platform: tegra::Diagnostics,
+}
+
+impl<R: tegra::Monitor> Observer<R> for Samples {
+    fn initial(&mut self, port: &R, state: Initial, active: bool) {
+        self.host.initial(port, state, active);
+        self.platform = tegra::Diagnostics {
+            clock: Some(tegra::vendor_clock(port)),
+            passive: if active { None } else { port.passive() },
+            adjustment: None,
+        };
+    }
+
+    fn completed(&mut self, port: &R, transfer: Transfer) {
+        self.host.completed(port, transfer);
+        self.platform.adjustment = port.adjustment();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Measurements<M = Samples> {
+    pub samples: M,
     pub sectors: u32,
 }
 
-pub(super) struct Card<'io, 'out, R, T> {
+pub(super) struct Card<'io, 'out, R, T, M> {
     pub controller: Controller<'io, R, T>,
     pub ready: bool,
     pub modes: &'static [Mode],
     pub device: k0::config::request::BootDevice,
-    pub observer: Option<&'out mut Measurements>,
+    pub observer: Option<&'out mut Measurements<M>>,
 }
 
-impl<R: Port, T: Timer> Card<'_, '_, R, T> {
+impl<R: Port, T: Timer, M: Observer<R>> Card<'_, '_, R, T, M> {
     pub fn read<O>(
         self,
         run: impl FnOnce(&mut UserArea<'_, Session<'_, R, T>>) -> Result<O, Error>,
     ) -> Result<O, SessionError> {
         let (host, sectors) = match self.observer {
-            Some(m) => (Some(&mut m.host), Some(&mut m.sectors)),
+            Some(m) => (Some(&mut m.samples), Some(&mut m.sectors)),
             None => (None, None),
         };
         self.controller.with_host(

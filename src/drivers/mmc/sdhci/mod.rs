@@ -5,22 +5,11 @@ mod phy;
 use crate::drivers::{Registers, Timer};
 use crate::storage::Block;
 pub use bus::Slot;
-pub use phy::Phy;
+pub use phy::{Phy, Sample, Tuning};
 
 pub trait Port: Registers {
     fn phy(&self) -> impl Phy + '_ {
         phy::Fixed
-    }
-    /// Extra platform registers for a trace without a transfer.
-    fn passive_sample(&self) -> Option<[u32; 5]> {
-        None
-    }
-    fn calibration_sample(&self) -> Option<[u32; 5]> {
-        None
-    }
-    /// Optional platform sample for diagnostic traces only.
-    fn diagnostic(&self) -> u32 {
-        0
     }
     fn write8(&self, offset: usize, value: u8);
     fn write16(&self, offset: usize, value: u16);
@@ -131,6 +120,23 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             Ok(())
         } else {
             Err(Error::Timeout)
+        }
+    }
+
+    fn switch_complete(&mut self, ms: u16) -> Result<(), Error> {
+        // Poll R1b completion across bounded Timer::wait windows
+        // before issuing CMD13 during a timing change.
+        let mut windows = ms.div_ceil(crate::drivers::WAIT_WINDOW_MS).max(1);
+        loop {
+            match self.event(TRANSFER_COMPLETE) {
+                Err(Error::Timeout) if windows > 1 => {
+                    windows -= 1;
+                    self.check_deadline()?;
+                }
+                result => {
+                    return result;
+                }
+            }
         }
     }
 
@@ -322,21 +328,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             self.outstanding = false;
         } else if matches!(cmd, Select | Switch(..) | Stop) {
             if let Switch(_, ms) = cmd {
-                // Timer::wait is bounded to 100 ms. Poll R1b completion
-                // before issuing CMD13 during a timing change.
-                let mut windows = ms.div_ceil(100).max(1);
-                loop {
-                    match self.event(TRANSFER_COMPLETE) {
-                        Err(Error::Timeout) if windows > 1 => {
-                            windows -= 1;
-                            self.check_deadline()?;
-                        }
-                        result => {
-                            result?;
-                            break;
-                        }
-                    }
-                }
+                self.switch_complete(ms)?;
             } else if cmd == Stop {
                 self.event(TRANSFER_COMPLETE)?;
             }
@@ -448,20 +440,48 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
     }
 }
 
-/// Optional observations, separate from the result of reading the disk.
+/// Standard SDHCI state. The adapter may compose another observer around
+/// this one to capture platform-specific fields at the same boundaries.
+/// Observers must only read the port, including on an inactive host.
+pub trait Observer<R> {
+    fn initial(&mut self, port: &R, state: Initial, active: bool);
+    fn completed(&mut self, port: &R, transfer: Transfer);
+}
+
 #[derive(Default)]
 pub struct Observation {
-    pub initial: Option<[u32; 5]>,
-    pub passive: Option<[u32; 5]>,
-    pub calibration: Option<[u32; 5]>,
+    pub initial: Option<Initial>,
     pub transfer: Option<Transfer>,
+}
+
+impl<R> Observer<R> for Observation {
+    fn initial(&mut self, _: &R, state: Initial, _: bool) {
+        self.initial = Some(state);
+        self.transfer = None;
+    }
+    fn completed(&mut self, _: &R, transfer: Transfer) {
+        self.transfer = Some(transfer);
+    }
+}
+
+pub struct Initial {
+    pub present: u32,
+    pub control: u32,
+    pub clock: u32,
+    pub irq: u32,
+}
+
+pub struct Restored {
+    pub present: u32,
+    pub clock: u32,
+    pub at_us: u32,
 }
 
 pub struct Transfer {
     pub timing: u32,
     pub status: Status,
     pub result: Result<(), SessionError>,
-    pub restored: [u32; 3],
+    pub restored: Restored,
 }
 
 pub struct Controller<'a, R, T> {
@@ -498,19 +518,12 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
     pub fn with_host<O>(
         mut self,
         active: bool,
-        mut observer: Option<&mut Observation>,
+        mut observer: Option<&mut impl Observer<R>>,
         finish: impl FnOnce(&mut Session<'_, R, T>, bool) -> Result<(), Cleanup>,
         run: impl FnOnce(&mut Session<'_, R, T>) -> Result<O, Error>,
     ) -> Result<O, SessionError> {
         if let Some(out) = observer.as_deref_mut() {
-            out.initial = Some(self.snapshot());
-            out.transfer = None;
-            out.calibration = None;
-            out.passive = if active {
-                None
-            } else {
-                self.io.passive_sample()
-            };
+            out.initial(self.io, self.snapshot(), active);
         }
         if !active {
             return Err(Error::NotReady.into());
@@ -525,33 +538,38 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         let mut status = Status::default();
         let result = self.transfer(&mut status, finish, run);
         if let (Some(out), Some(timing)) = (observer, timing) {
-            out.calibration = self.io.calibration_sample();
-            out.transfer = Some(Transfer {
-                timing,
-                status,
-                result: result.as_ref().map(|_| ()).map_err(|e| *e),
-                restored: self.final_state(),
-            });
+            out.completed(
+                self.io,
+                Transfer {
+                    timing,
+                    status,
+                    result: result.as_ref().map(|_| ()).map_err(|e| *e),
+                    restored: self.final_state(),
+                },
+            );
         }
         result
     }
 
-    fn snapshot(&self) -> [u32; 5] {
-        [
-            self.io.read(PRESENT),
-            self.io.read(CONTROL),
-            self.io.read(CLOCK),
-            self.io.read(IRQ),
-            self.io.diagnostic(),
-        ]
+    fn snapshot(&self) -> Initial {
+        Initial {
+            present: self.io.read(PRESENT),
+            control: self.io.read(CONTROL),
+            clock: self.io.read(CLOCK),
+            irq: self.io.read(IRQ),
+        }
     }
 
     fn timing(&self) -> u32 {
         self.io.read(HOST_CONTROL_2_WORD)
     }
 
-    fn final_state(&self) -> [u32; 3] {
-        [self.io.read(PRESENT), self.io.read(CLOCK), self.timer.now()]
+    fn final_state(&self) -> Restored {
+        Restored {
+            present: self.io.read(PRESENT),
+            clock: self.io.read(CLOCK),
+            at_us: self.timer.now(),
+        }
     }
 
     fn transfer<O>(
@@ -641,6 +659,8 @@ mod tests {
     use super::*;
     use core::cell::Cell;
 
+    mod automatic;
+
     struct Clock;
     impl Timer for Clock {
         fn now(&self) -> u32 {
@@ -690,6 +710,54 @@ mod tests {
                 word,
                 (self.read(word) & !(0xffff << shift)) | (u32::from(value) << shift) | stable,
             );
+        }
+    }
+
+    #[test]
+    fn plain_port_observes_only_standard_fields_and_can_skip_sampling() {
+        #[derive(Default)]
+        struct Passive(Cell<usize>);
+        const FIELDS: [usize; 4] = [PRESENT, CONTROL, CLOCK, IRQ];
+        impl Registers for Passive {
+            fn read(&self, reg: usize) -> u32 {
+                let i = self.0.get();
+                assert_eq!(reg, FIELDS[i]);
+                self.0.set(i + 1);
+                0
+            }
+            fn write(&self, _: usize, _: u32) {
+                panic!("passive write")
+            }
+        }
+        impl Port for Passive {
+            fn write8(&self, _: usize, _: u8) {
+                panic!("passive write")
+            }
+            fn write16(&self, _: usize, _: u16) {
+                panic!("passive write")
+            }
+        }
+        const RATE: u32 = 50_000_000;
+        let slot = Slot {
+            wired: emmc::Width::One,
+            max_hz: RATE,
+            source_hz: RATE,
+            use_high_speed_bit: true,
+            high_speed: false,
+        };
+        for observe in [false, true] {
+            let mut io = Passive::default();
+            let mut observation = Observation::default();
+            let result = Controller::new(&mut io, &Clock, slot).with_host(
+                false,
+                observe.then_some(&mut observation),
+                |_, _| panic!("cleanup"),
+                |_| panic!("transfer"),
+            );
+            assert_eq!(result, Err::<(), _>(Error::NotReady.into()));
+            assert_eq!(observation.initial.is_some(), observe);
+            assert!(observation.transfer.is_none());
+            assert_eq!(io.0.get(), if observe { FIELDS.len() } else { 0 });
         }
     }
 

@@ -38,25 +38,20 @@ impl<const BASE: usize, const SIZE: usize> Registers for Mmio<BASE, SIZE> {
     }
 }
 
+// Sub-word writes are valid only on these two SDHCI windows. This
+// private marker cannot be added by consumers of another MMIO block.
 #[cfg(feature = "storage")]
-impl k0::drivers::mmc::sdhci::Port for super::tegra124::Sdmmc4 {
-    fn diagnostic(&self) -> u32 {
-        k0::drivers::mmc::tegra::vendor_clock(self)
-    }
-    fn write16(&self, offset: usize, value: u16) {
-        self.store(offset, value);
-    }
-
-    fn write8(&self, offset: usize, value: u8) {
-        self.store(offset, value);
-    }
-}
-
+trait HostWindow {}
+#[cfg(feature = "storage")]
+impl HostWindow for super::tegra124::Sdmmc4 {}
 #[cfg(feature = "sd")]
-impl k0::drivers::mmc::sdhci::Port for super::tegra124::Sdmmc3 {
-    fn diagnostic(&self) -> u32 {
-        k0::drivers::mmc::tegra::vendor_clock(self)
-    }
+impl HostWindow for super::tegra124::Sdmmc3 {}
+
+#[cfg(feature = "storage")]
+impl<const BASE: usize, const SIZE: usize> k0::drivers::mmc::sdhci::Port for Mmio<BASE, SIZE>
+where
+    Self: HostWindow,
+{
     fn write16(&self, offset: usize, value: u16) {
         self.store(offset, value);
     }

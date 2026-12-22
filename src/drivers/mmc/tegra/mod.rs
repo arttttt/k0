@@ -1,14 +1,14 @@
-//! Tegra124 SDHCI configuration. The port verifies the active CAR source.
+//! Tegra SDHCI vendor controls and board-provided phase limits.
 mod drive;
 mod pads;
 mod pins;
-pub use drive::{DriveGroup, DriveProfile};
+pub use drive::{DriveFault, DriveGroup, DriveProfile, DriveStage};
 pub use pins::{Bias, Signals};
-mod sdmmc4;
+mod host;
 use super::{emmc::Width, sdhci::Slot};
-use crate::drivers::{Registers, clock::tegra124::SDMMC_SOURCE_HZ};
-pub use pads::Calibration;
-pub use sdmmc4::{Sdmmc4, Wiring};
+use crate::drivers::Registers;
+pub use host::{Host, Wiring};
+pub use pads::{Calibration, CalibrationSample, Stage as CalibrationStage};
 const VENDOR_CLOCK: usize = 0x100;
 const TAP_SHIFT: u32 = 16;
 const TRIM_SHIFT: u32 = 24;
@@ -51,7 +51,7 @@ impl Delays {
     }
 }
 
-pub const LEGACY_HZ: u32 = SDMMC_SOURCE_HZ / 8;
+pub const LEGACY_DIVIDER: u32 = 8;
 
 pub fn vendor_clock(io: &impl Registers) -> u32 {
     io.read(VENDOR_CLOCK)
@@ -59,10 +59,10 @@ pub fn vendor_clock(io: &impl Registers) -> u32 {
 
 /// Tegra124 uses the SDMMC clock divider for HS without HOST_CONTROL.HISPD.
 /// See the Tegra host driver's SDHCI_QUIRK_NO_HISPD_BIT.
-pub fn slot(width: Width, max_hz: u32) -> Slot {
+pub fn slot(source_hz: u32, width: Width, max_hz: u32) -> Slot {
     Slot {
         high_speed: false,
-        source_hz: SDMMC_SOURCE_HZ,
+        source_hz,
         wired: width,
         max_hz,
         use_high_speed_bit: false,
@@ -71,15 +71,51 @@ pub fn slot(width: Width, max_hz: u32) -> Slot {
 
 /// Tegra K1 TRM 29.7.2. SDR uses the existing delay settings.
 /// Keep the established one-line /8 path on unknown delay settings.
-pub fn emmc(io: &impl Registers, width: Width, max_hz: u32, delays: Option<Delays>) -> Slot {
-    let mut slot = slot(width, max_hz);
+pub fn emmc(
+    io: &impl Registers,
+    source_hz: u32,
+    width: Width,
+    max_hz: u32,
+    delays: Option<Delays>,
+) -> Slot {
+    let mut slot = slot(source_hz, width, max_hz);
     if delays.is_some_and(|profile| vendor_clock(io) & (TAP | TRIM) == profile.sdr())
         && super::sdhci::long_timeout(io)
     {
         slot.high_speed = true;
     } else {
         slot.wired = Width::One;
-        slot.max_hz = slot.max_hz.min(LEGACY_HZ);
+        slot.max_hz = slot.max_hz.min(source_hz / LEGACY_DIVIDER);
     }
     slot
+}
+
+pub struct Passive {
+    pub misc: u32,
+    pub control: u32,
+    pub config: u32,
+    pub interval: u32,
+    pub status: u32,
+}
+
+pub enum Adjustment {
+    Drive(DriveFault),
+    Pads(CalibrationSample),
+}
+
+/// A Tegra port without a managed PHY can still report its vendor clock.
+pub trait Monitor: super::sdhci::Port {
+    fn passive(&self) -> Option<Passive> {
+        None
+    }
+    fn adjustment(&self) -> Option<Adjustment> {
+        None
+    }
+}
+
+#[derive(Default)]
+pub struct Diagnostics {
+    pub clock: Option<u32>,
+    pub passive: Option<Passive>,
+    pub adjustment: Option<Adjustment>,
 }

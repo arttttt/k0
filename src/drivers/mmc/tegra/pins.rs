@@ -1,10 +1,4 @@
-//! SDMMC4 routing, Tegra K1 TRM 8.12.91–100.
-use crate::drivers::Registers;
-
-const CLK: usize = 0x258;
-const CMD: usize = 0x25c;
-const DAT0: usize = 0x260;
-const PIN_BYTES: usize = 4;
+//! Electrical state of an eight-line Tegra bus.
 const DATA_LINES: usize = 8;
 
 #[derive(Clone, Copy)]
@@ -13,17 +7,6 @@ pub struct Signals {
     pub clock: u32,
     pub command: u32,
     pub data: [u32; DATA_LINES],
-}
-
-impl Signals {
-    pub fn read(drive: u32, mux: &impl Registers) -> Self {
-        Self {
-            drive,
-            clock: mux.read(CLK),
-            command: mux.read(CMD),
-            data: core::array::from_fn(|i| mux.read(DAT0 + i * PIN_BYTES)),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +28,7 @@ impl Bias {
             Self::PullDown => 1 << 2,
             Self::PullUp => 2 << 2,
         };
-        // Function zero routes each of these pins to SDMMC4.
+        // The adapter supplies signals with native function zero.
         pin & (FUNCTION | PULL | TRISTATE | INPUT | IO_RESET) == INPUT | selection
     }
 }

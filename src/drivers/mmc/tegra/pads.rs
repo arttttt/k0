@@ -1,4 +1,4 @@
-//! SDMMC4 pad compensation. K1 TRM 29.7.1.6 and 29.8.2.15–18.
+//! Tegra pad compensation. K1 TRM 29.7.1.6 and 29.8.2.15–18.
 use crate::drivers::{Registers, Timer, mmc::Error};
 use core::cell::Cell;
 
@@ -6,6 +6,8 @@ pub(super) const PAD_CONTROL: usize = 0x1e0;
 pub(super) const AUTO_CAL_CONFIG: usize = 0x1e4;
 pub(super) const AUTO_CAL_INTERVAL: usize = 0x1e8;
 pub(super) const AUTO_CAL_STATUS: usize = 0x1ec;
+// Bit 31 requests pad power for calibration. TRM 29.8.2.15 names
+// different physical signals per instance with the same enable polarity.
 const POWER: u32 = 1 << 31;
 const VREF: u32 = 0xf;
 pub(super) const VREF_DEFAULT: u32 = 7;
@@ -35,10 +37,9 @@ struct Snapshot {
     config: u32,
 }
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum Stage {
-    Power = 1,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Power,
     Start,
     Busy,
     Codes,
@@ -46,9 +47,18 @@ enum Stage {
     Ready,
 }
 
+#[derive(Clone, Copy)]
+pub struct CalibrationSample {
+    pub stage: Stage,
+    pub control: u32,
+    pub config: u32,
+    pub status: u32,
+    pub elapsed_us: u32,
+}
+
 #[derive(Default)]
 pub(super) struct Pads {
-    sample: Cell<Option<[u32; 5]>>,
+    sample: Cell<Option<CalibrationSample>>,
     saved: Cell<Option<Snapshot>>,
     failed: Cell<bool>,
 }
@@ -63,7 +73,7 @@ fn valid_codes(status: u32) -> bool {
 }
 
 impl Pads {
-    pub(super) fn sample(&self) -> Option<[u32; 5]> {
+    pub(super) fn sample(&self) -> Option<CalibrationSample> {
         self.sample.get()
     }
 
@@ -113,13 +123,13 @@ impl Pads {
         let start = timer.now();
         let mut stage = Stage::Power;
         let result = self.run(io, timer, profile, old, &mut stage);
-        self.sample.set(Some([
-            stage as u32,
-            io.read(PAD_CONTROL),
-            io.read(AUTO_CAL_CONFIG),
-            io.read(AUTO_CAL_STATUS),
-            timer.now().wrapping_sub(start),
-        ]));
+        self.sample.set(Some(CalibrationSample {
+            stage,
+            control: io.read(PAD_CONTROL),
+            config: io.read(AUTO_CAL_CONFIG),
+            status: io.read(AUTO_CAL_STATUS),
+            elapsed_us: timer.now().wrapping_sub(start),
+        }));
         result
     }
 
@@ -303,7 +313,7 @@ mod tests {
             pads.prepare(&io, &Clock::default(), profile),
             Err(Error::Controller)
         );
-        assert_eq!(pads.sample().unwrap()[0], Stage::Codes as u32);
+        assert_eq!(pads.sample().unwrap().stage, Stage::Codes);
         assert_eq!(pads.restore(&io), Err(Error::Controller));
         assert_eq!(pads.restore(&io), Err(Error::Controller));
     }
@@ -319,7 +329,7 @@ mod tests {
             Err(Error::Controller)
         );
         assert_eq!(io.writes.get(), 1);
-        assert_eq!(pads.sample().unwrap()[0], Stage::Power as u32);
+        assert_eq!(pads.sample().unwrap().stage, Stage::Power);
         pads.restore(&io).unwrap();
     }
 

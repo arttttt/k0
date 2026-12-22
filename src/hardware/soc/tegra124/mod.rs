@@ -26,8 +26,13 @@ type Car = Mmio<CAR_BASE, CAR_SIZE>;
 type Pmc = Mmio<0x7000e400, 0x400>;
 #[cfg(feature = "sd")]
 pub type Sdmmc3 = Mmio<{ sdmmc::SD_BASE }, { sdmmc::SIZE }>;
+#[cfg(feature = "sd")]
+impl k0::drivers::mmc::tegra::Monitor for Sdmmc3 {}
 #[cfg(feature = "storage")]
 pub type Sdmmc4 = Mmio<{ sdmmc::BASE }, { sdmmc::SIZE }>;
+#[cfg(feature = "storage")]
+type EmmcHost<'a> =
+    k0::drivers::mmc::tegra::Host<'a, Sdmmc4, gates::sdmmc::Source<'a, Car, Counter>, Counter, Gma>;
 // APB_MISC_GP_GMACFGPADCTRL, Tegra K1 TRM 18.1.3.24.
 #[cfg(feature = "storage")]
 type Gma = Mmio<0x7000_0900, 4>;
@@ -116,11 +121,7 @@ impl Clocks {
         host: Sdmmc,
         timer: &Counter,
         routed: impl FnOnce(k0::drivers::mmc::tegra::Signals) -> bool,
-        run: impl FnOnce(
-            &mut k0::drivers::mmc::tegra::Sdmmc4<'_, Sdmmc4, Car, Counter, Gma>,
-            bool,
-            Option<k0::drivers::mmc::tegra::Signals>,
-        ) -> O,
+        run: impl FnOnce(&mut EmmcHost<'_>, bool, Option<k0::drivers::mmc::tegra::Signals>) -> O,
     ) -> Option<O> {
         if host.gate() == gates::SDMMC4_GATE
             && gates::live(&self.car, gates::GATES_L, gates::RESET_L, 1 << host.gate())
@@ -128,27 +129,24 @@ impl Clocks {
             // SAFETY: SDMMC4 is clocked and out of reset. Active reads
             // additionally require the 51 MHz source assumed by the divider.
             let mut io = unsafe { Sdmmc4::take() };
-            let ready = self.car.read(gates::SDMMC4_SOURCE) == gates::SDMMC_PLLP_51MHZ;
+            use k0::drivers::clock::SdmmcClock;
+            let source = gates::sdmmc::Source::sdmmc4(&mut self.car, timer);
+            let ready = source.entry_selected();
             // SAFETY: this exclusive lease covers only SDMMC4's drive
             // register. The display's APB_MISC borrow has already ended.
             let drive = k0::drivers::mmc::tegra::DriveGroup::new(unsafe { Gma::take() });
-            let signals = (ready && gates::PllP::read(&self.car).fixed_rate()).then(|| {
+            let signals = source.ready().then(|| {
                 // SAFETY: always-on pinmux, sampled read-only for routing.
                 let mux = unsafe { Mmio::<0x7000_3000, 0x1000>::take() };
-                k0::drivers::mmc::tegra::Signals::read(drive.read(), &mux)
+                sdmmc::sdmmc4_signals(drive.read(), &mux)
             });
             let mut wiring = host.wiring;
             if !signals.is_some_and(routed) {
                 wiring.hs200_hz = 0;
                 wiring.ddr_hz = 0;
             }
-            let mut port = k0::drivers::mmc::tegra::Sdmmc4::new(
-                &mut io,
-                &mut self.car,
-                timer,
-                host.width,
-                wiring,
-                drive,
+            let mut port = k0::drivers::mmc::tegra::Host::new(
+                &mut io, source, timer, host.width, wiring, drive,
             );
             Some(run(&mut port, ready, signals))
         } else {

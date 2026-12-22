@@ -48,12 +48,28 @@ GMA_INHERITED = 0x00108040  # 1413E094 passive probe 25091000
 GMA_TARGET = 0x00204044  # R24.1 drive_gma, 50 ohms with HSM
 
 
+HOST_BASE, PRESENT_STATE, RESET_LINES = 0x600, 0x24, 0x2f
+CLOCK_CONTROL, COMMAND = 0x2c, 0x0c
+HOST_CONTROL, HOST_CONTROL_2_WORD = 0x28, 0x3c
+CARD_CLOCK, INTERNAL_CLOCK = 1 << 2, 1
+INTERNAL_STABLE = INTERNAL_CLOCK | (1 << 1)
+CLOCK_ENABLES = CARD_CLOCK | INTERNAL_STABLE
+INHERITED_CONTROL, INHERITED_CLOCK = 0xf20, 0xe0103
+INHERITED_MODE = 4 << 16
+DATA_INHIBIT = 1 << 1
+UNSAMPLED_TAP, SILENT_TAP = 12, 14
+TEGRA_CMD21_TIMEOUT_US = 5_000
+HS200_TIMING, REJECT_HOST = 3, 2
+
+
 class FastCard(release.Card):
     def __init__(self, disk, name, expected, delays=MOCHA_DELAYS):
         super().__init__(disk, False)
         self.name, self.expected = name, expected
         self.taps, self.sources, self.changes = [], [], []
         self.pending_sample = None
+        self.silent_since = None
+        self.inhibited = False
         self.power = CLASS if name == "retained" else 0
         self.tap, self.trim, self.ddr_trim = delays
         self.inherited = self.trim << TRIM_SHIFT if name == "ddr-switch-error" else INHERITED
@@ -102,11 +118,11 @@ class FastCard(release.Card):
         def write_drive(cpu, offset, size, value, data):
             assert offset == GMA_OFFSET and size == 4 and not self.busy
             assert self.name not in ("passive", "wrong-pull", "io-reset", "drive-live", "cal-periodic")
-            assert self.initial_gma != GMA_TARGET and not self.word(0x2c) & 4
+            assert self.initial_gma != GMA_TARGET and not self.word(CLOCK_CONTROL) & CARD_CLOCK
             assert self.word(CAL_CONFIG) == self.initial_config
             self.drive_writes.append(value)
             if value == GMA_TARGET:
-                assert self.word(0x2c) & 7 == 3 and self.gma == self.initial_gma
+                assert self.word(CLOCK_CONTROL) & CLOCK_ENABLES == INTERNAL_STABLE and self.gma == self.initial_gma
                 if self.name == "drive-lost":
                     return
             else:
@@ -128,8 +144,8 @@ class FastCard(release.Card):
         self.source = lambda: int.from_bytes(cpu.mem_read(base + SOURCE, 4), "little")
 
         def change(cpu, kind, address, size, value, data):
-            assert address == base + SOURCE and size == 4 and value in (8, 14)
-            assert not self.word(0x2c) & 4
+            assert address == base + SOURCE and size == 4 and value in (FAST_SOURCE, ORIGINAL_SOURCE)
+            assert not self.word(CLOCK_CONTROL) & CARD_CLOCK
             self.sources.append(value)
             if ((self.name == "enter-car" and value == FAST_SOURCE and self.high_speed == 2)
                     or (self.name == "restore-car" and value == ORIGINAL_SOURCE)):
@@ -147,7 +163,9 @@ class FastCard(release.Card):
         cpu.hook_add(UC_HOOK_MEM_WRITE, change, begin=base, end=base + 4095)
 
     def read(self, cpu, off, size, data):
-        if off == 0x600 + CAL_STATUS and self.busy:
+        if self.inhibited and off == HOST_BASE + PRESENT_STATE:
+            return DATA_INHIBIT
+        if off == HOST_BASE + CAL_STATUS and self.busy:
             if self.name == "cal-stuck":
                 return CAL_ACTIVE
             self.busy = False
@@ -156,24 +174,29 @@ class FastCard(release.Card):
         return super().read(cpu, off, size, data)
 
     def write(self, cpu, off, size, value, data):
-        reg = off - 0x600
-        if self.pending_sample is not None and reg in (0x2f, 0x2c, 0x0c):
+        reg = off - HOST_BASE
+        if reg == RESET_LINES:
+            self.inhibited = False
+            if self.silent_since is not None:
+                assert (self.now - self.silent_since) & 0xffffffff >= TEGRA_CMD21_TIMEOUT_US
+                self.silent_since = None
+        if self.pending_sample is not None and reg in (RESET_LINES, CLOCK_CONTROL, COMMAND):
             # A bad command response can precede the end of the data block.
-            assert self.word(0x2c) & 4
+            assert self.word(CLOCK_CONTROL) & CARD_CLOCK
             assert (self.now - self.pending_sample) & 0xffffffff >= 1000
             self.pending_sample = None
         if self.busy:
-            assert reg not in (PAD_CONTROL, CAL_CONFIG, VENDOR_CLOCK, VENDOR_MISC, 0x0c)
-            if reg == 0x2c:
-                assert value & 1 and not value & 4
+            assert reg not in (PAD_CONTROL, CAL_CONFIG, VENDOR_CLOCK, VENDOR_MISC, COMMAND)
+            if reg == CLOCK_CONTROL:
+                assert value & INTERNAL_CLOCK and not value & CARD_CLOCK
         if reg in (PAD_CONTROL, CAL_CONFIG):
-            assert size == 4 and not self.word(0x2c) & 4
+            assert size == 4 and not self.word(CLOCK_CONTROL) & CARD_CLOCK
             if (self.calibrations and reg == PAD_RESTORE_FAULTS.get(self.name)
                     and value == (self.initial_pad if reg == PAD_CONTROL else self.initial_config)):
                 return
             if reg == CAL_CONFIG and value & CAL_START:
                 assert self.gma == GMA_TARGET
-                assert self.word(0x2c) & 7 == 3
+                assert self.word(CLOCK_CONTROL) & CLOCK_ENABLES == INTERNAL_STABLE
                 assert value == CAL_ENABLE | CAL_STEP | OFFSETS | CAL_START
                 assert self.word(PAD_CONTROL) == (self.initial_pad & ~VREF_MASK) | VREF | PAD_POWER
                 self.calibrations += 1
@@ -187,7 +210,7 @@ class FastCard(release.Card):
             self.put(reg, value)
             return
         if reg in (VENDOR_CLOCK, VENDOR_MISC):
-            assert not self.word(0x2c) & 4 and size == 4
+            assert not self.word(CLOCK_CONTROL) & CARD_CLOCK and size == 4
             if self.name in ("cleanup-error", "restore-misc") and reg == VENDOR_MISC and not value:
                 return
             # Check activation before the sweep writes its first candidate TAP.
@@ -210,23 +233,23 @@ class FastCard(release.Card):
             self.width = self.high_speed = 0
             if self.name not in ("retained", "no-window"):
                 self.power = 0
-        mode = self.word(0x3c) >> 16
-        clock = self.word(0x2c) & 0xffff
+        mode = self.word(HOST_CONTROL_2_WORD) >> 16
+        clock = self.word(CLOCK_CONTROL) & 0xffff
         if cmd in (0, 1, 2, 3, 7, 9):
-            assert not mode and clock == IDENT and self.source() == 14
+            assert not mode and clock == IDENT and self.source() == ORIGINAL_SOURCE
         if cmd in (8, 17, 18):
-            assert self.word(0x28) & 0x22 == self.width
+            assert self.word(HOST_CONTROL) & (WIDTH4 | WIDTH8) == self.width
             if self.high_speed == 2:
                 assert self.power == CLASS and mode == HS200 | SAMPLE and clock == HS
-                assert self.source() == 8 and self.taps[-1] == 66
+                assert self.source() == FAST_SOURCE and self.taps[-1] == 66
             elif self.high_speed and self.name == "ddr-switch-error":
                 assert not mode and clock == REDUCED and self.source() == ORIGINAL_SOURCE
             elif self.high_speed:
-                assert mode == DDR52 and clock == DDR and self.source() == 8
+                assert mode == DDR52 and clock == DDR and self.source() == FAST_SOURCE
                 assert self.word(VENDOR_CLOCK) >> 8 == (self.ddr_trim << 16) | (self.tap << 8) | 82
                 assert self.word(VENDOR_MISC) & (1 << 9)
             else:
-                assert not mode and self.source() == 14
+                assert not mode and self.source() == ORIGINAL_SOURCE
         if cmd in (17, 18):
             if self.name.startswith("cal-") and self.high_speed:
                 assert self.calibrations and self.word(CAL_STATUS) == CODES
@@ -252,20 +275,28 @@ class FastCard(release.Card):
         assert not self.irq and not self.fifo
         self.commands.append(cmd)
         arg = self.word(8)
-        clock = self.word(0x2c) & 0xffff
+        clock = self.word(CLOCK_CONTROL) & 0xffff
         self.put(0x10, 0x900)
         if cmd == 21:
-            assert value == CMD21 and not arg and clock == HS and self.source() == 8
+            assert value == CMD21 and not arg and clock == HS and self.source() == FAST_SOURCE
             assert self.word(4) == {WIDTH8: 128, WIDTH4: 64}[self.width]
-            assert self.word(0x3c) >> 16 == HS200 | EXECUTE
+            assert self.word(HOST_CONTROL_2_WORD) >> 16 == HS200 | EXECUTE
             assert self.word(VENDOR_CLOCK) & 0x0c == 8
             assert self.word(VENDOR_CLOCK) >> TRIM_SHIFT == self.trim
             assert (self.word(VENDOR_CLOCK) >> 8) & 255 == 82
             assert self.word(VENDOR_MISC) & (1 << 3)
             tap = (self.word(VENDOR_CLOCK) >> 16) & 255
+            assert self.silent_since is None
             self.taps.append(tap)
-            if self.name != "no-window" and (24 <= tap <= 80 or 112 <= tap <= 128):
-                self.put(0x3c, (HS200 | SAMPLE) << 16)
+            if self.name == "unsampled" and tap == UNSAMPLED_TAP:
+                # A failed point can hold DAT until the strategy resets it.
+                self.inhibited = True
+                self.irq = BUFFER_READY
+            elif self.name == "unsampled" and tap == SILENT_TAP:
+                # The timer runs but this command never raises an IRQ.
+                self.silent_since = self.now
+            elif self.name != "no-window" and (24 <= tap <= 80 or 112 <= tap <= 128):
+                self.put(HOST_CONTROL_2_WORD, (HS200 | SAMPLE) << 16)
                 self.irq = BUFFER_READY
             else:
                 if tap % 2:
@@ -338,7 +369,7 @@ class FastCard(release.Card):
             assert self.calibrations == 1 and self.busy == (self.name == "cal-stuck")
             assert not self.bus and not self.sources and self.commands.count(0) == 1
             if self.busy:
-                assert self.word(0x2c) & 7 == 3
+                assert self.word(CLOCK_CONTROL) & CLOCK_ENABLES == INTERNAL_STABLE
             assert int(trace[16], 16) == CONTROLLER_FAILURE
             assert int(trace[21], 16) == 2 and self.reads == 0
             return self.reads
@@ -349,7 +380,7 @@ class FastCard(release.Card):
             assert self.commands.count(18) > 1 and self.changes.count((TIMING, 2)) == 1
         assert self.bus == expected, (self.name, self.bus, self.changes, self.sources)
         if self.name in RESTORE_FAULTS:
-            assert self.commands.count(18) == 1 and not self.word(0x2c) & 4
+            assert self.commands.count(18) == 1 and not self.word(CLOCK_CONTROL) & CARD_CLOCK
             assert int(trace[21], 16) == 2 and int(trace[22], 16) == 18
             assert int(trace[23], 16) & CRC_ERROR == CRC_ERROR
             if self.name in ("restore-card", "final-timing"):
@@ -369,13 +400,13 @@ class FastCard(release.Card):
             assert [int(t, 16) for t in trace[12:15]] == [8, 2, 40_800_000]
             assert [int(t, 16) for t in trace[18:20]] == [3, 8]
         if self.name == "cleanup-error":
-            assert self.sources == [8, 14, 14] and self.word(VENDOR_MISC) != 0
+            assert self.sources == [FAST_SOURCE, ORIGINAL_SOURCE, ORIGINAL_SOURCE] and self.word(VENDOR_MISC) != 0
             assert self.commands.count(0) == 1
             return self.reads
         assert not self.power and not self.high_speed and not self.width
-        assert self.source() == 14 and self.word(VENDOR_CLOCK) == self.inherited
-        assert self.word(VENDOR_MISC) == self.misc and self.word(0x3c) == 4 << 16
-        assert self.word(0x28) == 0xf20 and self.word(0x2c) == 0xe0103
+        assert self.source() == ORIGINAL_SOURCE and self.word(VENDOR_CLOCK) == self.inherited
+        assert self.word(VENDOR_MISC) == self.misc and self.word(HOST_CONTROL_2_WORD) == INHERITED_MODE
+        assert self.word(HOST_CONTROL) == INHERITED_CONTROL and self.word(CLOCK_CONTROL) == INHERITED_CLOCK
         assert self.word(PAD_CONTROL) == self.initial_pad and self.word(CAL_CONFIG) == self.initial_config
         if self.name.startswith("cal-"):
             assert self.calibrations == int(self.name != "cal-periodic")
@@ -408,6 +439,35 @@ class FastCard(release.Card):
             assert not self.taps and (POWER, CLASS) not in self.changes
         return self.reads
 
+
+# Full 360-byte USB records from 664762fe with the deterministic model timer.
+# Preserve spaces and blank fields, including the final delimiter.
+# Timer reads advance by 5 us. If only timestamps change, check polling first.
+REFERENCE_TRACES = {
+    "passive": (
+        b"00008000 00000000 00000000 00000000 00000000 0000000e fffffc05 01fb00f0 "
+        b"00000f20 000e0103 00000000 0004d00d 00000000 00000007 20000202 00000000 "
+        b"12121010 -------- -------- -------- fffffc0a -------- -------- -------- "
+        b"-------- -------- -------- -------- -------- 00108040 00000020 00000028 "
+        b"00000028 00000028 00000028 00000028 00000028 00000028 00000028 00000028 "
+    ),
+    "hs200": (
+        b"00008000 00000000 00000000 00000000 00000000 0000000e fffffc05 01fb00f0 "
+        b"00000f20 000e0103 00000000 0004d00d 00000008 00000003 04dd1e00 00000000 "
+        b"-------- -------- -------- -------- fffffc0a 00000001 00000011 00000002 "
+        b"00000900 0747c000 01fb00f0 000e0103 0001ee9d 00040000 00000032 00000001 "
+        b"00000001 -------- -------- 00000006 00000007 20010202 12121010 0000001e "
+    ),
+    "drive-restore": (
+        b"00008000 00000000 00000000 00000000 00000000 0000000e fffffc05 01fb00f0 "
+        b"00000f20 000e0103 00000000 0004d00d 00000008 00000003 04dd1e00 00000000 "
+        b"00000003 0000000d -------- -------- fffffc0a 00000002 00000011 00000002 "
+        b"00000900 0747c000 01fb00f0 000e0103 0001bdbf 00040000 00000032 00000001 "
+        b"00000001 -------- -------- 00000008 00108040 00108040 00204044 00000000 "
+    ),
+}
+
+
 def probe_sample(tree, binary, kernel, card, *, passive=False):
     """Exercise the actual trace encoder with either no request or one LBA."""
     trace = b"-------- " * 40
@@ -426,7 +486,7 @@ def probe_sample(tree, binary, kernel, card, *, passive=False):
         cpu.mem_map(address, 4096)
     card.setup_car(cpu, logo.CAR)
     cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
-    cpu.mem_write(logo.CAR + SOURCE, struct.pack("<I", 14))
+    cpu.mem_write(logo.CAR + SOURCE, struct.pack("<I", ORIGINAL_SOURCE))
     for address, data in ((release.BASE, binary), (release.IN_TREE, incoming)):
         cpu.mem_map(address, (len(data) + 4095) & ~4095)
         cpu.mem_write(address, data)
@@ -435,7 +495,10 @@ def probe_sample(tree, binary, kernel, card, *, passive=False):
     embedded = release.BASE + len(binary) - len(kernel)
     cpu.emu_start(release.BASE, embedded, count=10_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == embedded
-    return cpu.mem_read(release.IN_TREE + incoming.index(trace), len(trace)).split()
+    raw = bytes(cpu.mem_read(release.IN_TREE + incoming.index(trace), len(trace)))
+    if card.name in REFERENCE_TRACES:
+        assert raw == REFERENCE_TRACES[card.name], (card.name, raw)
+    return raw.split()
 
 
 def probe_samples(tree, binary, kernel):
@@ -447,6 +510,10 @@ def probe_samples(tree, binary, kernel):
     assert fields[21] == b"--------"
     assert int(fields[29], 16) == GMA_INHERITED and not card.drive_writes
     print("Passive pad trace, no SDMMC or GMA writes")
+    card = FastCard(disk, "hs200", (WIDTH8, 2, HS))
+    fields = probe_sample(tree, binary, kernel, card)
+    assert card.check() == 1 and int(fields[21], 16) == 1
+    print("HS200 sector trace matches the full reference record")
     for name, bus, stage, requested, observed in (
         ("drive-lost", (0, 0, LEGACY), 7, GMA_TARGET, GMA_INHERITED),
         ("drive-restore", (WIDTH8, 2, HS), 8, GMA_INHERITED, GMA_TARGET),
@@ -455,6 +522,7 @@ def probe_samples(tree, binary, kernel):
         fields = probe_sample(tree, binary, kernel, card)
         assert [int(t, 16) for t in fields[35:]] == [stage, GMA_INHERITED, requested, observed, 0]
         if name == "drive-lost":
+            assert [int(t, 16) for t in fields[18:20]] == [HS200_TIMING, REJECT_HOST]
             assert card.check() == 1 and int(fields[21], 16) == 1
         else:
             card.check(fields)
@@ -562,6 +630,7 @@ def run(tmp, control, rails_only):
                              split=True, full=True, marked=True,
                              model=FastCard(disk, fault, (WIDTH8, 2, HS)))
     boot("hs200", (WIDTH8, 2, HS), plan)
+    boot("unsampled", (WIDTH8, 2, HS), plan)
     boot("ddr", (WIDTH8, 1, DDR), plan)
     boot("read-error", (WIDTH8, 2, HS), plan)
     normal_boot.exercise(tmp, marked / pair.name, working.image, disk, "valid", None,

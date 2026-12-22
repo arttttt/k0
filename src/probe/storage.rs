@@ -1,6 +1,6 @@
 use super::Trace;
 use crate::config::request::PartitionProbe;
-use crate::drivers::mmc::sdhci::Observation;
+use crate::drivers::mmc::{sdhci::Observation, tegra};
 use crate::storage::{Block, ReadBlocks, gpt};
 
 #[cfg(feature = "ext4")]
@@ -229,8 +229,29 @@ pub fn read<D: ReadBlocks>(
 }
 
 impl Trace<'_> {
-    pub fn calibration(&mut self, sample: [u32; 5]) {
-        self.record_many(35, sample);
+    pub fn calibration(&mut self, sample: tegra::Adjustment) {
+        use tegra::{Adjustment, CalibrationStage, DriveStage};
+        let words = match sample {
+            Adjustment::Pads(p) => {
+                let stage = match p.stage {
+                    CalibrationStage::Power => 1,
+                    CalibrationStage::Start => 2,
+                    CalibrationStage::Busy => 3,
+                    CalibrationStage::Codes => 4,
+                    CalibrationStage::Readback => 5,
+                    CalibrationStage::Ready => 6,
+                };
+                [stage, p.control, p.config, p.status, p.elapsed_us]
+            }
+            Adjustment::Drive(d) => {
+                let stage = match d.stage {
+                    DriveStage::Apply => 7,
+                    DriveStage::Restore => 8,
+                };
+                [stage, d.original, d.expected, d.observed, 0]
+            }
+        };
+        self.record_many(35, words);
     }
 
     pub fn emmc_signals(&mut self, pins: crate::drivers::mmc::tegra::Signals) {
@@ -238,9 +259,20 @@ impl Trace<'_> {
         self.record_many(32, pins.data);
     }
 
-    pub fn storage(&mut self, observation: Observation, sectors: u32) {
+    pub fn storage(
+        &mut self,
+        observation: Observation,
+        platform: tegra::Diagnostics,
+        sectors: u32,
+    ) {
         if let Some(initial) = observation.initial {
-            self.record_many(7, initial);
+            self.record_many(
+                7,
+                [initial.present, initial.control, initial.clock, initial.irq],
+            );
+            if let Some(clock) = platform.clock {
+                self.record(11, clock);
+            }
         }
         // A storage-only probe can use the unused display sample slots.
         let available = self.0[12 * 9..20 * 9]
@@ -249,8 +281,8 @@ impl Trace<'_> {
             .iter()
             .all(|s| s[0] == b'-');
         let Some(transfer) = observation.transfer else {
-            if available && let Some(registers) = observation.passive {
-                self.record_many(12, registers);
+            if available && let Some(p) = platform.passive {
+                self.record_many(12, [p.misc, p.control, p.config, p.interval, p.status]);
             }
             return;
         };
@@ -309,7 +341,8 @@ impl Trace<'_> {
                 sectors,
             ],
         );
-        self.record_many(26, transfer.restored);
+        let restored = transfer.restored;
+        self.record_many(26, [restored.present, restored.clock, restored.at_us]);
         // An active color test owns slots 30–34. Preserve its measurements.
         if self.0[30 * 9] == b'-' {
             self.record_many(

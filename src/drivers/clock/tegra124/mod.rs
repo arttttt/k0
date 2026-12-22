@@ -1,5 +1,6 @@
 //! Tegra124 CAR gates, resets and SDMMC clock sources (t12x/arclk_rst.h).
 use crate::drivers::Registers;
+pub mod sdmmc;
 
 pub const RESET_L: usize = 0x04;
 pub const RESET_H: usize = 0x08;
@@ -23,10 +24,10 @@ pub const SDMMC3_GATE: u32 = 69;
 pub const SDMMC4_GATE: u32 = 15;
 pub const SDMMC4_SOURCE: usize = 0x164;
 pub const SDMMC3_SOURCE: usize = 0x1bc;
-pub const SDMMC_SOURCE_HZ: u32 = 51_000_000;
+pub const SDMMC_SOURCE_HZ: u32 = sdmmc::Point::Entry.hz();
 pub const PLLP_OUT0_HZ: u32 = 408_000_000;
 /// Source selector zero is PLLP_OUT0. The divider encodes 2 * ratio - 2.
-pub const SDMMC_PLLP_51MHZ: u32 = 2 * (PLLP_OUT0_HZ / SDMMC_SOURCE_HZ - 1);
+pub const SDMMC_PLLP_51MHZ: u32 = sdmmc::Point::Entry.encoded();
 
 // Shared PLLD_BASE and PLLP_BASE fields.
 pub(crate) const BYPASS: u32 = 1 << 31;
@@ -44,6 +45,9 @@ pub enum PllPFault {
     Unlocked,
 }
 
+const PLLP_BASE: usize = 0xa0;
+const PLLP_MISC: usize = 0xac;
+const LOCK_ENABLE: u32 = 1 << 18;
 pub struct PllP {
     base: u32,
     misc: u32,
@@ -51,8 +55,6 @@ pub struct PllP {
 
 impl PllP {
     pub fn read(car: &impl Registers) -> Self {
-        const PLLP_BASE: usize = 0xa0;
-        const PLLP_MISC: usize = 0xac;
         Self {
             base: car.read(PLLP_BASE),
             misc: car.read(PLLP_MISC),
@@ -60,7 +62,6 @@ impl PllP {
     }
 
     pub fn check(&self) -> Result<(), PllPFault> {
-        const LOCK_ENABLE: u32 = 1 << 18;
         if self.base == u32::MAX || self.misc == u32::MAX {
             return Err(PllPFault::Unreadable);
         }
@@ -118,6 +119,5 @@ mod tests {
             assert!(!live(&bank, GATES_L, RESET_L, host));
         }
         assert!(live(&Bank(host, 0), GATES_L, RESET_L, host));
-        assert_eq!(SDMMC_PLLP_51MHZ, 14);
     }
 }

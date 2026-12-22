@@ -251,7 +251,7 @@ board tree grants DDR52 independently. Either `mmc-ddr-1_8v` or
 this grant. The latter alone says nothing about DDR support on the card.
 Eight lines require the SDHCI capability bit in every timing.
 
-The [SDMMC4 driver](../src/drivers/mmc/tegra/sdmmc4.rs) checks a locked
+The [SDMMC clock resource](../src/drivers/clock/tegra124/sdmmc.rs) checks a locked
 fixed PLLP and the initial SDMMC4 source. The chainloaded port still
 requires powered rails, configured pinmux, a live controller out of reset,
 a stable internal clock and the 51 MHz source. An autonomous entry must

@@ -8,7 +8,10 @@ use k0::{
         request::{MARKER, Profile, ReleaseMode, Verification},
         source::BootSource,
     },
-    drivers::{Timer, mmc::sdhci::Port},
+    drivers::{
+        Timer,
+        mmc::sdhci::{Observer, Port},
+    },
     linux::chosen,
     loader::release::{Policy, Prepared, fetch},
 };
@@ -104,9 +107,9 @@ fn reserve(ram: EntryMemory<'_>, initrd: Range<u32>, mut sizes: [u32; 3]) -> Opt
 }
 
 impl<'b, 'ram> Job<'_, 'b, 'ram> {
-    pub fn check<R: Port, T: Timer>(
+    pub fn check<R: Port, T: Timer, M: Observer<R>>(
         self,
-        card: Card<'_, '_, R, T>,
+        card: Card<'_, '_, R, T, M>,
         timer: &T,
         #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
     ) -> Result<Checked<'b, 'ram>, Failure> {

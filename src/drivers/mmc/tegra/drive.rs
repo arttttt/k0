@@ -2,7 +2,7 @@
 use crate::drivers::{Registers, mmc::Error};
 use core::cell::Cell;
 
-const CONTROL: usize = 0;
+pub(super) const CONTROL: usize = 0;
 const UP: u32 = 20;
 const DOWN: u32 = 14;
 const HIGH_SPEED: u32 = 1 << 2;
@@ -33,26 +33,25 @@ impl DriveProfile {
     }
 }
 
-#[derive(Clone, Copy)]
-#[repr(u32)]
-enum FaultStage {
-    Apply = 7,
-    Restore = 8,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriveStage {
+    Apply,
+    Restore,
 }
 
-#[derive(Clone, Copy)]
-struct Fault {
-    stage: FaultStage,
-    original: u32,
-    expected: u32,
-    observed: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriveFault {
+    pub stage: DriveStage,
+    pub original: u32,
+    pub expected: u32,
+    pub observed: u32,
 }
 
 /// The adapter supplies a single register, never a full APB_MISC window.
 pub struct DriveGroup<R> {
     register: R,
     saved: Cell<Option<u32>>,
-    fault: Cell<Option<Fault>>,
+    fault: Cell<Option<DriveFault>>,
 }
 
 impl<R: Registers> DriveGroup<R> {
@@ -68,17 +67,15 @@ impl<R: Registers> DriveGroup<R> {
         self.register.read(CONTROL)
     }
 
-    pub(super) fn failure_sample(&self) -> Option<[u32; 5]> {
-        self.fault
-            .get()
-            .map(|f| [f.stage as u32, f.original, f.expected, f.observed, 0])
+    pub(super) fn failure(&self) -> Option<DriveFault> {
+        self.fault.get()
     }
 
-    fn program(&self, stage: FaultStage, original: u32, expected: u32) -> Result<(), Error> {
+    fn program(&self, stage: DriveStage, original: u32, expected: u32) -> Result<(), Error> {
         self.register.write(CONTROL, expected);
         let observed = self.read();
         if observed != expected {
-            self.fault.set(Some(Fault {
+            self.fault.set(Some(DriveFault {
                 stage,
                 original,
                 expected,
@@ -110,14 +107,14 @@ impl<R: Registers> DriveGroup<R> {
         let (old, target) = self.plan(profile, enabled).ok_or(Error::NotReady)?;
         if old != target {
             self.saved.set(Some(old));
-            self.program(FaultStage::Apply, old, target)?;
+            self.program(DriveStage::Apply, old, target)?;
         }
         Ok(())
     }
 
     pub(super) fn restore(&self) -> Result<(), Error> {
         if let Some(old) = self.saved.get() {
-            self.program(FaultStage::Restore, old, old)?;
+            self.program(DriveStage::Restore, old, old)?;
             self.saved.set(None);
         }
         Ok(())
@@ -192,11 +189,21 @@ mod tests {
             group.restore().unwrap();
             assert_eq!(group.read(), INHERITED);
             let fault = if entry {
-                [7, INHERITED, TARGET, INHERITED, 0]
+                DriveFault {
+                    stage: DriveStage::Apply,
+                    original: INHERITED,
+                    expected: TARGET,
+                    observed: INHERITED,
+                }
             } else {
-                [8, INHERITED, INHERITED, TARGET, 0]
+                DriveFault {
+                    stage: DriveStage::Restore,
+                    original: INHERITED,
+                    expected: INHERITED,
+                    observed: TARGET,
+                }
             };
-            assert_eq!(group.failure_sample(), Some(fault));
+            assert_eq!(group.failure(), Some(fault));
             assert!(!group.available(profile, false));
         }
     }
