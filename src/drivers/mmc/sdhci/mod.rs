@@ -753,8 +753,8 @@ mod tests {
             let out: &mut Block = (&mut storage[start..start + BYTES]).try_into().unwrap();
             fifo.read_fifo(FIFO, out);
             assert_eq!(fifo.0.get() as usize, BYTES / WORD);
-            for (i, bytes) in out.chunks_exact(WORD).enumerate() {
-                assert_eq!(bytes, [i as u8, 0x56, 0x34, 0x12]);
+            for (i, bytes) in out.as_chunks::<WORD>().0.iter().enumerate() {
+                assert_eq!(*bytes, [i as u8, 0x56, 0x34, 0x12]);
             }
             assert_eq!(storage[start - 1], GUARD);
             assert_eq!(storage[start + BYTES], GUARD);
