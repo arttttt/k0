@@ -13,29 +13,33 @@ from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_A
 
 BASE, END, DISK, CONFIG, TICKET = 0x100000, 0x200000, 0x300000, 0x310000, 0x311000
 FIRST, LAST = 8, 45
+TARGET = "armv7a-none-eabi"
 
 
 def compile_model(tmp, source=Path(__file__).with_suffix(".rs")):
-    target = "armv7a-none-eabi"
     build = tmp / "target"
     output = subprocess.check_output(["cargo", "build", "--locked", "--release", "--lib",
                                       "--no-default-features", "--features", "trial-model",
-                                      "--target", target, "--target-dir", build,
+                                      "--target", TARGET, "--target-dir", build,
                                       "--message-format=json-render-diagnostics"], text=True,
                                      env=dict(os.environ, CARGO_PROFILE_RELEASE_LTO="off"))
     libs = {item["target"]["name"]: Path(path)
             for item in map(json.loads, output.splitlines()) if item["reason"] == "compiler-artifact"
-            for path in item["filenames"] if path.endswith(".rlib") and target in path}
+            for path in item["filenames"] if path.endswith(".rlib") and TARGET in path}
     deps = sorted({f"-Ldependency={path.parent}" for path in libs.values()})
+    return link_model(tmp, source, "simulate_trial", *deps, "--extern", f"k0={libs['k0']}")
+
+
+def link_model(tmp, source, entry, *options):
+    """Link one freestanding model whose entry is a public Rust function."""
     # Also emit an rlib to retain the public Rust entry symbol without
     # requiring an unsafe export attribute or a hand-written trampoline.
     obj = tmp / f"lib{source.stem}.a"
     subprocess.run(["rustc", source, "--edition=2024", "-Cpanic=abort",
-                    "-Copt-level=s", "--crate-type=rlib", "--target", target, "--crate-type=staticlib",
-                    *deps, "--extern", f"k0={libs['k0']}",
-                    "--out-dir", tmp], check=True)
+                    "-Copt-level=s", "--crate-type=rlib", "--target", TARGET, "--crate-type=staticlib",
+                    *options, "--out-dir", tmp], check=True)
     names = subprocess.check_output(["llvm-nm", "--defined-only", obj], text=True, stderr=subprocess.PIPE)
-    symbol, = [line.split()[-1] for line in names.splitlines() if " T " in line and line.endswith("simulate_trial")]
+    symbol, = [line.split()[-1] for line in names.splitlines() if " T " in line and line.endswith(entry)]
     elf = tmp / "model.elf"
     subprocess.run(["ld.lld", "--gc-sections", "-e", symbol, f"-Ttext={BASE:#x}", obj, "-o", elf], check=True)
     subprocess.run(["llvm-objcopy", "-O", "binary", elf, tmp / "model.bin"], check=True)

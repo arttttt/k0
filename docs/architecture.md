@@ -22,6 +22,15 @@ binary
                       hardware/entry, boot
   hardware/entry    → boot, formats::{fdt, zimage}, config::request, boot::buffers (stage),
                       hardware/arch::fill_words (logo)
+  arm32::{registers, barriers} → core
+  arm32::cortex_a15 → arm32::registers
+  arm32::icache     → arm32::{barriers, registers}
+  arm32::span       → core
+  arm32::dcache     → arm32::{barriers, registers, span}
+  arm32::translation → arm32::{registers, span}
+  arm32::transition → arm32::registers
+  arm32::cp15       → arm32::{barriers, cortex_a15, dcache, icache, registers,
+                       span, transition, translation}
   hardware/soc      → hardware/entry, driver interfaces, formats::fdt
 
 library
@@ -238,6 +247,7 @@ and the recovery object cannot issue panel commands.
 | Change | Implement it in | Keep out of this component |
 | --- | --- | --- |
 | Calling convention, stack setup, final transfer | [hardware/arch](../src/hardware/arch/) | Device selection, image policy |
+| Order CPU cache and MMU operations, encode translation tables, restore inherited control bits | [hardware/arch/arm32](../src/hardware/arch/arm32/) | Memory maps, board addresses, boot policy |
 | Convert trusted physical inputs to Rust borrows | [hardware/entry](../src/hardware/entry.rs) | Board constants, device protocols |
 | Set physical addresses and check peripheral availability | [hardware/soc](../src/hardware/soc/) | Card commands, panel policy |
 | Choose available devices, RAM limits and connections | [board](../src/board/) | Register sequences, partition names |
@@ -429,6 +439,211 @@ and target for the selected features. Unsafe operations require explicit
 blocks and documented safety reasoning. Lints cannot prove exclusive
 firmware access, correct register addresses or device restoration.
 Use register models and hardware tests for those assumptions.
+
+## CPU cache control
+
+No boot path calls the cache and MMU modules yet. k0 still runs with the
+state it inherits, and the linker keeps none of this code without a caller.
+
+[`icache`](../src/hardware/arch/arm32/icache.rs) and
+[`dcache`](../src/hardware/arch/arm32/dcache.rs) own the order of operations
+and [`registers`](../src/hardware/arch/arm32/registers.rs) the architectural
+fields. [`cortex_a15`](../src/hardware/arch/arm32/cortex_a15.rs) holds the
+admission rule of that processor. [`translation`](../src/hardware/arch/arm32/translation.rs)
+builds the memory map. None of them contains a CPU instruction.
+[`cp15`](../src/hardware/arch/arm32/cp15.rs) issues the instructions behind
+narrow interfaces. [`transition`](../src/hardware/arch/arm32/transition.rs)
+holds the sequences during which data memory must not be accessed.
+
+One `Cpu` value owns the cache state of the executing CPU. `Cpu::take`
+creates it once the caller accepts these conditions:
+
+- The CPU runs in a PL1 mode other than Monitor. Hyp mode uses HSCTLR.
+- The processor is a Cortex-A15 with ACTLR.SMP set. Branch prediction is
+  off if the MMU is off. Otherwise old branch targets can steer fetches to
+  any address, including registers with read side effects (erratum 784420).
+  The code never writes ACTLR and does not read NSACR. If a check fails,
+  `take` returns nothing and the caller continues without cache control.
+  The value of ACTLR.SMP on Mocha has not been measured.
+- Interrupts are masked, no other CPU runs k0 and no hypervisor traps
+  the registers.
+- No line of a unified cache differs from memory for any executed
+  instruction, including those of the k0 image. Code stored with the data
+  cache on needs `publish_code` before it runs. ICIALLU stops at the point
+  of unification. With SCTLR.I clear, fetches are non-cacheable. Setting it
+  could expose an old L2 line that they had bypassed.
+- Over other bytes, such as the stack, a modified line may only be newer
+  than memory, as left by k0's own stores with the data cache on. An older
+  one, left by the firmware, can overwrite live data at any eviction. The
+  contracts of all data cache operations forbid it too.
+- With the MMU off, fetches may speculate into the 4 KiB block after any
+  executed block. Both must contain memory without read side effects.
+- A system cache beyond the CP15 operations needs its own maintenance.
+
+### Instruction cache
+
+`with_icache` runs one closure with the instruction cache on and then
+restores SCTLR.I. All other SCTLR bits keep their live value.
+
+| Step | Reason |
+| --- | --- |
+| DSB, ICIALLU, BPIALL, DSB, ISB | Instruction cache contents are unknown after reset. Apply this to an enabled cache too. |
+| Set SCTLR.I, ISB, read back | Later fetches use the cache. Skip this if it was already on. If the bit stayed clear, return the closure unused. |
+| Run the closure | It has no means to synchronize code. |
+| Restore SCTLR.I, ISB, read back | The next stage receives the inherited state. Report an unconfirmed restoration next to the result. |
+| DSB, ICIALLU, BPIALL, DSB, ISB | The instruction cache holds no line from this scope. |
+
+ARMv7-A requires BPIALL after a change of instructions. On Cortex-A15 it
+does not empty the branch target buffer. ICIALLU would do so only with
+ACTLR[0] set, which the TRM reserves for debugging.
+
+Code executed by the closure, and blocks near it, may remain in L2 after
+the scope. A next stage that turns on the data cache without maintenance
+can hit those lines. The caller must keep that memory unchanged or write
+back and drop the lines first.
+
+### Data and unified caches
+
+| Operation | Use |
+| --- | --- |
+| `clean_invalidate` | A device will read data stored by this CPU. |
+| `give_to_device`, `take_from_device` | A device writes the buffer between the two calls. The second consumes the value returned by the first. |
+| `publish_code` | Stored code will be executed by this CPU. |
+| `clean_invalidate_all` | All lines must be written back and dropped. |
+
+Each operation cleans and invalidates to the point of coherency.
+
+- An invalidation without a clean would lose modified neighbours in a
+  shared line. It is also unavailable by set/way, because Cortex-A15
+  executes DCISW as DCCISW.
+- A clean without an invalidation can corrupt memory on Cortex-A15 under
+  the conditions of errata 827671 and 777774.
+- The point of coherency lies at or beyond the point of unification, so
+  code needs no separate clean.
+
+`clean_invalidate` and `publish_code` accept any range and round outward
+to whole lines, which cannot change a neighbour's value. `give_to_device`
+refuses a range that shares a write-back granule, since a later eviction of
+the neighbour would overwrite device data. The line and granule sizes come
+from CTR. A range may end at the last byte of the address space.
+
+`clean_invalidate_all` reads the levels from CLIDR and their geometry from
+CCSIDR. It walks from L1 to the level of coherency with a DSB after each
+level and restores CSSELR.
+
+All operations assume that no line holds modified data older than memory. A
+clean of such a line destroys the newer bytes. k0 cannot establish this
+itself. Its entry code and compiled functions store to the stack before any
+Rust function can run the walk, and those stores bypass the caches. An early
+call is therefore no substitute. The integration must show that the firmware
+left no modified lines over any memory it or k0 wrote with the caches off,
+including the image and stack.
+
+### Data cache with the MMU
+
+The data cache needs a memory map, because without the MMU every data access
+is Strongly-ordered. `with_data_cache` runs one closure with both on. The
+caller lends the table memory and lists the regions.
+
+The map uses the short-descriptor format. It needs one 16 KiB table, plus
+1 KiB for each section that a region covers only in part, and expresses both
+1 MiB sections and 4 KiB pages. The long format would add 40-bit addresses,
+which k0 does not use. Every address maps to itself. An address in no region
+faults, so k0 never makes unknown memory cacheable or executable.
+
+| Memory | Type | Execution |
+| --- | --- | --- |
+| `Code` | Normal, write-back, write-allocate | Allowed. Writable, since the image contains its stack. |
+| `Data` | Normal, write-back, write-allocate | Never |
+| `Uncached` | Normal, non-cacheable | Never |
+| `Registers` | Strongly-ordered | Never |
+
+All regions are global, non-shareable and accessible only from PL1. Domain 0
+is a client, because a manager domain would ignore XN. The builder rejects
+partial pages, any overlap, a region that includes the tables, and missing
+or misaligned table memory. All of this happens before the first register
+write.
+
+| Inherited state | Behavior |
+| --- | --- |
+| Hyp, Monitor or User mode | `Cpu::take` returns nothing. |
+| M or C set, EE or WXN set, TTBCR.EAE set | Refused without a write. |
+| TRE set, as on Mocha | Cleared before the TLB invalidation, set again at the end. |
+| AFE set | Kept. The access flag of every entry is set. |
+| Z | Never changed. With the MMU off it is clear on admission, so erratum 784420 cannot occur when the MMU turns off. |
+
+Each transition is one assembly block that uses registers alone. The
+compiler may use the stack before and after it, but not within it.
+
+| Transition | Order |
+| --- | --- |
+| On | Walk all levels. Set TTBCR, TTBR0 and DACR, clear TRE, ISB. TLBIALL, ICIALLU, BPIALL, DSB, ISB. Set M and C, ISB, read back. |
+| Off | DSB, clear C, ISB. Walk all levels. Clear M and restore TRE, ISB, read back. TLBIALL, ICIALLU, BPIALL, DSB, ISB. Then restore TTBCR, TTBR0 and DACR. |
+
+- The walk before activation drops clean lines that are older than memory.
+- With C clear, Cortex-A15 allocates no line but still hits existing ones. A
+  store between the walk and clearing M could stay in a cache and be lost.
+- Table walks are non-cacheable, because the tables were written with the
+  data cache off.
+
+If the enables do not take effect, the same off sequence runs and the closure
+is returned unused. If SCTLR does not show M and C clear after that sequence,
+the CPU waits inside the block for good. The tables may still be live then,
+so neither they nor the table registers can be released. A watchdog is the
+only way out. If only another SCTLR bit differs, the function returns and
+reports an unconfirmed restoration.
+
+The caller guarantees that the regions describe the hardware truthfully and
+cover the whole image, stack and all other memory in use. The code checks
+only the current instruction and stack addresses.
+
+Without the MMU, a store to a buffer is ordered with the register write that
+starts a device. Normal memory loses this order. The caller needs a DSB
+between the two, and another between reading the completion status and
+reading an `Uncached` result. A DSB after the register write is too late.
+`clean_invalidate`, `give_to_device` and `take_from_device` include the
+barriers for their ranges.
+
+Firmware must have configured L2CTLR before this scope. Cortex-A15 requires
+ECC, if present, to be enabled there before C is set, and ignores Non-secure
+writes to the register. k0 neither checks nor changes it. An external cache beyond
+the level of coherency is not maintained and must be off or absent.
+
+The future composition point is the owner of the board memory map, after
+`Cpu::take` and before large reads. The framebuffer needs `Uncached`, or
+`clean_invalidate` before each scanout. Before the kernel starts, the loaded
+image needs `publish_code` and the scope must have ended.
+
+### Tests and references
+
+The [host model](../tests/arm32.rs) checks order, ranges and preserved bits.
+The [ARM test](../tests/integration/arm32_cache.py) executes the real
+instructions, decodes them and compares every set/way operand with the
+architectural format for several geometries. It also runs a closure through
+the real tables and rejects any data access inside a transition. The host
+model reads the tables back with an independent walk. The CPU model has no
+caches, so stale contents and timing still require a device test at
+integration.
+
+```sh
+python3 -B tests/integration/arm32_cache.py
+```
+
+- [ARM DDI 0406C.d](https://developer.arm.com/documentation/ddi0406/cd),
+  B2.2 for caches, B3.2 for fetches with the MMU off, B3.5.1 and B3.8.2 for
+  descriptors, B3.10.2 for control register changes and B4.2.1 for the
+  set/way format.
+- [Cortex-A15 TRM](https://developer.arm.com/documentation/ddi0438/i),
+  4.3.28 for ACTLR, 6.3 for the instruction cache, 6.4.3 for accesses with C
+  clear and 7.2.3 for L2.
+- Cortex-A15 errata notices
+  [r2](https://documentation-service.arm.com/static/5fb64a3bd77dd807b9a80852) and
+  [r4](https://documentation-service.arm.com/static/5fa29ec4b209f547eebd35a4).
+  Mocha reports r3p3. Its notice was not available, so these errata are
+  assumed to apply.
+- [U-Boot v2025.01](https://github.com/u-boot/u-boot/blob/v2025.01/arch/arm/cpu/armv7/cache_v7.c)
+  and [Linux v6.12](https://github.com/torvalds/linux/blob/v6.12/arch/arm/mm/cache-v7.S)
+  for comparable sequences. U-Boot maps all 4 GiB, which k0 does not adopt.
 
 ## Boot source and diagnostics
 

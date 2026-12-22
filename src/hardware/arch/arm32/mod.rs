@@ -1,6 +1,18 @@
 use crate::{board, hardware::Firmware};
 use k0::boot::Image;
 
+mod barriers;
+mod cortex_a15;
+#[expect(dead_code, reason = "No boot path controls the caches or MMU yet.")]
+mod cp15;
+mod dcache;
+mod icache;
+mod registers;
+mod span;
+mod transition;
+#[expect(dead_code, reason = "No boot path supplies a memory map yet.")]
+mod translation;
+
 core::arch::global_asm!(include_str!("entry.S"), options(raw));
 
 // _start passes the loaded image bounds on its private stack.
@@ -35,13 +47,7 @@ pub(crate) fn stack_used() -> u32 {
 
 #[cfg(feature = "app-profile")]
 pub(crate) fn system_control() -> u32 {
-    let value;
-    // SAFETY: privileged ARMv7 entry already reads SCTLR before using RAM.
-    unsafe {
-        core::arch::asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) value,
-        options(nostack, nomem, preserves_flags))
-    }
-    value
+    cp15::system_control().0
 }
 
 #[cfg(feature = "logo")]
