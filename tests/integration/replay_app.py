@@ -22,7 +22,8 @@ OK, UNAVAILABLE, NEEDS_RECOVERY = 0, 2, 10
 SUPERBLOCK, FEATURE_INCOMPAT, RECOVER = 1024, 96, 4
 
 
-def replay(fixture, binary, output, profile=False):
+def replay(fixture, binary, output, profile=False, ram_bench=False):
+    profile = profile or ram_bench
     if output.exists():
         raise FileExistsError(output)
     app = fixture / "APP"
@@ -69,7 +70,8 @@ def replay(fixture, binary, output, profile=False):
 
         def check(volume, case, result):
             reads = normal_boot.exercise(tmp, pair, direct, volume, case, None,
-                                         split=True, full=True, result=result, profile=profile)
+                                         split=True, full=True, result=result, profile=profile,
+                                         ram_bench=ram_bench)
             for name in siblings:
                 assert reads.isdisjoint(extents(tmp, name)), (case, name)
             if case == "valid":
@@ -82,10 +84,12 @@ def replay(fixture, binary, output, profile=False):
             qualified = FastCard(disk, "qualified", (WIDTH8, 2, HS))
             qualified.supply = power.PowerBus(0x47)
             normal_boot.exercise(tmp, pair, direct, disk, "valid", None, split=True,
-                                 full=True, result=expected, profile=True, model=qualified)
+                                 full=True, result=expected, profile=True, model=qualified,
+                                 ram_bench=ram_bench)
             retry = FastCard(disk, "read-error", (WIDTH8, 2, HS))
             normal_boot.exercise(tmp, pair, direct, disk, "valid", None, split=True,
-                                 full=True, result=expected, profile=True, model=retry)
+                                 full=True, result=expected, profile=True, model=retry,
+                                 ram_bench=ram_bench)
         disk[SUPERBLOCK + FEATURE_INCOMPAT] |= RECOVER
         check(disk, "dirty", boot_result(None, EMBEDDED, NEEDS_RECOVERY, kernel, dev=True))
         staged_plan.unlink()
@@ -101,6 +105,7 @@ if __name__ == "__main__":
         raise SystemExit("Model assertions must be enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", action="store_true", help="require K0P1 on APP success")
+    parser.add_argument("--ram-bench", action="store_true", help="require K0P1 with a RAM sample")
     for argument in ("fixture", "binary", "output"):
         parser.add_argument(argument, type=Path)
     replay(**vars(parser.parse_args()))

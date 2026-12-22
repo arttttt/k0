@@ -937,7 +937,8 @@ and uninstrumented boots in the same series.
   The clock rate is derived from the programmed clock, not a frequency
   counter. Stack usage is the high-water mark up to publication.
 
-For a separate memory experiment, build with `ram-bench fast-emmc`.
+For a separate memory experiment, build with `ram-bench fast-emmc`
+and pass `--ram-bench` to `replay_app.py` to require the sample.
 This includes app-profile and uses the already reserved kernel buffer
 before any component read. The shorter of the embedded and target kernel
 lengths bounds the sample. Fill, copy and zero times exclude validation.

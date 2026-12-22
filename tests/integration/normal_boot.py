@@ -139,7 +139,8 @@ def invalid_initrd(tree, case):
 
 
 def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
-             result=None, fault_block=None, label="APP", display_case="live", model=None, keep_frame=False, profile=False):
+             result=None, fault_block=None, label="APP", display_case="live", model=None, keep_frame=False, profile=False,
+             ram_bench=False):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     if marked or case == "valid":
@@ -291,7 +292,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
                               release.PLATFORM, full=full, result=result, scanout=keep_frame, profile=profile,
-                              scenario=model.name if profile and model else None)
+                              scenario=model.name if profile and model else None,
+                              sample_source=len(kernel) if ram_bench else None)
         if fullscreen:
             output = tmp / "out.dtb"
             if keep_frame:

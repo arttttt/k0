@@ -340,7 +340,7 @@ def destinations(image):
     return rd, dt, (end + 4095) & ~4095
 
 
-def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False, result=None, scanout=False, profile=False, scenario=None):
+def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False, result=None, scanout=False, profile=False, scenario=None, sample_source=None):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
     rd, dt, _ = destinations(image)
@@ -385,12 +385,18 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
         assert prop.startswith(prefix) and prop.endswith('";')
         stats = decode(prop[len(prefix):-2])
         assert stats["cmd17"] and stats["cmd18"]
+        if sample_source is not None:
+            sample = stats["ram_bench"]
+            assert sample["bytes"] == min(sample_source, k)
+            assert not stats["valid_for_speed"]
+        else:
+            assert "ram_bench" not in stats
         retry = scenario == "read-error"
         assert stats["sessions"] == (2 if retry else 1)
         if scenario == "qualified":
             from emmc_modes import HS200_X8_HZ
             assert stats["mode"] == "hs200" and stats["hz"] == HS200_X8_HZ
-            assert stats["valid_for_speed"] == ("ram_bench" not in stats)
+            assert stats["valid_for_speed"] == (sample_source is None)
         if retry:
             assert stats["failed_mode"] == "hs200" and stats["mode"] == "legacy" and stats["lanes"] == 1
             assert stats["failure_reason"] == "read" and not stats["valid_for_speed"]

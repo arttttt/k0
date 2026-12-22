@@ -33,6 +33,18 @@ class AppProfile(unittest.TestCase):
         self.assertTrue(actual["valid_for_speed"])
         self.assertEqual(sum(actual["nested_pio_us"].values()) + actual["outside_pio_us"], 78)
 
+    def test_ram(self):
+        def sample(reserved=0, source=32, target=0, flags=7):
+            packed = int.from_bytes(bytes([reserved, source, target, flags]), "big")
+            return decode(record(bytes=4096, checks=packed))
+        stats = sample()
+        self.assertEqual(stats["ram_bench"]["source_offset"], 32)
+        self.assertEqual(stats["ram_bench"]["checks"], 7)
+        self.assertFalse(stats["valid_for_speed"])
+        for bad in (dict(flags=6), dict(source=64), dict(target=64), dict(reserved=1)):
+            with self.subTest(**bad), self.assertRaises(ValueError):
+                sample(**bad)
+
     def test_retry(self):
         actual = decode(record(setting=SDR_X4, failure=READ_FAILURE, sessions=2,
                                failed_hz=163200000))
