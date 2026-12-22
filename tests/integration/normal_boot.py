@@ -220,7 +220,28 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     stop = BASE + payload.index(struct.pack("<II", 0xe320f003, 0xeafffffd), 0, 256)
     cpu.ctl_exits_enabled(True)
     cpu.ctl_set_exits([embedded, KERNEL, stop])
+    # Watch only the first destination sector. A global hook would also
+    # instrument every memory access made by the signature and hash code.
+    watch_fifo = profile and case == "valid" and model is None and frame is None
+    if watch_fifo:
+        from collections import deque
+        from arm_handoff import check_alignment
+        from unicorn import UC_HOOK_MEM_WRITE
+        sector_bytes, word_bytes = 512, 4
+        stores = deque(maxlen=sector_bytes // word_bytes)
+
+        def observe_store(cpu, access, addr, size, value, data):
+            check_alignment(cpu, access, addr, size, value, data)
+            stores.append((addr - KERNEL, size, value))
+
+        cpu.hook_add(UC_HOOK_MEM_WRITE, observe_store, begin=KERNEL, end=KERNEL+sector_bytes-1)
     cpu.emu_start(BASE, 0, timeout=180_000_000)
+    if watch_fifo:
+        # Initialization precedes the FIFO transfer. Only the final writes
+        # can supply the signed image bytes.
+        first = release.unpack(image)[0][:sector_bytes]
+        assert list(stores) == [(off, word_bytes, struct.unpack_from("<I", first, off)[0])
+                                for off in range(0, sector_bytes, word_bytes)]
     incoming = cpu.mem_read(IN_TREE, len(tree))
     stack = cpu.mem_read(embedded - release.STACK, release.STACK)
     depth = len(stack.lstrip(bytes([release.STACK_FILL])))
