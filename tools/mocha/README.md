@@ -859,6 +859,34 @@ for built-in arguments. Compare `dt.bootargs.bytes` and Linux's early
 truncate the appended log setting. Include the ring's descriptor and
 record storage when comparing reserved memory.
 
+### Replay an existing USB kit alongside an installed plan
+
+Use the trusted files exported by `usb_plan.py`. Check their recorded
+SHA-256 values, including the public key. Keep the saved direct control
+and fallback. Rebuild only k0 in a separate checkout on the build host.
+
+```sh
+fixture="$PWD/out/usb-pair"
+make MODULES="handoff split fast-emmc" K0_PUBLIC_KEY="$fixture/public.raw" \
+    ZIMAGE="$fixture/APP/kernels/usb-test/zImage"
+python3 -B tests/integration/replay_app.py "$fixture" out/mocha/k0.bin out/replay.img
+```
+
+The script requests `/kernels/usb-test/boot-plan.bin` in the RAM image.
+It models success, a dirty volume and a missing test plan with valid
+neighbouring plans. It never writes to the tablet.
+
+Before installation, record hashes of existing plans and their kits.
+Use a fresh `/kernels/usb-test/` directory on APP. If one already exists,
+reuse it only after confirming an exact match. Copy only `zImage`,
+`initramfs.cpio.gz`, `board.dtb` and `kernel-manifest.bin` from the saved
+kit there, then put the fixture's `APP/kernels/boot-plan.bin` **inside
+the same test directory**. Never copy the whole fixture over APP.
+Verify all five hashes and recheck the installed files before unmounting.
+Use temporary RAM boots of the saved `control.img` and `out/replay.img`.
+Apply the USB checks above. The result identifies the plan by digest.
+The path comes from the RAM image.
+
 ### Manual kit selection
 
 Keep two temporary RAM images, one for each role. Choose a role at

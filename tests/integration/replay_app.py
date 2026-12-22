@@ -5,16 +5,28 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from kit_choice import extents
 import normal_boot
 from plan_boot import boot_result
 from probe_image import unpack
 from ram_pair import overlay, repack
 import release
+from usb_plan import KIT
+
+PLAN_PATH = KIT + "/boot-plan.bin"
+PLAN_MODE_OFFSET = 16
+WORKING_ONLY = 0
+ED25519_PUBLIC_BYTES = 32
+EMBEDDED, WORKING = 0, 1
+OK, UNAVAILABLE, NEEDS_RECOVERY = 0, 2, 10
+SUPERBLOCK, FEATURE_INCOMPAT, RECOVER = 1024, 96, 4
 
 
 def replay(fixture, binary, output):
+    if output.exists():
+        raise FileExistsError(output)
     app = fixture / "APP"
-    kit = app / "kernels/usb-test"
+    kit = app / KIT.lstrip("/")
     direct = (fixture / "control.img").read_bytes()
     kernel, initrd, tree = unpack(direct)
     for name, part in zip(("zImage", "initramfs.cpio.gz", "board.dtb"),
@@ -22,12 +34,14 @@ def replay(fixture, binary, output):
         if (kit / name).read_bytes() != part:
             raise ValueError(f"Different control and APP {name}")
     plan = (app / "kernels/boot-plan.bin").read_bytes()
-    expected = boot_result(plan, 1, 0, kernel, dev=True)
+    if plan[PLAN_MODE_OFFSET] != WORKING_ONLY:
+        raise ValueError("Expected a working-only fixture")
+    expected = boot_result(plan, WORKING, OK, kernel, dev=True)
     if expected != (fixture / "expected.k0br").read_bytes():
         raise ValueError("Unexpected working result")
     key = (fixture / "public.raw").read_bytes()
     payload = binary.read_bytes()
-    if len(key) != 32 or payload.count(key) != 1 or not payload.endswith(kernel):
+    if len(key) != ED25519_PUBLIC_BYTES or payload.count(key) != 1 or not payload.endswith(kernel):
         raise ValueError("Check K0_PUBLIC_KEY and ZIMAGE against the fixture")
     template = (fixture / "k0.img").read_bytes()
     _, fallback, incoming = unpack(template)
@@ -35,8 +49,7 @@ def replay(fixture, binary, output):
         raise ValueError("Expected a distinct fallback and a signed plan")
     # Keep both the plan and all its components in a single test directory.
     # No normal plan or sibling override needs to be touched on the device.
-    source = '/kernels/usb-test/boot-plan.bin'
-    incoming = overlay(incoming, f'k0,boot-source = "APP", "{source}";')
+    incoming = overlay(incoming, f'k0,boot-source = "APP", "{PLAN_PATH}";')
     image = repack(template, payload, incoming)
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
@@ -44,22 +57,33 @@ def replay(fixture, binary, output):
         pair.mkdir()
         (pair / "control.img").write_bytes(repack(template, kernel, incoming))
         (pair / "k0.img").write_bytes(image)
-        staged_plan = tmp / "root" / source.lstrip("/")
+        staged_plan = tmp / "root" / PLAN_PATH.lstrip("/")
         shutil.copytree(kit, staged_plan.parent)
         staged_plan.write_bytes(plan)
 
+        # A fallback to a conventional pathname would also authenticate.
+        siblings = [name + suffix for name in ("/kernels/plan.bin", "/kernels/boot-plan.bin")
+                    for suffix in ("", ".working")]
+        for name in siblings:
+            (tmp / "root" / name.lstrip("/")).write_bytes(plan)
+
         def check(volume, case, result):
-            normal_boot.exercise(tmp, pair, direct, volume, case, None,
-                                 split=True, full=True, result=result)
+            reads = normal_boot.exercise(tmp, pair, direct, volume, case, None,
+                                         split=True, full=True, result=result)
+            for name in siblings:
+                assert reads.isdisjoint(extents(tmp, name)), (case, name)
+            if case == "valid":
+                assert extents(tmp, PLAN_PATH) <= reads
 
         disk = release.make_volume(tmp)
         check(disk, "valid", expected)
-        disk[1024 + 96] |= 4  # EXT4_FEATURE_INCOMPAT_RECOVER
-        check(disk, "dirty", boot_result(None, 0, 10, kernel, dev=True))
+        disk[SUPERBLOCK + FEATURE_INCOMPAT] |= RECOVER
+        check(disk, "dirty", boot_result(None, EMBEDDED, NEEDS_RECOVERY, kernel, dev=True))
         staged_plan.unlink()
-        check(release.make_volume(tmp), "bad-plan", boot_result(None, 0, 2, kernel, dev=True))
+        check(release.make_volume(tmp), "missing-plan", boot_result(None, EMBEDDED, UNAVAILABLE, kernel, dev=True))
     with output.open("xb") as stream:
         stream.write(image)
+    print(sha256(plan).hexdigest(), PLAN_PATH)
     print(sha256(image).hexdigest(), output)
 
 
