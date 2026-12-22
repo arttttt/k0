@@ -8,6 +8,7 @@ mod barriers;
 #[path = "../../src/hardware/arch/arm32/cortex_a15.rs"]
 mod cortex_a15;
 #[path = "../../src/hardware/arch/arm32/cp15.rs"]
+#[expect(dead_code, reason = "The model does not qualify the L2 cache.")]
 mod cp15;
 #[path = "../../src/hardware/arch/arm32/dcache.rs"]
 mod dcache;

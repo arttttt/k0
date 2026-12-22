@@ -14,6 +14,7 @@ from unicorn.arm_const import (
     UC_CPU_ARM_CORTEX_A15,
 )
 
+from entry_cpu import PWRGATE_STATUS
 import logo
 from probe_image import sections
 import recovery
@@ -22,6 +23,9 @@ from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, USB_INITRD
 
 
 WATCHDOG_STOP = 8  # boot::Error::Watchdog in the ARM return ABI
+PROCESSOR_STOP = 10  # boot::Error::Processor
+# Two regions need one first level and up to four second levels.
+TABLE_BYTES, TABLE_ALIGNMENT = 0x4000 + 4 * 0x400, 0x4000
 
 
 def check_entry(payload):
@@ -140,7 +144,7 @@ def invalid_initrd(tree, case):
 
 def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
              result=None, fault_block=None, label="APP", display_case="live", model=None, keep_frame=False, profile=False,
-             ram_bench=False):
+             ram_bench=False, entry_cpu=None, caches="off", admitted=False):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     if marked or case == "valid":
@@ -164,6 +168,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         frame = full_screen(frame)
     address = PANEL_BASE if fullscreen else logo.ADDRESS
 
+    outside = entry_cpu.outside if entry_cpu is not None else lambda access: access
+
     def write(cpu, off, size, value, data):
         if frame is not None and display_case != "inactive" and off == 0x60c:
             assert head.active == head.logo
@@ -173,7 +179,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
                     head.reg[logo.CAR + 0x10] &= ~logo.DISP1
         card.write(cpu, off, size, value, data)
 
-    cpu.mmio_map(0x700b0000, 4096, card.read, None, write, None)
+    cpu.mmio_map(0x700b0000, 4096, outside(card.read), None, outside(write), None)
     if frame is not None:
         sctlr = (15, 0, 0, 1, 0, 0, 0)
         cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
@@ -188,12 +194,16 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
             cpu.mem_map(base, 4096, UC_PROT_READ)
         for base in (logo.DC, logo.CAR, logo.TIMER, logo.PMC, logo.MC):
             cpu.mmio_map(base, 0x4000 if base == logo.DC else 4096,
-                         head.read, base, head.write, base)
+                         outside(head.read), base, outside(head.write), base)
+        if entry_cpu is not None:
+            head.reg[logo.PMC + PWRGATE_STATUS] = entry_cpu.partitions
     else:
-        cpu.mmio_map(logo.TIMER, 4096, card.timer, None, None, None)
+        cpu.mmio_map(logo.TIMER, 4096, outside(card.timer), None, None, None)
         cpu.mem_map(logo.CAR, 4096)
-        if marked:
+        if marked or entry_cpu is not None:
             cpu.mem_map(logo.PMC, 4096)
+        if entry_cpu is not None:
+            cpu.mem_write(logo.PMC + PWRGATE_STATUS, struct.pack("<I", entry_cpu.partitions))
         cpu.mem_write(logo.CAR + 0x10, struct.pack("<I", 1 << 15))
         cpu.mem_write(logo.CAR + 0x164, struct.pack("<I", 14))
         if model is not None:
@@ -214,10 +224,18 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         cpu.mem_map(SCRATCH, logo.STAGING_END - SCRATCH)
     elif frame is not None:
         cpu.mem_map(address, len(frame))
+    if split and caches == "dcache" and admitted:
+        # The translation tables take the end of staging below a frame. After
+        # a refusal this memory stays unmapped, so taking it would fault.
+        top = address if frame is not None else logo.STAGING_END
+        tables = (top - TABLE_BYTES) & ~(TABLE_ALIGNMENT - 1)
+        cpu.mem_map(tables, top - tables)
     cpu.reg_write(UC_ARM_REG_R1, 0x1234)
     cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
     embedded = BASE + len(payload) - len(kernel)
     stop = BASE + payload.index(struct.pack("<II", 0xe320f003, 0xeafffffd), 0, 256)
+    if entry_cpu is not None:
+        entry_cpu.attach(cpu, payload[:embedded - BASE], BASE)
     cpu.ctl_exits_enabled(True)
     cpu.ctl_set_exits([embedded, KERNEL, stop])
     # Watch only the first destination sector. A global hook would also
@@ -242,6 +260,14 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         first = release.unpack(image)[0][:sector_bytes]
         assert list(stores) == [(off, word_bytes, struct.unpack_from("<I", first, off)[0])
                                 for off in range(0, sector_bytes, word_bytes)]
+    if entry_cpu is not None:
+        entry_cpu.check(cpu, caches, admitted, case == "valid")
+        if entry_cpu.stuck:
+            # The release is verified, but SCTLR still differs at the exit.
+            assert cpu.reg_read(UC_ARM_REG_PC) == stop
+            assert cpu.reg_read(UC_ARM_REG_R0) == PROCESSOR_STOP and card.commands
+            print(f"{case}: SCTLR not restored, no Linux entry")
+            return set()
     incoming = cpu.mem_read(IN_TREE, len(tree))
     stack = cpu.mem_read(embedded - release.STACK, release.STACK)
     depth = len(stack.lstrip(bytes([release.STACK_FILL])))
@@ -314,7 +340,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
                               release.PLATFORM, full=full, result=result, scanout=keep_frame, profile=profile,
                               scenario=model.name if profile and model else None,
-                              sample_source=len(kernel) if ram_bench else None)
+                              sample_source=len(kernel) if ram_bench else None,
+                              processor=entry_cpu.record(caches, admitted) if entry_cpu else None)
         if fullscreen:
             output = tmp / "out.dtb"
             if keep_frame:

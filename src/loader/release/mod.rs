@@ -7,8 +7,9 @@ use crate::{
     fs,
     storage::{ReadAt, ReadBlocks, gpt},
 };
-use sha2::{Digest, Sha256};
+use hash::{Portable, digest};
 
+pub mod hash;
 pub mod manifest;
 #[cfg(feature = "split")]
 pub mod plan;
@@ -129,24 +130,13 @@ impl ReadAt for Bytes<'_> {
     }
 }
 
-fn digest(bytes: &[u8], expired: impl Fn() -> bool) -> Option<[u8; 32]> {
-    let mut hash = Sha256::new();
-    for chunk in bytes.chunks(4096) {
-        hash.update(chunk);
-        if expired() {
-            return None;
-        }
-    }
-    Some(hash.finalize().into())
-}
-
 impl<'a> Download<'a> {
     pub fn prepare(
         self,
         reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
         expired: impl Fn() -> bool,
     ) -> Option<Prepared<'a>> {
-        let digest = digest(self.archive, expired)?;
+        let digest = digest(self.archive, &mut Portable, expired)?;
         if digest != self.expected {
             return None;
         }

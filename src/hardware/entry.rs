@@ -4,6 +4,9 @@ use k0::boot::{Error, Image, MemoryMap};
 use k0::config::request::{self, Handoff};
 use k0::formats::{fdt, zimage};
 
+#[cfg(any(feature = "logo", feature = "dcache"))]
+use super::window::highest_words;
+
 #[cfg(embedded_kernel)]
 #[used]
 #[unsafe(link_section = ".kernel")]
@@ -37,24 +40,77 @@ impl EntryMemory<'_> {
     }
 }
 
+/// Checked words at the end of staging, not taken yet. This value borrows the
+/// grant, so the check stays valid. Dropping it leaves the grant unchanged.
+#[cfg(any(feature = "logo", feature = "dcache"))]
+pub struct Tail<'g, 'a> {
+    window: &'g mut Range<u32>,
+    start: u32,
+    count: usize,
+    grant: core::marker::PhantomData<&'a mut [u32]>,
+}
+
+#[cfg(any(feature = "logo", feature = "dcache"))]
+impl<'a> Tail<'_, 'a> {
+    /// Shorten the grant. Every subsequent loan follows it, including archive
+    /// and fallback reads. Up to Linux the space is not returned.
+    fn take(self) -> &'a mut [core::mem::MaybeUninit<u32>] {
+        self.window.end = self.start;
+        // SAFETY: prepare excluded every live input. `highest_words` keeps
+        // the range inside the grant and aligned to words. The range has been
+        // removed from the grant before creating its only slice.
+        unsafe { slice::from_raw_parts_mut(self.start as *mut _, self.count) }
+    }
+
+    /// What the grant keeps after the words are taken. It can be empty.
+    #[cfg(feature = "dcache")]
+    pub fn remaining(&self) -> Range<u32> {
+        self.window.start..self.start
+    }
+
+    #[cfg(feature = "dcache")]
+    pub fn take_zeroed(self) -> &'a mut [u32] {
+        let words = self.take();
+        words.fill(core::mem::MaybeUninit::new(0));
+        // SAFETY: every word was just written.
+        unsafe { words.assume_init_mut() }
+    }
+}
+
+#[cfg(any(feature = "logo", feature = "dcache"))]
+impl<'a> EntryMemory<'a> {
+    /// Find the highest aligned words of staging without taking them.
+    pub fn tail(&mut self, count: usize, alignment: u32) -> Option<Tail<'_, 'a>> {
+        let window = self.free.as_mut()?;
+        let start = highest_words(window, count, alignment)?;
+        Some(Tail {
+            window,
+            start,
+            count,
+            grant: core::marker::PhantomData,
+        })
+    }
+}
+
+#[cfg(feature = "dcache")]
+impl<'a> EntryMemory<'a> {
+    /// k0 itself with its private stack, without the embedded kernel.
+    pub fn program(&self) -> Range<u32> {
+        self.image.start..self.embedded.as_ptr().addr() as u32
+    }
+}
+
 #[cfg(feature = "logo")]
 impl<'a> EntryMemory<'a> {
-    /// Carve a frame out of the high end of staging. The shortened grant
-    /// follows every subsequent loan, including archive and fallback reads.
+    /// Carve a frame out of the high end of staging.
     pub fn scanout_words(&mut self, count: u32, fill: u32) -> Option<&'a mut [u32]> {
-        use core::mem::MaybeUninit;
-        let window = self.free.as_mut()?;
-        let bytes = count.checked_mul(size_of::<u32>() as u32)?;
-        let start = window.end.checked_sub(bytes)?;
-        if count == 0 || start < window.start || !start.is_multiple_of(256) {
+        let end = self.free.as_ref()?.end;
+        let frame = self.tail(count as usize, 256)?;
+        // A frame ends exactly at the end of staging.
+        if end - frame.start != count * size_of::<u32>() as u32 {
             return None;
         }
-        window.end = start;
-        // SAFETY: prepare excluded every live input. This aligned range
-        // has been removed from the grant before creating its only slice.
-        let words =
-            unsafe { slice::from_raw_parts_mut(start as *mut MaybeUninit<u32>, count as usize) };
-        super::arch::fill_words(words, fill)
+        super::arch::fill_words(frame.take(), fill)
     }
 }
 
@@ -178,6 +234,12 @@ impl<'a> Firmware<'a> {
     /// covering its declared length and exclusive peripheral access until handoff.
     /// Outside the live inputs the supplied staging window must be
     /// exclusively owned, writable RAM, smaller than isize::MAX.
+    ///
+    /// With the `icache` feature the firmware has also left no modified cache
+    /// line that is older than memory. Clean lines may be stale. No cache
+    /// beyond the CPU's own is on and no hypervisor traps CP15. The 4 KiB
+    /// after the image tolerate speculative reads. From the entry on, neither
+    /// the AVP nor any DMA master writes to the image or to staging.
     pub(super) unsafe fn new(
         image: &'a Image,
         kernel: u32,

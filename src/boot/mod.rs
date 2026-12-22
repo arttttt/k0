@@ -23,6 +23,8 @@ pub enum Error {
     Recovery,
     Watchdog,
     PowerBus,
+    /// A CPU control register differs from its value at entry.
+    Processor,
 }
 
 /// Passed by the architecture entry code.

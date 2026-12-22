@@ -9,6 +9,8 @@ mod cortex_a15;
 mod dcache;
 #[path = "../src/hardware/arch/arm32/icache.rs"]
 mod icache;
+#[path = "../src/hardware/arch/arm32/qualified.rs"]
+mod qualified;
 #[path = "../src/hardware/arch/arm32/registers.rs"]
 mod registers;
 #[path = "../src/hardware/arch/arm32/span.rs"]

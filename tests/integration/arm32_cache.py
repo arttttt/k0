@@ -28,24 +28,26 @@ TTBR0, TTBCR, DACR = (15, 0, 0, 2, 0, 0, 0), (15, 0, 0, 2, 0, 0, 2), (15, 0, 0, 
 M_BIT, C_BIT, Z_BIT, I_BIT, TRE_BIT = 1 << 0, 1 << 2, 1 << 11, 1 << 12, 1 << 28
 LONG_DESCRIPTORS = 1 << 31
 INHERITED = 0x10c5007a  # SCTLR read on one Mocha before k0 changes anything.
-SUPERVISOR, USER = 0xd3, 0xd0  # IRQ and FIQ masked.
+SUPERVISOR, USER, SYSTEM = 0xd3, 0xd0, 0xdf  # IRQ and FIQ masked.
 (REFUSED, COMPLETED, NOT_ENABLED, NOT_RESTORED, SHARED_GRANULE, BAD_STATE, _,
  BAD_TABLES) = range(8)
 OPERATIONS = (ICACHE, CLEAN_INVALIDATE, DEVICE_WRITE, PUBLISH_CODE, CLEAN_INVALIDATE_ALL,
               DATA_CACHE) = range(6)
 PARKED = "parked"  # The CPU waits forever inside the transition.
-SMP = 1 << 6
+SMP, NS_SMP = 1 << 6, 1 << 18
+R2P4, R3P3 = 0x412fc0f4, 0x413fc0f3
 
 # ARM encodings with the transfer register in bits 15:12 cleared.
 RT_MASK = 0xf << 12
 CP15_MASK, CP15 = 0x0f000f10, 0x0e000f10
 DSB_SY, ISB_SY, WFE = 0xf57ff04f, 0xf57ff06f, 0xe320f002
-SCTLR_WRITE, CSSELR_WRITE = 0xee010f10, 0xee400f10
+SCTLR_WRITE, CSSELR_WRITE, ACTLR_WRITE = 0xee010f10, 0xee400f10, 0xee010f30
 CCSIDR_READ, CSSELR_READ = 0xee300f10, 0xee500f10
 IGNORED_OPERAND = {0xee070f15: "iciallu", 0xee070fd5: "bpiall", 0xee080f17: "tlbiall"}
 OPERAND = {0xee070f3e: "dccimvac", 0xee070f5e: "dccisw",
            0xee020f10: "ttbr0", 0xee020f50: "ttbcr", 0xee030f10: "dacr"}
 SYNCHRONIZE = ["dsb", "iciallu", "bpiall", "dsb", "isb"]
+SET_SMP = ["dsb", ("actlr", SMP), "isb", "dsb"]
 
 DATA_OR_UNIFIED = (2, 3, 4)
 STALE_SELECTOR = 5  # An inherited CSSELR value: level 3, instruction cache.
@@ -68,7 +70,10 @@ class State:
     """Registers read by the firmware. Defaults describe a Cortex-A15."""
     sctlr: int = INHERITED
     cpsr: int = SUPERVISOR
+    midr: int = R3P3
     actlr: int = SMP
+    nsacr: int = 0
+    smp_sticks: bool = True
     levels: tuple = (Level(3, 256, 2, 64), Level(4, 2048, 16, 64))
     coherency: int = 2
     # Written SCTLR values that take effect as another value.
@@ -123,7 +128,7 @@ def run(model, operation, state, start=0, size=1):
                        (UC_ARM_REG_R3, size), (UC_ARM_REG_SP, STACK), (UC_ARM_REG_LR, END)):
         cpu.reg_write(reg, value)
     steps, words, accesses, parked = [], {}, [], False
-    selector = STALE_SELECTOR
+    selector, actlr = STALE_SELECTOR, state.actlr
 
     def ccsidr():
         assert steps[-1] == "isb", "CSSELR change was not synchronized"
@@ -132,13 +137,15 @@ def run(model, operation, state, start=0, size=1):
         return state.levels[level].ccsidr()
 
     # The CPU model has fixed values. Supply the tested ones.
-    supplied = {0xee110f30: lambda: state.actlr, 0xee300f30: state.clidr,
+    supplied = {0xee100f10: lambda: state.midr, 0xee110f30: lambda: actlr,
+                0xee110f51: lambda: state.nsacr, 0xee390f50: lambda: 0x03801402,
+                0xee300f30: state.clidr,
                 CCSIDR_READ: ccsidr, CSSELR_READ: lambda: selector}
-    # MIDR, CTR, SCTLR, TTBR0, TTBCR, DACR
-    passed = {0xee100f10, 0xee100f30, 0xee110f10, 0xee120f10, 0xee120f50, 0xee130f10}
+    # CTR, SCTLR, TTBR0, TTBCR, DACR
+    passed = {0xee100f30, 0xee110f10, 0xee120f10, 0xee120f50, 0xee130f10}
 
     def instruction(machine, address, length, _):
-        nonlocal selector, parked
+        nonlocal selector, actlr, parked
         word = words.get(address)
         if word is None:
             word, = struct.unpack("<I", machine.mem_read(address, 4))
@@ -167,6 +174,11 @@ def run(model, operation, state, start=0, size=1):
             if value in state.effective:
                 machine.reg_write(UC_ARM_REG_CP_REG, (*SCTLR, state.effective[value]))
                 skip = True
+        elif code == ACTLR_WRITE:
+            steps.append(("actlr", machine.reg_read(register)))
+            if state.smp_sticks:
+                actlr = machine.reg_read(register)
+            skip = True
         elif code == CSSELR_WRITE:
             selector = machine.reg_read(register)
             skip = True
@@ -217,8 +229,23 @@ def check_icache(model):
 def check_refusals(model):
     """An unsupported CPU state must not see any maintenance or write."""
     for operation in OPERATIONS:
-        for state in (State(cpsr=USER), State(actlr=0), State(sctlr=INHERITED | Z_BIT)):
+        for state in (State(cpsr=USER), State(cpsr=SYSTEM), State(sctlr=INHERITED | Z_BIT),
+                      State(actlr=0), State(actlr=0, nsacr=NS_SMP, midr=R2P4),
+                      State(actlr=0, nsacr=NS_SMP, sctlr=INHERITED | I_BIT)):
             assert run(model, operation, state) == (REFUSED, [], state.sctlr)
+
+
+def check_coherency(model):
+    """SMP is set before any maintenance and is not cleared afterwards."""
+    for operation in OPERATIONS:
+        start, size = (TABLES, TABLES_SIZE) if operation == DATA_CACHE else (0x80000000, 64)
+        ready = run(model, operation, State(), start, size)
+        assert ready[0] == COMPLETED
+        missing = State(actlr=0, nsacr=NS_SMP)
+        assert run(model, operation, missing, start, size) == (ready[0], SET_SMP + ready[1], ready[2])
+        # A write that does not read back ends in a refusal.
+        missing.smp_sticks = False
+        assert run(model, operation, missing, start, size) == (REFUSED, SET_SMP, INHERITED)
 
 
 def check_addresses(model):
@@ -316,6 +343,7 @@ def check(tmp):
     model = link_model(tmp, Path(__file__).with_suffix(".rs"), "exercise_cache")
     check_icache(model)
     check_refusals(model)
+    check_coherency(model)
     check_addresses(model)
     check_hierarchy(model)
     check_data_cache(model)

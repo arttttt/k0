@@ -1,7 +1,7 @@
 //! Privileged CP15 operations of the executing ARMv7-A CPU.
 use super::{
     barriers::Barriers,
-    cortex_a15::{self, Actlr, Midr},
+    cortex_a15::{self, Actlr, Admission, Midr, Nsacr},
     dcache::{self, DeviceBuffer, LineMaintenance, SharedGranule},
     icache::{self, Invalidate, Restoration, Switch},
     registers::{CacheState, CacheType, Cpsr, Sctlr},
@@ -23,25 +23,100 @@ pub fn system_control() -> Sctlr {
     Sctlr(value)
 }
 
+/// Registers of the executing Cortex-A15.
+#[derive(Clone, Copy)]
+pub struct Processor {
+    pub midr: Midr,
+    pub actlr: Actlr,
+    pub nsacr: Nsacr,
+    pub l2ctlr: u32,
+}
+
+/// Identify the CPU without writing a register.
+///
+/// The mode check needs no privilege and precedes any CP15 access. The other
+/// registers are read only on the processor that defines them. Its PL1 modes
+/// may read all three in either security state.
+pub fn processor() -> Option<Processor> {
+    let cpsr: u32;
+    // SAFETY: reading the mode has no side effects at any privilege.
+    unsafe {
+        asm!("mrs {}, cpsr", out(reg) cpsr, options(nomem, nostack, preserves_flags));
+    }
+    if !Cpsr(cpsr).is_supervisor() {
+        return None;
+    }
+    let midr: u32;
+    // SAFETY: the mode is PL1. The read has no side effects.
+    unsafe {
+        asm!("mrc p15, 0, {}, c0, c0, 0", out(reg) midr,
+            options(nomem, nostack, preserves_flags));
+    }
+    let midr = Midr(midr);
+    if !midr.is_cortex_a15() {
+        return None;
+    }
+    let (actlr, nsacr, l2ctlr): (u32, u32, u32);
+    // SAFETY: this part has the registers. The reads have no side effects.
+    unsafe {
+        asm!(
+            "mrc p15, 0, {actlr}, c1, c0, 1",
+            "mrc p15, 0, {nsacr}, c1, c1, 2",
+            "mrc p15, 1, {l2ctlr}, c9, c0, 2",
+            actlr = out(reg) actlr,
+            nsacr = out(reg) nsacr,
+            l2ctlr = out(reg) l2ctlr,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    Some(Processor {
+        midr,
+        actlr: Actlr(actlr),
+        nsacr: Nsacr(nsacr),
+        l2ctlr,
+    })
+}
+
+impl Processor {
+    fn admission(&self) -> Admission {
+        cortex_a15::admit(self.midr, self.actlr, self.nsacr, system_control())
+    }
+
+    /// Whether [`Cpu::take`] would find all conditions met, without a write.
+    pub fn permits_caches(&self) -> bool {
+        self.admission() != Admission::Refused
+    }
+
+    /// Whether the inherited registers allow [`Cpu::with_data_cache`].
+    pub fn permits_translation(&self) -> bool {
+        // SAFETY: this value exists only if the CPU is in a PL1 mode.
+        let inherited = unsafe { Inherited::read() };
+        translation::permits(inherited.sctlr, inherited.ttbcr)
+    }
+}
+
 /// Exclusive control of this CPU's cache state. It cannot be copied.
 pub struct Cpu(());
 
 impl Cpu {
-    /// Refuse a mode whose execution SCTLR does not control. That check
-    /// needs no privilege and precedes any CP15 access. Then refuse a
-    /// processor whose own rules forbid cache maintenance in its present
-    /// state. Neither check writes a register.
+    /// Refuse an unknown processor or mode, or a state in which cache
+    /// maintenance is forbidden. A refusal writes no register.
+    ///
+    /// If only ACTLR.SMP is missing, set it once and for all. It stays set
+    /// after this value is dropped, because only a power-down sequence may
+    /// clear it. Linux sets it as well.
     ///
     /// # Safety
     /// Until the value is dropped:
     /// - The caller is the only owner of this CPU's cache controls.
     ///   Interrupts are masked, no other CPU runs this code and no
     ///   hypervisor traps these registers.
-    /// - For all executed instructions, including those of this image, no
-    ///   line of a unified cache differs from memory. Instruction cache
-    ///   invalidation does not reach such a line, and enabling the cache can
-    ///   expose it to fetches. Code stored with the data cache on meets this
-    ///   condition after [`Self::publish_code`].
+    /// - While the instruction cache is on, no line of a unified cache
+    ///   differs from memory for any executed instruction, including those of
+    ///   this image. Instruction cache invalidation does not reach such a
+    ///   line. Clean lines meet this condition after
+    ///   [`Self::clean_invalidate_all`], and code stored with the data cache
+    ///   on after [`Self::publish_code`].
     /// - Over other bytes, such as the stack, a modified line may only be
     ///   newer than memory, as left by this CPU's own stores with the data
     ///   cache on. An older one can overwrite live data at any eviction, and
@@ -53,24 +128,16 @@ impl Cpu {
     ///   (ARM DDI 0406C.d, B3.2.3). Refusing branch prediction in this state
     ///   keeps Cortex-A15 within that limit.
     pub unsafe fn take() -> Option<Self> {
-        let cpsr: u32;
-        // SAFETY: reading the mode has no side effects at any privilege.
-        unsafe {
-            asm!("mrs {}, cpsr", out(reg) cpsr, options(nomem, nostack, preserves_flags));
-        }
-        if !Cpsr(cpsr).uses_sctlr() {
-            return None;
-        }
-        let (midr, actlr): (u32, u32);
-        // SAFETY: the mode is PL1. Both reads have no side effects.
-        unsafe {
-            asm!("mrc p15, 0, {}, c0, c0, 0", out(reg) midr,
-                options(nomem, nostack, preserves_flags));
-            asm!("mrc p15, 0, {}, c1, c0, 1", out(reg) actlr,
-                options(nomem, nostack, preserves_flags));
-        }
-        cortex_a15::permits_maintenance(Midr(midr), Actlr(actlr), system_control())
-            .then_some(Self(()))
+        let cpu = processor()?;
+        let ready = match cpu.admission() {
+            Admission::Refused => false,
+            Admission::Ready => true,
+            Admission::NeedsSmp => {
+                // SAFETY: this is an r3 with the MMU and caches off.
+                unsafe { set_smp(cpu.actlr) }
+            }
+        };
+        ready.then_some(Self(()))
     }
 
     /// See [`icache::with_enabled`].
@@ -154,18 +221,20 @@ impl Cpu {
     /// # Safety
     /// - The contract of [`Self::clean_invalidate_all`] applies on entry.
     /// - Memory is at the same physical address as without the MMU.
-    /// - The regions describe their memory truthfully. They include the whole
-    ///   image, the whole stack and everything else that `run` accesses. Only
-    ///   the current code and stack addresses are checked. Memory with side
-    ///   effects or an unknown owner is not described as cacheable.
+    /// - The regions describe their memory truthfully. They include the
+    ///   program with its constants, the whole stack and everything else that
+    ///   `run` accesses. Only the current code and stack addresses are
+    ///   checked. Memory with side effects or an unknown owner is not
+    ///   described as cacheable.
     /// - A device accesses write-back memory only under the contracts of
     ///   [`Self::clean_invalidate`] and [`Self::give_to_device`].
     /// - For uncached memory, a DSB separates stores to a buffer from the
     ///   register write that starts the device, and the register read that
     ///   confirms completion from loads of the result. Without the MMU these
     ///   accesses were ordered, but normal memory is not.
-    /// - Firmware has configured L2CTLR, with ECC enabled if the L2 cache has
-    ///   it (Cortex-A15 TRM, 7.2.3). This code neither checks nor changes it.
+    /// - L2CTLR has the RAM latency that the SoC needs. If the caches have
+    ///   ECC, it is enabled there (Cortex-A15 TRM, 7.2.3). This code neither
+    ///   checks nor changes the register.
     /// - `run` does not start another program. Exceptions stay masked. A
     ///   fault has no handler.
     /// - After an unconfirmed restoration the caller does not start another
@@ -206,6 +275,31 @@ impl Cpu {
         let restored = system_control() == inherited.sctlr;
         Ok((result, Restoration::new(restored)))
     }
+}
+
+/// Set ACTLR.SMP and report whether the register shows exactly that change.
+///
+/// # Safety
+/// The CPU is a Cortex-A15 r3 in a PL1 mode with the MMU and all
+/// caches off.
+unsafe fn set_smp(inherited: Actlr) -> bool {
+    let wanted = inherited.with_smp();
+    let left: u32;
+    // SAFETY: every other field is written with its present value. The bit
+    // only lets this CPU take part in coherency.
+    unsafe {
+        asm!(
+            "dsb sy",
+            "mcr p15, 0, {wanted}, c1, c0, 1",
+            "isb sy",
+            "dsb sy",
+            "mrc p15, 0, {left}, c1, c0, 1",
+            wanted = in(reg) wanted.0,
+            left = out(reg) left,
+            options(nostack, preserves_flags)
+        );
+    }
+    Actlr(left) == wanted
 }
 
 /// Access to maintenance by address. Only the unsafe methods above create it,

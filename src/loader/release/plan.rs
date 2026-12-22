@@ -146,7 +146,7 @@ fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Opt
     };
     Some(Plan {
         generation,
-        digest: super::digest(bytes, || false)?,
+        digest: super::digest(bytes, &mut super::Portable, || false)?,
         working,
         mode,
         partition: label,

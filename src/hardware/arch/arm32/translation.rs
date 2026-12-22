@@ -17,6 +17,15 @@ const SECOND_LEVEL_WORDS: usize = 256;
 /// Size and alignment of a second level.
 const SECOND_LEVEL_BYTES: u32 = 1 << 10;
 
+/// Alignment of the memory for [`build`].
+pub const TABLES_ALIGNMENT: u32 = FIRST_LEVEL_BYTES;
+
+/// Words that are enough for any map of this many regions. Each region covers
+/// at most two sections only in part.
+pub const fn table_words(regions: usize) -> usize {
+    FIRST_LEVEL_WORDS + 2 * regions * SECOND_LEVEL_WORDS
+}
+
 const FAULT: u32 = 0;
 const TABLE: u32 = 0b01;
 const SECTION_OR_PAGE: u32 = 0b10;
@@ -121,6 +130,11 @@ impl Error {
     }
 }
 
+/// Whether the inherited registers allow a transition at all.
+pub fn permits(sctlr: Sctlr, ttbcr: Ttbcr) -> bool {
+    sctlr.permits_activation() && !ttbcr.long_descriptors()
+}
+
 /// Check everything that does not depend on the tables. `code` and `stack`
 /// are single addresses in use during the transition. The caller guarantees
 /// the full extent of both.
@@ -131,7 +145,7 @@ pub fn admit(
     code: u32,
     stack: u32,
 ) -> Result<(), Error> {
-    if !sctlr.permits_activation() || ttbcr.long_descriptors() {
+    if !permits(sctlr, ttbcr) {
         return Err(Error::State);
     }
     let memory = |address| {

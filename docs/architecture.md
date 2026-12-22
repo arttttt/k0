@@ -19,9 +19,11 @@ order in which the boot code runs.
 binary
   board             → hardware public API, library
   hardware/arch     → board::{start, Destination, MEMORY, RESERVED},
-                      hardware/entry, boot
+                      hardware/entry, boot, hardware/soc::SoleCpu (icache)
   hardware/entry    → boot, formats::{fdt, zimage}, config::request, boot::buffers (stage),
-                      hardware/arch::fill_words (logo)
+                      hardware/arch::fill_words (logo),
+                      hardware/window (logo, dcache)
+  hardware/window   → core
   arm32::{registers, barriers} → core
   arm32::cortex_a15 → arm32::registers
   arm32::icache     → arm32::{barriers, registers}
@@ -31,6 +33,10 @@ binary
   arm32::transition → arm32::registers
   arm32::cp15       → arm32::{barriers, cortex_a15, dcache, icache, registers,
                        span, transition, translation}
+  arm32::qualified  → arm32::cortex_a15
+  arm32::cached_hash → arm32::{cp15, icache, qualified, registers, span, translation},
+                       hardware/entry, hardware/soc::SoleCpu,
+                       loader::release::hash
   hardware/soc      → hardware/entry, driver interfaces, formats::fdt
 
 library
@@ -53,6 +59,7 @@ library
                       formats::{zip, android, fdt, zimage}
   loader::release   → boot::buffers, loader::stage, config::source, storage, fs, sha2,
                       formats::{zip, android}, loader::release::manifest
+    hash            → sha2
     manifest        → boot, ed25519-dalek, base64ct
     split           → boot, formats::fdt, loader::release, loader::release::manifest, loader::stage,
                       boot::buffers, storage, config::source, fs, ed25519-dalek
@@ -442,8 +449,79 @@ Use register models and hardware tests for those assumptions.
 
 ## CPU cache control
 
-No boot path calls the cache and MMU modules yet. k0 still runs with the
-state it inherits, and the linker keeps none of this code without a caller.
+k0 runs with the caches and the MMU as it inherits them, which on Mocha means
+off. Two optional modules change that for one operation, the SHA-256 of the
+sections of a signed kit. Neither is part of a board configuration.
+
+| Module | While hashing |
+| --- | --- |
+| none | Inherited state. No cache register is written. |
+| `icache` | Instruction cache on. Data accesses stay uncached. |
+| `dcache`, selects `icache` | Instruction cache, data cache and MMU on. |
+
+### Hashing scopes
+
+The library owns the digest. It hands a [`Step`](../src/loader/release/hash.rs)
+with the hash state and the next bytes to a `HashEngine`. An engine can limit
+the step and choose when it runs. It cannot see the state, skip bytes or
+create the `Done` value that it must return. `Portable` runs 4 KiB steps in
+the inherited state and is the only engine without the modules.
+
+[`CachedHash`](../src/hardware/arch/arm32/cached_hash.rs) runs one step of up
+to 512 KiB with the caches on and restores SCTLR before it returns. The scope
+contains no device access, no timer and no code from its caller. The storage
+deadline is checked between the steps. At the 0.9 MB/s measured without caches
+a step takes 0.6 s, less than the 2 s that the session keeps for its cleanup.
+
+With `dcache` the map has two regions, the k0 image with its stack and the
+pages of the current step. Everything else faults, including the framebuffer,
+device registers, the embedded kernel beyond the last page of the stack, and
+the rest of staging. The tables are taken from the end of staging, below a
+frame, and are not returned before Linux.
+
+| Condition | Checked by | If it fails |
+| --- | --- | --- |
+| Signed plan requested | Board | Inherited state |
+| Only the boot CPU has power | SoC adapter, once per entry | Inherited state |
+| SVC mode, then the exact processor revision | MIDR | Inherited state |
+| ACTLR.SMP as the qualified firmware leaves it | ACTLR | Inherited state |
+| SMP writable, M, C, I and Z clear | NSACR, SCTLR | Inherited state |
+| L2 data RAM latency | L2CTLR | Inherited state |
+| WXN, EE and TTBCR.EAE clear, room for the tables (`dcache`) | SCTLR, TTBCR, entry memory | Inherited state |
+| No modified line older than memory | Not readable. The port qualifies the firmware. | Do not build the module |
+| No write by the AVP or a DMA master to the image or staging | Not checked. The port accepts it for a named entry and states the evidence. | Do not build the module |
+
+A port qualifies an entry by naming its firmware and start method. It lists
+what the firmware code shows and what it only assumes. For Mocha see
+[Caches during verification](mocha.md#caches-during-verification).
+
+All checks precede the first register write. This includes the room for the
+tables and for at least one input beside them. The write sets ACTLR.SMP. The
+table memory is taken only after the bit has read back as set, so no refusal
+shortens staging.
+
+A failure after admission ends the use of the caches for this boot. If the
+step has not run, `Portable` takes it. No byte is hashed twice. At its end
+`board_main` compares SCTLR with the value at entry. If they differ, k0 stops
+with `Processor` (10) and starts neither Linux. This one comparison covers a
+failed enable, a failed restoration and every return path. A requested
+recovery reset still happens, since it does not enter Linux.
+
+Every completed scope leaves no old line of the new kernel, whose components
+are copied before they are hashed. The order at its end depends on the module:
+
+- `icache` clears SCTLR.I, issues ICIALLU and BPIALL and then walks all
+  levels. The walk removes the lines that fetches left in L2. It cannot
+  refill the instruction cache, because fetches are non-cacheable by then.
+- `dcache` does the same up to BPIALL, clears C, walks all levels, clears M
+  and issues ICIALLU and BPIALL again. The last pair also drops what was
+  fetched under the translation of the scope.
+
+After either order I, C and M are clear, so nothing fills a cache before the
+next scope or the jump. The entry stub repeats ICIALLU before the jump. It
+issues no BPIALL, because Z is clear on this path and k0 never sets it.
+
+### Modules
 
 [`icache`](../src/hardware/arch/arm32/icache.rs) and
 [`dcache`](../src/hardware/arch/arm32/dcache.rs) own the order of operations
@@ -458,17 +536,17 @@ holds the sequences during which data memory must not be accessed.
 One `Cpu` value owns the cache state of the executing CPU. `Cpu::take`
 creates it once the caller accepts these conditions:
 
-- The CPU runs in a PL1 mode other than Monitor. Hyp mode uses HSCTLR.
-- The processor is a Cortex-A15 with ACTLR.SMP set. Branch prediction is
-  off if the MMU is off. Otherwise old branch targets can steer fetches to
-  any address, including registers with read side effects (erratum 784420).
-  The code never writes ACTLR and does not read NSACR. If a check fails,
-  `take` returns nothing and the caller continues without cache control.
-  The value of ACTLR.SMP on Mocha has not been measured.
+- The CPU runs in SVC mode, as a Linux handoff without Hyp mode requires.
+- The processor is a Cortex-A15. Branch prediction is off if the MMU is off.
+  Otherwise old branch targets can steer fetches to any address, including
+  registers with read side effects (erratum 784420).
+- ACTLR.SMP is set, or `take` can set it. The processor requires it before
+  any cache is enabled or maintained.
 - Interrupts are masked, no other CPU runs k0 and no hypervisor traps
   the registers.
-- No line of a unified cache differs from memory for any executed
-  instruction, including those of the k0 image. Code stored with the data
+- While SCTLR.I is set, no line of a unified cache differs from memory for
+  any executed instruction, including those of the k0 image. A full walk
+  removes stale clean lines before. Code stored with the data
   cache on needs `publish_code` before it runs. ICIALLU stops at the point
   of unification. With SCTLR.I clear, fetches are non-cacheable. Setting it
   could expose an old L2 line that they had bypassed.
@@ -539,6 +617,22 @@ call is therefore no substitute. The integration must show that the firmware
 left no modified lines over any memory it or k0 wrote with the caches off,
 including the image and stack.
 
+### ACTLR.SMP stays set
+
+This is the one register that k0 does not return to its inherited value.
+Firmware can clear SMP before it enters k0. `take` then sets it once, before
+any cache operation, and changes no other bit.
+
+- NSACR.NS_SMP must be set. Without it, Non-secure writes are ignored.
+- The MMU and all caches must be off, as the TRM requires for this write.
+- The processor must be an r3. On r2 the write can have no effect although it
+  reads back (erratum 799270). The notice excludes r3.
+- If the bit does not read back, `take` returns nothing.
+
+The same notice names a power-down sequence as the only occasion to clear the
+bit. k0 has none, so SMP stays set for either Linux. Linux itself sets it only
+if it finds it clear.
+
 ### Data cache with the MMU
 
 The data cache needs a memory map, because without the MMU every data access
@@ -566,7 +660,7 @@ write.
 
 | Inherited state | Behavior |
 | --- | --- |
-| Hyp, Monitor or User mode | `Cpu::take` returns nothing. |
+| Any mode but SVC | `Cpu::take` returns nothing. |
 | M or C set, EE or WXN set, TTBCR.EAE set | Refused without a write. |
 | TRE set, as on Mocha | Cleared before the TLB invalidation, set again at the end. |
 | AFE set | Kept. The access flag of every entry is set. |
@@ -606,17 +700,18 @@ barriers for their ranges.
 
 Firmware must have configured L2CTLR before this scope. Cortex-A15 requires
 ECC, if present, to be enabled there before C is set, and ignores Non-secure
-writes to the register. k0 neither checks nor changes it. An external cache beyond
+writes to the register. The scope does not check it. `CachedHash` compares
+the latency field with the value of the SoC adapter. An external cache beyond
 the level of coherency is not maintained and must be off or absent.
 
-The future composition point is the owner of the board memory map, after
-`Cpu::take` and before large reads. The framebuffer needs `Uncached`, or
-`clean_invalidate` before each scanout. Before the kernel starts, the loaded
-image needs `publish_code` and the scope must have ended.
+A wider scope would have to describe more memory. The framebuffer needs
+`Uncached`, or `clean_invalidate` before each scanout. Before the kernel
+starts, a loaded image needs `publish_code` and the scope must have ended.
 
 ### Tests and references
 
 The [host model](../tests/arm32.rs) checks order, ranges and preserved bits.
+[Another host test](../tests/entry_window.rs) checks the room for the tables.
 The [ARM test](../tests/integration/arm32_cache.py) executes the real
 instructions, decodes them and compares every set/way operand with the
 architectural format for several geometries. It also runs a closure through
@@ -634,7 +729,7 @@ python3 -B tests/integration/arm32_cache.py
   descriptors, B3.10.2 for control register changes and B4.2.1 for the
   set/way format.
 - [Cortex-A15 TRM](https://developer.arm.com/documentation/ddi0438/i),
-  4.3.28 for ACTLR, 6.3 for the instruction cache, 6.4.3 for accesses with C
+  4.3.28 for ACTLR, 4.3.31 for NSACR, 4.3.48 for L2CTLR, 6.3 for the instruction cache, 6.4.3 for accesses with C
   clear and 7.2.3 for L2.
 - Cortex-A15 errata notices
   [r2](https://documentation-service.arm.com/static/5fb64a3bd77dd807b9a80852) and

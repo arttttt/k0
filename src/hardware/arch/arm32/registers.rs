@@ -13,20 +13,13 @@ pub struct Cpsr(pub u32);
 
 impl Cpsr {
     const MODE_MASK: u32 = 0x1f;
-    const FIQ: u32 = 0x11;
-    const IRQ: u32 = 0x12;
     const SUPERVISOR: u32 = 0x13;
-    const ABORT: u32 = 0x17;
-    const UNDEFINED: u32 = 0x1b;
-    const SYSTEM: u32 = 0x1f;
 
-    /// SCTLR governs its own execution only in these modes. Hyp mode obeys
-    /// HSCTLR. Monitor mode can address the bank of the other security state.
-    pub fn uses_sctlr(self) -> bool {
-        matches!(
-            self.0 & Self::MODE_MASK,
-            Self::FIQ | Self::IRQ | Self::SUPERVISOR | Self::ABORT | Self::UNDEFINED | Self::SYSTEM
-        )
+    /// The mode of a Linux handoff without virtualization. SCTLR governs its
+    /// execution. Hyp mode obeys HSCTLR, and Monitor mode can address the bank
+    /// of the other security state.
+    pub fn is_supervisor(self) -> bool {
+        self.0 & Self::MODE_MASK == Self::SUPERVISOR
     }
 }
 
@@ -59,6 +52,11 @@ impl Sctlr {
     /// Whether the MMU and data cache are both on.
     pub fn active(self) -> bool {
         self.0 & Self::ACTIVE == Self::ACTIVE
+    }
+
+    /// Whether the MMU and data cache are both off.
+    pub fn inactive(self) -> bool {
+        self.0 & Self::ACTIVE == 0
     }
 
     /// Whether the MMU and data cache can be turned on from this state. TRE

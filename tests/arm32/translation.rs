@@ -5,7 +5,7 @@ use crate::{
     translation::{
         Error,
         Memory::{self, Code, Data, Registers, Uncached},
-        Region, admit, build,
+        Region, TABLES_ALIGNMENT, admit, build, table_words,
     },
 };
 
@@ -223,4 +223,33 @@ fn a_failed_activation_reports_what_is_left() {
     ] {
         assert_eq!(Error::after_failure(left, inherited), error);
     }
+}
+
+#[test]
+fn the_advertised_size_fits_the_worst_map() {
+    // Two regions that each cover two sections only in part.
+    let regions = [
+        region(MIB - PAGE, 2 * PAGE, Code),
+        region(5 * MIB - PAGE, 2 * PAGE, Data),
+    ];
+    assert!(TABLES.is_multiple_of(TABLES_ALIGNMENT));
+    let mut words = vec![u32::MAX; table_words(regions.len())];
+    assert_eq!(build(&mut words, TABLES, &regions), Ok(()));
+    let short = table_words(regions.len()) - SECOND;
+    assert_eq!(
+        build(&mut words[..short], TABLES, &regions),
+        Err(Error::Tables)
+    );
+}
+
+#[test]
+fn a_widened_range_covers_every_touched_page() {
+    let input = Span::new(3 * PAGE + 1, PAGE).unwrap();
+    let pages = input.widened(PAGE);
+    assert!(pages.fills(PAGE) && pages.covers(input) && !input.covers(pages));
+    assert!(pages.contains(3 * PAGE) && pages.contains(5 * PAGE - 1));
+    assert!(!pages.contains(3 * PAGE - 1) && !pages.contains(5 * PAGE));
+    // The last page of the address space does not wrap.
+    let top = Span::new(u32::MAX, 1).unwrap().widened(PAGE);
+    assert!(top.fills(PAGE) && top.contains(u32::MAX - (PAGE - 1)));
 }

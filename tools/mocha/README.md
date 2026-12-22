@@ -895,7 +895,7 @@ The path comes from the RAM image.
 
 Use the isolated replay procedure with `MODULES="app-profile fast-emmc"`
 and pass `--profile` to `replay_app.py`. This diagnostic build exports
-a K0P1 record only on a successful dev signed boot. The normal input
+a K0P2 record only on a successful dev signed boot. The normal input
 rules still reject a probe marker on a signed request. The outgoing
 Linux tree has its own `/chosen/k0,trace` string. Its first word identifies
 the layout, independent of the public 176-byte K0BR v2 property.
@@ -936,6 +936,29 @@ and uninstrumented boots in the same series.
   Use only `valid_for_speed` records for steady-state measurements.
   The clock rate is derived from the programmed clock, not a frequency
   counter. Stack usage is the high-water mark up to publication.
+* `processor` holds MIDR, ACTLR, NSACR, L2CTLR and the power partitions as k0
+  found them. Reading them changes nothing. `use` names what happened while
+  hashing. `off` means that the build has no cache module, `refused` that a
+  condition was not met and `failed` that a scope did not run as built.
+  `icache` and `icache+dcache` appear only if SCTLR showed exactly these
+  enables in every scope. `refused` and `failed` clear `valid_for_speed`.
+
+To compare the [cache modules](../../docs/mocha.md#caches-during-verification),
+build three images from one commit and replay each against the same fixture.
+
+| `MODULES` | `replay_app.py` options |
+| --- | --- |
+| `app-profile fast-emmc` | `--profile` |
+| `app-profile fast-emmc icache` | `--profile --caches icache` |
+| `app-profile fast-emmc dcache` | `--profile --caches dcache` |
+
+1. Compare the bootloader hashes on the tablet.
+2. Boot the first image. It has no cache module. Compare the `processor`
+   values with the table in the port description. Stop if one differs.
+3. Boot the second and third image. Continue only while `use` matches the
+   build. Compare `verify` and `total_us` over several boots of each.
+4. Check after each boot that Linux has started all CPUs and that the K0BR
+   result is unchanged.
 
 For a separate memory experiment, build with `ram-bench fast-emmc`
 and pass `--ram-bench` to `replay_app.py` to require the sample.
@@ -944,7 +967,8 @@ before any component read. The shorter of the embedded and target kernel
 lengths bounds the sample. Fill, copy and zero times exclude validation.
 Timer cost covers 1000 reads plus the closing timestamp. The checks and
 the experiment are part of the reserve phase. Exclude these boots from
-the baseline. Offsets are bytes modulo 64. The benchmark consumes
+the baseline. The record keeps the K0P1 layout, with the sample in place of
+the processor state. Offsets are bytes modulo 64. The benchmark consumes
 part of the same 58-second session budget as the payload. Expiry can
 lead to embedded fallback. No cache control register is modified.
 
@@ -1017,7 +1041,7 @@ image. No test key or test kit is needed on the tablet.
 
 ### Trace fields
 
-For a leading word of `4b305031`, use the [K0P1 decoder](#measure-the-signed-app-boot)
+For a leading word of `4b305031` or `4b305032`, use the [profile decoder](#measure-the-signed-app-boot)
 instead of this table.
 
 The `k0.trace` line contains zero-based hexadecimal fields. Dashes mean

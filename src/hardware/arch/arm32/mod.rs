@@ -2,26 +2,45 @@ use crate::{board, hardware::Firmware};
 use k0::boot::Image;
 
 mod barriers;
+#[cfg(feature = "icache")]
+mod cached_hash;
 mod cortex_a15;
-#[expect(dead_code, reason = "No boot path controls the caches or MMU yet.")]
+#[expect(dead_code, reason = "No boot path uses device buffers or stored code.")]
 mod cp15;
 mod dcache;
 mod icache;
+#[cfg(feature = "icache")]
+mod qualified;
 mod registers;
 mod span;
 mod transition;
-#[expect(dead_code, reason = "No boot path supplies a memory map yet.")]
+#[expect(dead_code, reason = "No boot path maps device memory.")]
 mod translation;
+
+#[cfg(all(feature = "icache", feature = "app-profile"))]
+pub(crate) use self::cached_hash::Usage;
+#[cfg(feature = "icache")]
+pub(crate) use self::{cached_hash::CachedHash, cortex_a15::Midr, qualified::QualifiedEntry};
 
 core::arch::global_asm!(include_str!("entry.S"), options(raw));
 
 // _start passes the loaded image bounds on its private stack.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) -> u64 {
+    #[cfg(feature = "icache")]
+    let inherited = cp15::system_control();
     // SAFETY: single privileged entry with exclusive RAM and peripheral access.
-    // The selected port grants exclusive use of the checked staging range.
+    // The selected port grants exclusive use of the checked staging range. A
+    // build with icache is only for an entry that the port has qualified.
     let entry = unsafe { Firmware::new(image, kernel, dtb, board::MEMORY, board::RESERVED) };
-    match board::start(entry) {
+    let result = board::start(entry);
+    // Linux must not inherit an SCTLR that k0 could not restore. ACTLR.SMP
+    // stays set on purpose.
+    #[cfg(feature = "icache")]
+    if cp15::system_control() != inherited {
+        return k0::boot::Error::Processor as u64;
+    }
+    match result {
         Ok(board::Destination::Embedded) => 0,
         #[cfg(feature = "storage")]
         Ok(board::Destination::Stop(error)) => error as u64,
@@ -48,6 +67,14 @@ pub(crate) fn stack_used() -> u32 {
 #[cfg(feature = "app-profile")]
 pub(crate) fn system_control() -> u32 {
     cp15::system_control().0
+}
+
+/// MIDR, ACTLR, NSACR and L2CTLR, or zeros without a Cortex-A15 in SVC mode.
+#[cfg(feature = "app-profile")]
+pub(crate) fn processor() -> [u32; 4] {
+    cp15::processor().map_or([0; 4], |cpu| {
+        [cpu.midr.0, cpu.actlr.0, cpu.nsacr.0, cpu.l2ctlr]
+    })
 }
 
 #[cfg(feature = "logo")]

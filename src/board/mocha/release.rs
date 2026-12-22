@@ -144,6 +144,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
         self,
         card: Card<'_, '_, R, T, M>,
         timer: &T,
+        #[cfg(feature = "split")] engine: &mut impl k0::loader::release::hash::HashEngine,
         #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
         #[cfg(feature = "app-profile")] measurement: Option<&profile::Profile>,
     ) -> Result<Checked<'b, 'ram>, Failure> {
@@ -235,6 +236,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                             mark(Phase::Verify);
                             let target = download
                                 .prepare_with(
+                                    engine,
                                     || disk.expired(),
                                     || {
                                         #[cfg(feature = "app-profile")]

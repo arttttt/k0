@@ -12,8 +12,12 @@ use core::cell::Cell;
 
 const HEADER_WORDS: usize = 2;
 const IO_AND_CPU_WORDS: usize = 20;
-const RAM_WORDS: usize = 6;
+const LAST_WORDS: usize = 6;
+/// The last words hold a RAM sample in version 1 and the CPU state in 2.
+#[cfg(feature = "ram-bench")]
 const MAGIC: u32 = u32::from_be_bytes(*b"K0P1");
+#[cfg(not(feature = "ram-bench"))]
+const MAGIC: u32 = u32::from_be_bytes(*b"K0P2");
 pub const PROPERTY: &core::ffi::CStr = c"k0,trace";
 pub const EMPTY: &str = match core::str::from_utf8(&[b'-'; TRACE_BYTES]) {
     Ok(value) => value,
@@ -74,9 +78,44 @@ fn mode(timing: Timing) -> u8 {
     }
 }
 
+/// CPU state at entry and the use of its caches. Registers without a known
+/// meaning are zero.
+#[derive(Clone, Copy, Default)]
+pub struct Processor {
+    /// MIDR, ACTLR, NSACR and L2CTLR.
+    pub registers: [u32; 4],
+    /// Powered partitions of the SoC.
+    pub partitions: u32,
+    /// Completed scopes with a cache on.
+    pub scopes: u16,
+    pub flags: u8,
+}
+
+impl Processor {
+    /// Modules of this build.
+    pub const ICACHE: u8 = 1 << 0;
+    pub const DCACHE: u8 = 1 << 1;
+    /// All conditions were met. ACTLR.SMP reads back as set from here on.
+    pub const ADMITTED: u8 = 1 << 2;
+    /// No scope failed.
+    pub const USABLE: u8 = 1 << 3;
+    /// What the control register showed in every completed scope.
+    pub const MMU_ON: u8 = 1 << 4;
+    pub const DCACHE_ON: u8 = 1 << 5;
+    pub const ICACHE_ON: u8 = 1 << 6;
+
+    #[cfg(not(feature = "ram-bench"))]
+    fn words(self) -> [u32; LAST_WORDS] {
+        let [midr, actlr, nsacr, l2ctlr] = self.registers;
+        let usage = (u32::from(self.flags) << 16) | u32::from(self.scopes);
+        [usage, midr, actlr, nsacr, l2ctlr, self.partitions]
+    }
+}
+
 pub struct Profile {
     #[cfg(feature = "ram-bench")]
     pub ram: Cell<super::ram::Sample>,
+    pub processor: Cell<Processor>,
     start: u32,
     last: Cell<u32>,
     current: Cell<Phase>,
@@ -93,6 +132,7 @@ impl Profile {
         Self {
             #[cfg(feature = "ram-bench")]
             ram: Cell::default(),
+            processor: Cell::default(),
             start,
             last: Cell::new(start),
             current: Cell::new(Phase::Display),
@@ -181,12 +221,12 @@ impl Profile {
                 stack,
             ],
         );
-        const RAM_START: usize = HEADER_WORDS + PHASES + IO_AND_CPU_WORDS;
+        const LAST_START: usize = HEADER_WORDS + PHASES + IO_AND_CPU_WORDS;
         #[cfg(feature = "ram-bench")]
-        let words: [u32; RAM_WORDS] = self.ram.get().words();
+        let words: [u32; LAST_WORDS] = self.ram.get().words();
         #[cfg(not(feature = "ram-bench"))]
-        let words = [0; RAM_WORDS];
-        trace.record_many(RAM_START, words);
+        let words = self.processor.get().words();
+        trace.record_many(LAST_START, words);
     }
 }
 
@@ -211,5 +251,22 @@ mod tests {
         assert_eq!(words.next(), Some(4));
         assert_eq!(words.next(), Some(8));
         assert_eq!(words.nth(PHASES - 3), Some(6));
+    }
+
+    #[cfg(not(feature = "ram-bench"))]
+    #[test]
+    fn the_cpu_state_fills_the_last_words() {
+        let p = Profile::new(0);
+        p.processor.set(Processor {
+            registers: [1, 2, 3, 4],
+            partitions: 5,
+            scopes: 6,
+            flags: Processor::ICACHE | Processor::USABLE,
+        });
+        let mut bytes = [0; TRACE_BYTES];
+        p.write(&mut bytes, 0, 0, 0);
+        let text = core::str::from_utf8(&bytes).unwrap();
+        assert!(text.starts_with("4b305032 "));
+        assert!(text.ends_with("00090006 00000001 00000002 00000003 00000004 00000005 "));
     }
 }

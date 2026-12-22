@@ -436,6 +436,99 @@ invalidates the instruction cache. Linux receives zero in r0, the
 machine ID in r1 and the edited DTB address in r2, following the
 [ARM Linux entry protocol](https://docs.kernel.org/arch/arm/booting.html).
 
+### Caches during verification
+
+The optional modules [`icache` and `dcache`](architecture.md#cpu-cache-control)
+speed up the section hashes of a signed plan. `mocha_defconfig` selects
+neither. Without them k0 writes no cache register.
+
+A build with one of them is experimental and only for a temporary
+`fastboot boot` on a tablet whose firmware has been checked as below. Do not
+install it in LNX. k0 cannot read whether the firmware left modified lines in
+L2, and neither the device tree nor a version string proves it. The evidence
+comes from the code of one bootloader:
+
+* The stock bootloader of V9.2.4.0 (`bootloader.bin`, 4194304 bytes) clears
+  SCTLR.C and cleans and invalidates every level up to the level of coherency.
+  Then it turns the MMU off, clears ACTLR.SMP, I and Z, and branches in SVC
+  mode with interrupts masked.
+* Clean lines from its own instruction fetches can remain. k0 removes them
+  before it enables a cache.
+
+The caches also require that neither the AVP nor any DMA master writes to the
+k0 image or to staging from the entry on. k0 cannot check this. For
+`fastboot boot` the port accepts it as an assumption, not as a proven fact.
+k0 without caches already relies on exclusive use of this memory, and the
+[ARM boot protocol](https://docs.kernel.org/arch/arm/booting.html) requires
+all DMA devices to be quiet before a kernel starts. The caches add one
+exposed object, the translation tables, while a scope with `dcache` runs.
+
+The firmware code supports the assumption in these points:
+
+* USB: the transfer of the image into DRAM has completed before the
+  bootloader starts it. The bootloader checks the transfer status and length.
+  The same queue then receives the `boot` command into IRAM, and the replies
+  are sent from IRAM. Before it loads the kernel, the bootloader stops the USB
+  device controller.
+* AVP: after it has started the CPU, the first boot stage halts the AVP in a
+  loop. It writes the STOP mode without a wake event to HALT_COP_EVENTS
+  (Tegra K1 TRM, 15.2.2). No code that starts the AVP again has been found.
+  One branch of the bootloader and the flow controller accesses of TOS have
+  not been examined for this.
+* eMMC: the bootloader closes SDMMC4 before it copies the kernel. It releases
+  the DMA buffer and stops the card clock. This depends on a reference count
+  that the code alone does not prove. Earlier k0 records agree with it. They
+  show no active transfer and a stopped card clock at the entry.
+
+Not established are the channels of the APB DMA, the BSEV and the devices
+behind the clock registers V, W and X. The TRM gives no independent guarantee
+that all USB writes have reached memory. The CPU admission neither reads nor
+stops any of these bus masters. The storage driver of k0 initializes SDMMC4
+separately and transfers data without DMA. A start from LNX is not qualified.
+The same code covers the CPU state there, but DMA has not been examined.
+
+Compare the installed firmware before every first use of such a build on a
+tablet, and again after any firmware update. EBT is the boot partition, RBL
+its backup, NVC the first boot stage and TOS the secure monitor. Set each
+variable to the block device with that partition label. The commands only
+read.
+
+```sh
+for part in "$EBT" "$RBL"; do head -c 4194304 "$part" | sha256sum; done
+head -c 100324 "$NVC" | sha256sum
+head -c 1667584 "$TOS" | sha256sum
+```
+
+| Partition | Image | SHA-256 |
+| --- | --- | --- |
+| EBT, RBL | `bootloader.bin` of V9.2.4.0 | `37cc04f3569899c818875d34b151907980fbda98cd4421e3b272dad16f239fa6` |
+| NVC | `nvtboot.bin` of V9.2.4.0 | `4cb0c3941e66fd5768cc0845a2d827b617cebf916ba7940737e63e6c61695d73` |
+| TOS | `tos-psci-0.2-uart-stage3.img`, the patched PSCI 0.2 image | `00161e2102504bdac77c8bf364fc1b1de32afe3d367b0e93495cb20de2593300` |
+
+With any other value do not start a build with `icache` or `dcache`.
+
+k0 checks the following on every boot. The requirements come from the Tegra
+K1 TRM, 14.1.1 and 9.2.15, and from the firmware code. The values were read on
+one tablet after `fastboot boot`, by a build without the cache modules.
+
+| Register | Requirement | Read at entry |
+| --- | --- | --- |
+| MIDR | Cortex-A15 r3p3 | `413fc0f3` |
+| SCTLR | M, C, I and Z clear | `10c5007a` |
+| ACTLR | SMP, bit 6, clear | `00000000` |
+| NSACR | NS_SMP, bit 18, set | `00060c00` |
+| L2CTLR | Data RAM latency, bits 2:0, of at least 3 cycles | `03801402`, 3 cycles |
+| PWRGATE_STATUS | CE0 and C0NC on. CE1 to CE3, CELP and C1NC off. | `01fec15f` |
+
+L2 of this SoC has no ECC or parity, so L2CTLR needs nothing else. An
+unexpected value keeps the inherited state. The [measurement](../tools/mocha/README.md#measure-the-signed-app-boot)
+reports the values and which caches were really on.
+
+A fault or hang while a cache is on has no way out. k0 has no exception
+handler and starts no watchdog there, and it waits for good if the MMU or data
+cache cannot be turned off. The screen stays still. Hold Power to force a
+restart.
+
 ### Console profiles
 
 For a signed plan, set `k0,profile = "dev";` under the firmware DTB's

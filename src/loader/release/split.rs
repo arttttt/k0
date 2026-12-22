@@ -1,5 +1,9 @@
 //! Signed, fixed-layout kit. Read each section directly into its final grant.
-use super::{Policy, Prepared, digest, manifest};
+use super::{
+    Policy, Prepared,
+    hash::{HashEngine, Portable, digest},
+    manifest,
+};
 use crate::{
     boot::buffers::{Buffers, Pending},
     config::source::BootSource,
@@ -180,7 +184,7 @@ pub fn fetch<'a, D: ReadBlocks>(
     }
     // Pin the entire signed record before granting any destination RAM.
     // The archive digest inside it identifies the release independently.
-    if digest(record, || false).as_ref() != Some(kit_sha256) {
+    if digest(record, &mut Portable, || false).as_ref() != Some(kit_sha256) {
         return Ok(None);
     }
     (reader.begin)(Step::ManifestCheck);
@@ -212,18 +216,20 @@ pub fn fetch<'a, D: ReadBlocks>(
 impl<'a> Download<'a> {
     /// Never hash the extra DTB edit space.
     pub fn prepare(self, expired: impl Fn() -> bool) -> Option<Prepared<'a>> {
-        self.prepare_with(expired, || {})
+        self.prepare_with(&mut Portable, expired, || {})
     }
 
     pub fn prepare_with(
         self,
+        engine: &mut impl HashEngine,
         expired: impl Fn() -> bool,
         hashed: impl FnOnce(),
     ) -> Option<Prepared<'a>> {
         let header = &self.header;
         let buffers = self.pending.buffers()?;
         let valid = buffers.parts.iter().enumerate().all(|(i, part)| {
-            digest(&part[..header.sizes[i] as usize], &expired) == Some(header.hashes[i])
+            let bytes = &part[..header.sizes[i] as usize];
+            digest(bytes, engine, &expired) == Some(header.hashes[i])
         });
         hashed();
         if !valid || !stage::valid(&buffers.parts, header.sizes[2]) {
@@ -358,7 +364,7 @@ mod tests {
         let mut kernel = [1; 64];
         let mut ramdisk = [2; 64];
         let mut tree = [3; 96];
-        header.hashes = [1, 2, 3].map(|b| digest(&[b; 64], || false).unwrap());
+        header.hashes = [1, 2, 3].map(|b| digest(&[b; 64], &mut Portable, || false).unwrap());
         let buffers = Buffers {
             starts: [0; 3],
             parts: [&mut kernel, &mut ramdisk, &mut tree],

@@ -68,6 +68,8 @@ impl Timer for Counter {
 pub struct Clocks {
     car: Car,
     pmc: Pmc,
+    #[cfg(feature = "icache")]
+    sole: Option<super::SoleCpu>,
 }
 
 /// The privileged caller has exclusive use of the chip for this boot.
@@ -78,13 +80,50 @@ pub fn acquire(_access: crate::hardware::entry::PeripheralAccess) -> (Clocks, Co
             Clocks {
                 car: Car::take(),
                 pmc: Pmc::take(),
+                // The entry proof is consumed, so no second one exists.
+                #[cfg(feature = "icache")]
+                sole: Some(super::SoleCpu(())),
             },
             Counter(Mmio::take()),
         )
     }
 }
 
+/// The fast cluster, Tegra K1 TRM 14.1.1. It has no ECC or parity, so L2CTLR
+/// needs only its RAM latency before the caches are enabled.
+#[cfg(feature = "icache")]
+pub mod fast_cluster {
+    /// Cortex-A15 r3p3.
+    pub const MIDR: u32 = 0x413f_c0f3;
+    pub const L2_DATA_CYCLES: u32 = 3;
+}
+
+/// Partitions of APBDEV_PMC_PWRGATE_STATUS_0, Tegra K1 TRM 9.2.15. A set bit
+/// means that the partition is powered.
+#[cfg(feature = "icache")]
+mod partition {
+    /// CE0 and C0NC, the non-CPU part of the fast cluster with its L2.
+    pub const BOOT_CPU: u32 = (1 << 14) | (1 << 15);
+    /// CE1 to CE3, the companion core CELP and its cluster part C1NC.
+    pub const OTHER_CPUS: u32 = (0b111 << 9) | (1 << 12) | (1 << 16);
+}
+
 impl Clocks {
+    /// The raw partition status, for a measurement.
+    #[cfg(feature = "app-profile")]
+    pub fn partitions(&self) -> u32 {
+        self.pmc.read(PWRGATE_STATUS)
+    }
+
+    /// Hand out the proof once. k0 never powers a CPU on, so the answer stays
+    /// valid until Linux.
+    #[cfg(feature = "icache")]
+    pub fn sole_cpu(&mut self) -> Option<super::SoleCpu> {
+        use partition::{BOOT_CPU, OTHER_CPUS};
+        let powered = self.pmc.read(PWRGATE_STATUS) & (BOOT_CPU | OTHER_CPUS);
+        self.sole.take().filter(|_| powered == BOOT_CPU)
+    }
+
     #[cfg(feature = "storage")]
     pub fn sku(&self) -> Option<u8> {
         const FUSE: u32 = 1 << (39 - 32);

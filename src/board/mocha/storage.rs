@@ -14,6 +14,8 @@ use k0::{
 };
 
 pub(super) struct Boot<'a> {
+    #[cfg(feature = "icache")]
+    pub engine: crate::hardware::CachedHash<'a>,
     #[cfg(feature = "app-profile")]
     pub profile: Option<k0::probe::profile::Profile>,
     pub ram: EntryMemory<'a>,
@@ -53,6 +55,10 @@ pub(super) fn run<R: Monitor, T: Timer>(
         let mut observation = observe.then(Measurements::default);
         #[cfg(feature = "split")]
         let baseline = report.clone();
+        #[cfg(feature = "icache")]
+        let mut engine = boot.engine;
+        #[cfg(all(feature = "split", not(feature = "icache")))]
+        let mut engine = k0::loader::release::hash::Portable;
         let mut attempt = |modes, measurements: &mut Option<Measurements>| {
             let job = Job {
                 request: &request,
@@ -79,6 +85,8 @@ pub(super) fn run<R: Monitor, T: Timer>(
             let result = job.check(
                 card,
                 _timer,
+                #[cfg(feature = "split")]
+                &mut engine,
                 #[cfg(feature = "split")]
                 report,
                 #[cfg(feature = "app-profile")]
@@ -111,6 +119,10 @@ pub(super) fn run<R: Monitor, T: Timer>(
             {
                 t.status.rejected = Some((timing, k0::drivers::mmc::emmc::Rejection::Read));
             }
+        }
+        #[cfg(all(feature = "app-profile", feature = "icache"))]
+        if let Some(p) = &boot.profile {
+            p.processor.set(describe(engine.usage(), p.processor.get()));
         }
         #[cfg(feature = "split")]
         if let Err(Failure::Stop(error)) = result {
@@ -225,4 +237,30 @@ pub(super) fn run<R: Monitor, T: Timer>(
         trace.stack_used(crate::hardware::stack_used());
     }
     Destination::Embedded
+}
+
+/// Add the use of the caches to the processor state recorded at entry.
+#[cfg(all(feature = "app-profile", feature = "icache"))]
+fn describe(
+    usage: crate::hardware::Usage,
+    entry: k0::probe::profile::Processor,
+) -> k0::probe::profile::Processor {
+    use k0::probe::profile::Processor;
+    let flags = [
+        (Processor::ICACHE, true),
+        (Processor::DCACHE, cfg!(feature = "dcache")),
+        (Processor::ADMITTED, usage.admitted),
+        (Processor::USABLE, usage.usable),
+        (Processor::MMU_ON, usage.mmu),
+        (Processor::DCACHE_ON, usage.dcache),
+        (Processor::ICACHE_ON, usage.icache),
+    ];
+    Processor {
+        scopes: usage.scopes,
+        flags: flags
+            .iter()
+            .filter(|(_, set)| *set)
+            .fold(0, |all, (flag, _)| all | flag),
+        ..entry
+    }
 }

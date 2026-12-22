@@ -1,10 +1,11 @@
-"""K0P1 is a separate dev measurement, never an interpretation of K0BR."""
+"""K0P1 and K0P2 are separate dev measurements, never an interpretation of K0BR."""
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from app_profile import FIELDS, PHASES, RAM, decode
+from app_profile import (ADMITTED, BUILT_DCACHE, BUILT_ICACHE, DCACHE_ON, FIELDS, ICACHE_ON, MMU_ON,
+                         PHASES, PROCESSOR, RAM, USABLE, decode)
 
 HEADER = ("magic", "total")
 HS200_X8 = int.from_bytes(bytes([4, 8, 0, 0]), "big")
@@ -20,7 +21,44 @@ def record(**changes):
     return " ".join(f"{word:08x}" for word in words)
 
 
+def cpu_record(flags=0, scopes=0):
+    """The same phases in version 2, with the values expected on Mocha."""
+    words = record(magic=0x4B305032).split()[:-len(PROCESSOR)]
+    state = [flags << 16 | scopes, 0x413FC0F3, 0, 0x40C00, 0x03801402, 0x01FEC15F]
+    return " ".join(words + [f"{word:08x}" for word in state])
+
+
 class AppProfile(unittest.TestCase):
+    def test_processor(self):
+        on, both = BUILT_ICACHE, BUILT_ICACHE | BUILT_DCACHE
+        ready, all_on = ADMITTED | USABLE, MMU_ON | DCACHE_ON | ICACHE_ON
+        for flags, scopes, use, valid in (
+            (0, 0, "off", True),
+            (on, 0, "refused", False),
+            (both, 0, "refused", False),
+            (on | ready | ICACHE_ON, 17, "icache", True),
+            (both | ready | all_on, 17, "icache+dcache", True),
+            # Only the instruction cache came on in a build with both.
+            (both | ready | ICACHE_ON, 17, "failed", False),
+            (both | ADMITTED | all_on, 1, "failed", False),
+            (on | ADMITTED, 0, "failed", False),
+        ):
+            with self.subTest(flags=flags):
+                actual = decode(cpu_record(flags, scopes))
+                self.assertEqual(actual["processor"]["use"], use)
+                self.assertEqual(actual["processor"]["scopes"], scopes)
+                self.assertEqual(actual["valid_for_speed"], valid)
+                self.assertEqual(actual["processor"]["nsacr"], 0x40C00)
+                self.assertNotIn("ram_bench", actual)
+        for flags, scopes in ((ADMITTED, 0), (BUILT_DCACHE, 0), (on | USABLE, 0), (on, 1), (0, 1),
+                              (on | ready | ICACHE_ON, 0), (1 << 7, 0)):
+            with self.subTest(flags=flags, scopes=scopes), self.assertRaises(ValueError):
+                decode(cpu_record(flags, scopes))
+        # Version 1 never carries this state.
+        self.assertNotIn("processor", decode(record()))
+        with self.assertRaises(ValueError):
+            decode(cpu_record().replace("4b305032", "4b305031"))
+
     def test_complete(self):
         actual = decode(record())
         self.assertEqual(actual["total_us"], 78)

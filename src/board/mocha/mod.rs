@@ -41,6 +41,18 @@ impl k0::formats::fdt::Device for Dc0 {
     const COMPATIBLE: &'static str = "nvidia,tegra124-dc";
 }
 
+/// EBT V9.2.4.0 cleans all cache levels, clears ACTLR.SMP and enters k0 with
+/// the caches off. See docs/mocha.md for the check of the installed firmware.
+#[cfg(feature = "icache")]
+const QUALIFIED_ENTRY: crate::hardware::QualifiedEntry = {
+    use crate::hardware::{Midr, QualifiedEntry, soc::tegra124::fast_cluster};
+    QualifiedEntry {
+        midr: Midr(fast_cluster::MIDR),
+        smp: false,
+        l2_data_cycles: fast_cluster::L2_DATA_CYCLES,
+    }
+};
+
 #[cfg(feature = "display")]
 const LEFT_HOST: Host = Host::A;
 
@@ -82,13 +94,21 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 .as_ref()
                 .filter(|v| v.signed_plan && v.profile == k0::config::request::Profile::Dev)
                 .map(|_| k0::probe::profile::Profile::new(timer.now()));
+            #[cfg(feature = "app-profile")]
+            if let Some(p) = &profile {
+                p.processor.set(k0::probe::profile::Processor {
+                    registers: crate::hardware::processor(),
+                    partitions: clocks.partitions(),
+                    ..Default::default()
+                });
+            }
             let mut trace = inputs
                 .probe
                 .trace
                 .take()
                 .map(|buffer| Trace::start(buffer, clocks.snapshot(), timer.now()));
 
-            #[cfg(feature = "display")]
+            #[cfg(any(feature = "display", feature = "icache"))]
             let mut _ram = _ram;
             #[cfg(feature = "logo")]
             let mut held = None;
@@ -122,7 +142,20 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 if let Some(p) = &profile {
                     p.begin(k0::probe::profile::Phase::Setup, timer.now());
                 }
+                // After the display has taken its frame from staging.
+                #[cfg(feature = "icache")]
+                let engine = crate::hardware::CachedHash::new(
+                    &mut _ram,
+                    inputs
+                        .verification
+                        .as_ref()
+                        .filter(|v| v.signed_plan)
+                        .and_then(|_| clocks.sole_cpu()),
+                    &QUALIFIED_ENTRY,
+                );
                 let boot = storage::Boot {
+                    #[cfg(feature = "icache")]
+                    engine,
                     #[cfg(feature = "app-profile")]
                     profile,
                     ram: _ram,

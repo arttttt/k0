@@ -41,3 +41,18 @@ impl Span {
         self.first.is_multiple_of(block) && self.last % block == block - 1
     }
 }
+
+#[cfg(any(feature = "dcache", test))]
+impl Span {
+    pub fn covers(self, other: Self) -> bool {
+        self.contains(other.first) && self.contains(other.last)
+    }
+
+    /// All blocks that the range touches. `block` is a power of 2.
+    pub fn widened(self, block: u32) -> Self {
+        Self {
+            first: self.first & !(block - 1),
+            last: self.last | (block - 1),
+        }
+    }
+}

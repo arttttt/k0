@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from entry_cpu import CPU1, EntryCpu, L2_DATA_2_CYCLES, L2_DATA_LATENCY, NS_SMP, R2P4, SMP
 from kit_choice import extents
 import normal_boot
 from plan_boot import boot_result
@@ -22,8 +23,15 @@ OK, UNAVAILABLE, NEEDS_RECOVERY = 0, 2, 10
 SUPERBLOCK, FEATURE_INCOMPAT, RECOVER = 1024, 96, 4
 
 
-def replay(fixture, binary, output, profile=False, ram_bench=False):
+def replay(fixture, binary, output, profile=False, ram_bench=False, caches="off"):
     profile = profile or ram_bench
+
+    def entry(**changes):
+        """The qualified entry, if this build reads or uses any of it."""
+        used = profile or caches != "off"
+        return dict(entry_cpu=EntryCpu(**changes) if used else None, caches=caches,
+                    admitted=caches != "off")
+
     if output.exists():
         raise FileExistsError(output)
     app = fixture / "APP"
@@ -71,7 +79,7 @@ def replay(fixture, binary, output, profile=False, ram_bench=False):
         def check(volume, case, result):
             reads = normal_boot.exercise(tmp, pair, direct, volume, case, None,
                                          split=True, full=True, result=result, profile=profile,
-                                         ram_bench=ram_bench)
+                                         ram_bench=ram_bench, **entry())
             for name in siblings:
                 assert reads.isdisjoint(extents(tmp, name)), (case, name)
             if case == "valid":
@@ -79,17 +87,30 @@ def replay(fixture, binary, output, profile=False, ram_bench=False):
 
         disk = release.make_volume(tmp)
         check(disk, "valid", expected)
+        if caches != "off":
+            # The same signed boot without the caches: another CPU has power,
+            # the CPU is an r2, SMP is already set or read-only, L2 runs at
+            # 2 cycles or SMP does not read back.
+            slow_l2 = EntryCpu.l2ctlr & ~L2_DATA_LATENCY | L2_DATA_2_CYCLES
+            refused = [entry(**change) | dict(admitted=False) for change in (
+                dict(partitions=EntryCpu.partitions | CPU1), dict(midr=R2P4),
+                dict(actlr=SMP), dict(nsacr=EntryCpu.nsacr & ~NS_SMP),
+                dict(l2ctlr=slow_l2), dict(fixed_smp=True))]
+            # Then an enable without effect and one that cannot be undone.
+            for state in (*refused, entry(ignored=True), entry(stuck=True)):
+                normal_boot.exercise(tmp, pair, direct, disk, "valid", None, split=True, full=True,
+                                     result=expected, profile=profile, ram_bench=ram_bench, **state)
         if profile:
             from emmc_modes import FastCard, HS, WIDTH8, power
             qualified = FastCard(disk, "qualified", (WIDTH8, 2, HS))
             qualified.supply = power.PowerBus(0x47)
             normal_boot.exercise(tmp, pair, direct, disk, "valid", None, split=True,
                                  full=True, result=expected, profile=True, model=qualified,
-                                 ram_bench=ram_bench)
+                                 ram_bench=ram_bench, **entry())
             retry = FastCard(disk, "read-error", (WIDTH8, 2, HS))
             normal_boot.exercise(tmp, pair, direct, disk, "valid", None, split=True,
                                  full=True, result=expected, profile=True, model=retry,
-                                 ram_bench=ram_bench)
+                                 ram_bench=ram_bench, **entry())
         disk[SUPERBLOCK + FEATURE_INCOMPAT] |= RECOVER
         check(disk, "dirty", boot_result(None, EMBEDDED, NEEDS_RECOVERY, kernel, dev=True))
         staged_plan.unlink()
@@ -104,8 +125,10 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Model assertions must be enabled")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", action="store_true", help="require K0P1 on APP success")
+    parser.add_argument("--profile", action="store_true", help="require K0P2 on APP success")
     parser.add_argument("--ram-bench", action="store_true", help="require K0P1 with a RAM sample")
+    parser.add_argument("--caches", choices=("off", "icache", "dcache"), default="off",
+                        help="cache module of this build")
     for argument in ("fixture", "binary", "output"):
         parser.add_argument(argument, type=Path)
     replay(**vars(parser.parse_args()))

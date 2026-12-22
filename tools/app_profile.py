@@ -1,9 +1,9 @@
-"""Decode the K0P1 phase record from standalone USB status on stdin."""
+"""Decode the K0P1 or K0P2 phase record from standalone USB status on stdin."""
 import json
 import re
 import sys
 
-MAGIC = int.from_bytes(b"K0P1", "big")
+K0P1, K0P2 = (int.from_bytes(name, "big") for name in (b"K0P1", b"K0P2"))
 PHASES = ("display", "setup", "partition", "plan_file", "plan_check", "manifest_file",
           "manifest_check", "reserve", "components", "verify", "tree", "close")
 MODES = ("unknown", "legacy", "hs-sdr", "ddr52", "hs200")
@@ -14,10 +14,37 @@ FIELDS = ("setting", "failure", "hz", "sessions", "failed_hz", "tuning",
           "cmd13_us", "command_us", "cmd23_us", "wait_us", "fifo_us", "finish_us",
           "sctlr", "stack_bytes")
 RAM = ("bytes", "fill_us", "copy_us", "zero_us", "timer_1000_us", "checks")
+# Version 2 has the state of the CPU at entry in place of the RAM sample.
+PROCESSOR = ("usage", "midr", "actlr", "nsacr", "l2ctlr", "partitions")
+(BUILT_ICACHE, BUILT_DCACHE, ADMITTED, USABLE, MMU_ON, DCACHE_ON,
+ ICACHE_ON) = (1 << bit for bit in range(7))
+# The enables that each build must show in every scope.
+EXPECTED = {BUILT_ICACHE: ("icache", ICACHE_ON),
+            BUILT_ICACHE | BUILT_DCACHE: ("icache+dcache", ICACHE_ON | DCACHE_ON | MMU_ON)}
 WORDS = 40
 FILL_OK, COPY_OK, ZERO_OK = 1, 2, 4
 SCTLR_BITS = {"mmu": 0, "dcache": 2, "icache": 12}
 BATCHES = (8, 32, 128)
+
+
+def decode_processor(values):
+    """Name what really happened, which can differ from the build."""
+    state = dict(zip(PROCESSOR, values, strict=True))
+    usage = state.pop("usage")
+    reserved, flags, scopes = usage >> 23, usage >> 16 & 0x7f, usage & 0xffff
+    built, active = flags & (BUILT_ICACHE | BUILT_DCACHE), flags & (MMU_ON | DCACHE_ON | ICACHE_ON)
+    if reserved or built == BUILT_DCACHE or (not built and flags | scopes):
+        raise ValueError("Invalid cache flags")
+    if (not flags & ADMITTED and (flags & USABLE or scopes)) or (active and not scopes):
+        raise ValueError("Cache use without admission")
+    if not built:
+        use = "off"
+    elif not flags & ADMITTED:
+        use = "refused"
+    else:
+        name, wanted = EXPECTED[built]
+        use = name if flags & USABLE and scopes and active == wanted else "failed"
+    return dict(flags=flags, scopes=scopes, use=use, **state)
 
 
 def decode(raw):
@@ -25,11 +52,15 @@ def decode(raw):
     if len(words) != WORDS or any(not re.fullmatch(r"[a-fA-F0-9]{8}", w) for w in words):
         raise ValueError("Expected 40 hexadecimal profile words")
     magic, total, *values = (int(w, 16) for w in words)
-    if magic != MAGIC:
-        raise ValueError("Not a K0P1 record")
+    if magic not in (K0P1, K0P2):
+        raise ValueError("Not a K0P1 or K0P2 record")
     phases = dict(zip(PHASES, values[:len(PHASES)], strict=True))
     stats = dict(zip(FIELDS, values[len(PHASES):len(PHASES)+len(FIELDS)], strict=True))
-    sample = dict(zip(RAM, values[len(PHASES)+len(FIELDS):], strict=True))
+    last = values[len(PHASES)+len(FIELDS):]
+    if magic == K0P2:
+        stats["processor"] = decode_processor(last)
+        last = [0] * len(RAM)
+    sample = dict(zip(RAM, last, strict=True))
     if sample["bytes"]:
         reserved, src, dst, checks = sample["checks"].to_bytes(4, "big")
         sample.update(source_offset=src, target_offset=dst, checks=checks)
@@ -54,6 +85,9 @@ def decode(raw):
                  failure_reason=REASONS[cause])
     stats["valid_for_speed"] = bool(stats["sessions"] == 1 and mode and lanes and stats["hz"]
                                     and not (failed or errors or rejected or sample["bytes"]))
+    # A fallback is not a measurement of the caches, nor of the baseline.
+    if stats.get("processor", {}).get("use") in ("refused", "failed"):
+        stats["valid_for_speed"] = False
     other = stats["cmd18"] - sum(stats[k] for k in ("batch8", "batch32", "batch128"))
     remaining = stats["multi_sectors"] - sum(n * stats[f"batch{n}"] for n in BATCHES)
     if other < 0 or not 2 * other <= remaining <= max(BATCHES) * other:

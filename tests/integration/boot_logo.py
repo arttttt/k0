@@ -7,6 +7,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+from entry_cpu import EntryCpu
 import framebuffer
 import logo
 import normal_boot
@@ -135,6 +136,7 @@ def run(tmp, control, trees=None, profile_app=False):
         path.write_bytes(dev_plan)
         normal_boot.exercise(tmp, dev_pair, dev, release.make_volume(tmp, sectors=131072),
                              "valid", frame, split=True, full=True, keep_frame=keep, profile=profile_app,
+                             entry_cpu=EntryCpu() if profile_app else None,
                              result=boot_result(dev_plan, 1, 0, kernel, dev=True))
         if trees is not None:
             output = trees / ("handoff" if keep else "control")
