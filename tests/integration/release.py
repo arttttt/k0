@@ -387,7 +387,7 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
         assert stats["cmd17"] and stats["cmd18"]
         assert stats["sessions"] == (2 if retry else 1)
         if retry:
-            assert stats["failed_mode"] == "hs200" and stats["mode"] == "hs-sdr"
+            assert stats["failed_mode"] == "hs200" and stats["mode"] == "legacy" and stats["lanes"] == 1
             assert stats["failure_reason"] == "read" and not stats["valid_for_speed"]
         assert stats["phases_us"]["verify"] and stats["nested_pio_us"]["fifo"]
         expected.append(prop)
