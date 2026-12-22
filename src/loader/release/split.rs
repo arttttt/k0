@@ -17,6 +17,33 @@ pub(super) const KERNEL: &str = "/zImage";
 pub(super) const MANIFEST: &str = "/kernel-manifest.bin";
 pub(super) const LEGACY_MANIFEST: &str = "/kit.bin";
 
+/// Boundaries between operations on a signed kit. The observer never
+/// receives a key, mutable storage or a vote in the boot decision.
+#[derive(Clone, Copy)]
+pub enum Step {
+    Partition,
+    PlanFile,
+    PlanCheck,
+    ManifestFile,
+    ManifestCheck,
+    Reserve,
+    Components,
+}
+
+pub struct Reader<'a, F> {
+    pub policy: Policy<'a>,
+    pub begin: F,
+}
+
+impl Policy<'_> {
+    pub fn reader(&self) -> Reader<'_, impl Fn(Step)> {
+        Reader {
+            policy: *self,
+            begin: |_| {},
+        }
+    }
+}
+
 struct Header<'a> {
     command: &'a str,
     archive: [u8; 32],
@@ -123,7 +150,7 @@ pub fn fetch<'a, D: ReadBlocks>(
     disk: &mut D,
     source: &BootSource<'_>,
     path: &str,
-    policy: Policy<'_>,
+    reader: &Reader<'_, impl Fn(Step)>,
     kit_sha256: &[u8; 32],
     record: &'a mut [u8; 512],
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
@@ -139,27 +166,32 @@ pub fn fetch<'a, D: ReadBlocks>(
     {
         return Ok(None);
     }
+    (reader.begin)(Step::Partition);
     let mut part = match gpt::open(disk, source.partition()) {
         Ok(part) => part,
         Err(gpt::Error::Io(e)) => return Err(e),
         Err(_) => return Ok(None),
     };
+    (reader.begin)(Step::ManifestFile);
     match fs::read_file(&mut part, path, record) {
         Ok(512) => {}
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
         _ => return Ok(None),
     }
+    (reader.begin)(Step::ManifestCheck);
     // Pin the entire signed record before granting any destination RAM.
     // The archive digest inside it identifies the release independently.
     if digest(record, || false).as_ref() != Some(kit_sha256) {
         return Ok(None);
     }
-    let Some(header) = verify(record, &policy) else {
+    let Some(header) = verify(record, &reader.policy) else {
         return Ok(None);
     };
+    (reader.begin)(Step::Reserve);
     let Some(mut buffers) = reserve(header.sizes) else {
         return Ok(None);
     };
+    (reader.begin)(Step::Components);
     if let Err(error) = read_parts(&mut part, dir, header.sizes, &mut buffers) {
         buffers.clear();
         if let fs::Error::Io(gpt::Error::Io(e)) = error {

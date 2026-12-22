@@ -76,6 +76,12 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 return Ok(Destination::Embedded);
             }
             let (mut clocks, timer) = crate::hardware::soc::tegra124::acquire(_access);
+            #[cfg(feature = "app-profile")]
+            let profile = inputs
+                .verification
+                .as_ref()
+                .filter(|v| v.signed_plan && v.profile == k0::config::request::Profile::Dev)
+                .map(|_| k0::probe::profile::Profile::new(timer.now()));
             let mut trace = inputs
                 .probe
                 .trace
@@ -112,7 +118,13 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                 let recovery = inputs.recovery;
                 #[cfg(feature = "split")]
                 let (output, embedded) = (inputs.boot_result.take(), _ram.embedded);
+                #[cfg(feature = "app-profile")]
+                if let Some(p) = &profile {
+                    p.begin(k0::probe::profile::Phase::Setup, timer.now());
+                }
                 let boot = storage::Boot {
+                    #[cfg(feature = "app-profile")]
+                    profile,
                     ram: _ram,
                     #[cfg(all(feature = "logo", feature = "split"))]
                     frame: held.as_ref().and_then(|live| live.framebuffer()),

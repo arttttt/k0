@@ -33,6 +33,17 @@ pub(crate) fn stack_used() -> u32 {
     unsafe { k0_stack_used() }
 }
 
+#[cfg(feature = "app-profile")]
+pub(crate) fn system_control() -> u32 {
+    let value;
+    // SAFETY: privileged ARMv7 entry already reads SCTLR before using RAM.
+    unsafe {
+        core::arch::asm!("mrc p15, 0, {}, c1, c0, 0", out(reg) value,
+        options(nostack, nomem, preserves_flags))
+    }
+    value
+}
+
 #[cfg(feature = "logo")]
 pub(crate) fn fill_words(
     words: &mut [core::mem::MaybeUninit<u32>],

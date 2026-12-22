@@ -270,7 +270,7 @@ pub extern "C" fn simulate_trial(
             plan::load(
                 &mut disk,
                 &source,
-                &policy,
+                &policy.reader(),
                 &mut report,
                 &mut plan::Exit::default(),
                 &mut control,
@@ -309,22 +309,29 @@ pub extern "C" fn simulate_trial(
     let result = plan::load(
         &mut disk,
         &source,
-        &policy,
+        &policy.reader(),
         &mut report,
         &mut exit,
         &mut control,
         |disk, slot, result| {
             checks += 1;
             let mut record = [0; 512];
-            let downloaded = plan::fetch(slot, disk, &source, policy, &mut record, |[k, r, t]| {
-                let (kernel, other) = scratch.split_at_mut_checked(k as usize)?;
-                let (rd, other) = other.split_at_mut_checked(r as usize)?;
-                let tree = other.get_mut(..t as usize + 16384)?;
-                Some(Buffers {
-                    starts: [0, k, k + r],
-                    parts: [kernel, rd, tree],
-                })
-            })?;
+            let downloaded = plan::fetch(
+                slot,
+                disk,
+                &source,
+                &policy.reader(),
+                &mut record,
+                |[k, r, t]| {
+                    let (kernel, other) = scratch.split_at_mut_checked(k as usize)?;
+                    let (rd, other) = other.split_at_mut_checked(r as usize)?;
+                    let tree = other.get_mut(..t as usize + 16384)?;
+                    Some(Buffers {
+                        starts: [0, k, k + r],
+                        parts: [kernel, rd, tree],
+                    })
+                },
+            )?;
             let Some(prepared) = downloaded.and_then(|d| d.prepare(|| false)) else {
                 return Ok(None);
             };

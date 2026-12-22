@@ -2,6 +2,8 @@
 use super::{Command, Error, Host, emmc};
 mod bus;
 mod phy;
+#[cfg(feature = "app-profile")]
+pub mod profile;
 use crate::drivers::{Registers, Timer};
 use crate::storage::Block;
 pub use bus::Slot;
@@ -65,6 +67,8 @@ const HOST_CONTROL_2_WORD: usize = TIMING - 2;
 
 #[derive(Default, Clone, Copy)]
 pub struct Status {
+    #[cfg(feature = "app-profile")]
+    pub profile: profile::Counters,
     pub command: u32,
     pub irq: u32,
     pub response: u32,
@@ -239,6 +243,8 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             #[cfg(feature = "sd")]
             SdOpCond => 41,
         };
+        #[cfg(feature = "app-profile")]
+        let start = matches!(cmd, Read | ReadMultiple | SetBlockCount).then(|| self.timer.now());
         self.status.command = index;
         self.wait(
             PRESENT,
@@ -296,6 +302,8 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         if self.cleanup {
             self.status.cleanup_command = Some(index);
         }
+        #[cfg(feature = "app-profile")]
+        self.status.profile.issued(cmd, data.len());
         self.io.write(COMMAND, flags);
         self.event(COMMAND_COMPLETE)?;
         let response = if cmd == Csd {
@@ -314,17 +322,44 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         if card_status && response & R1_ERRORS != 0 {
             return Err(Error::Card);
         }
+        #[cfg(feature = "app-profile")]
+        if let Some(start) = start {
+            let elapsed = self.timer.now().wrapping_sub(start);
+            if cmd == SetBlockCount {
+                self.status.profile.count_us += elapsed;
+            } else {
+                self.status.profile.command_us += elapsed;
+            }
+        }
         if !data.is_empty() {
+            #[cfg(feature = "app-profile")]
+            let mut last = start.map(|_| self.timer.now());
             for block in data {
                 self.event(BUFFER_READY)?;
                 self.wait(PRESENT, BUFFER_READ_ENABLE, BUFFER_READ_ENABLE)?;
                 self.check_deadline()?;
+                #[cfg(feature = "app-profile")]
+                if let Some(t) = &mut last {
+                    let now = self.timer.now();
+                    self.status.profile.wait_us += now.wrapping_sub(*t);
+                    *t = now;
+                }
                 for word in block.as_chunks_mut::<4>().0 {
                     *word = self.io.read(FIFO).to_le_bytes();
+                }
+                #[cfg(feature = "app-profile")]
+                if let Some(t) = &mut last {
+                    let now = self.timer.now();
+                    self.status.profile.fifo_us += now.wrapping_sub(*t);
+                    *t = now;
                 }
             }
             self.event(TRANSFER_COMPLETE)?;
             self.wait(PRESENT, INHIBIT, 0)?;
+            #[cfg(feature = "app-profile")]
+            if let Some(t) = last {
+                self.status.profile.finish_us += self.timer.now().wrapping_sub(t);
+            }
             self.outstanding = false;
         } else if matches!(cmd, Select | Switch(..) | Stop) {
             if let Switch(_, ms) = cmd {

@@ -2,6 +2,8 @@
 use super::{args, card::Card, memory, tree};
 use crate::hardware::EntryMemory;
 use core::ops::Range;
+#[cfg(feature = "app-profile")]
+use k0::probe::profile::{self, Phase};
 use k0::{
     boot::buffers::{Buffers, Lease, Staging},
     config::{
@@ -49,10 +51,25 @@ impl Drop for Checked<'_, '_> {
 }
 
 impl Checked<'_, '_> {
-    pub fn into_target(mut self) -> Option<Target> {
+    pub fn into_target(
+        mut self,
+        #[cfg(feature = "app-profile")] measurement: Option<(&profile::Profile, &impl Timer)>,
+    ) -> Option<Target> {
         // A completed inspection also retains the bytes for diagnostics.
         let _consumed = self.lease.take()?.seal()?;
         let kernel = self.info.kernel?;
+        #[cfg(feature = "app-profile")]
+        if let (Some((p, timer)), Some(slot)) = (measurement, &self.info.slot)
+            && let Some(range) = slot.range(self.info.tree, self.info.length)
+            && let Some(out) = _consumed.into_output(range)
+        {
+            p.write(
+                out,
+                timer.now(),
+                crate::hardware::system_control(),
+                crate::hardware::stack_used(),
+            );
+        }
         Some(Target {
             kernel,
             tree: self.info.tree,
@@ -63,6 +80,8 @@ impl Checked<'_, '_> {
 }
 
 pub(super) struct Details {
+    #[cfg(feature = "app-profile")]
+    slot: Option<profile::Slot>,
     regions: k0::boot::placement::Placement,
     kernel: Option<u32>,
     pub digest: [u8; 32],
@@ -112,6 +131,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
         card: Card<'_, '_, R, T, M>,
         timer: &T,
         #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
+        #[cfg(feature = "app-profile")] measurement: Option<&profile::Profile>,
     ) -> Result<Checked<'b, 'ram>, Failure> {
         #[cfg(feature = "split")]
         if self.request.signed_plan && self.request.bootargs.and_then(args::platform).is_none() {
@@ -142,12 +162,25 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
         if self.request.signed_plan {
             use k0::loader::release::plan;
             let mut exit = plan::Exit::default();
+            #[cfg(feature = "app-profile")]
+            let mark = |phase| {
+                if let Some(p) = measurement {
+                    p.begin(phase, timer.now());
+                }
+            };
+            #[cfg(feature = "app-profile")]
+            let reader = k0::loader::release::split::Reader {
+                policy,
+                begin: |step: k0::loader::release::split::Step| mark(step.into()),
+            };
+            #[cfg(not(feature = "app-profile"))]
+            let reader = policy.reader();
             let checked = card
                 .read(|disk| {
-                    plan::load(
+                    let result = plan::load(
                         disk,
                         self.source,
-                        &policy,
+                        &reader,
                         report,
                         &mut exit,
                         &mut plan::ReadOnly,
@@ -160,7 +193,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                                 slot,
                                 disk,
                                 self.source,
-                                policy,
+                                &reader,
                                 &mut record,
                                 |sizes| reserve(lease.grant()?.lend(), self.initrd.clone(), sizes),
                             )?
@@ -169,7 +202,11 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                             };
                             // Both candidates share a single storage lease. This
                             // read-only port can never arm a trial watchdog.
+                            #[cfg(feature = "app-profile")]
+                            mark(Phase::Verify);
                             let target = download.prepare(|| disk.expired()).and_then(|prepared| {
+                                #[cfg(feature = "app-profile")]
+                                mark(Phase::Tree);
                                 linux
                                     .prepare(prepared, result.as_deref(), || disk.expired())
                                     .ok()
@@ -183,7 +220,10 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                             }
                             Ok(checked.filter(|candidate| candidate.info.kernel.is_some()))
                         },
-                    )
+                    );
+                    #[cfg(feature = "app-profile")]
+                    mark(Phase::Close);
+                    result
                 })
                 .inspect_err(|_| report.transport_error());
             let checked = checked.map_err(|error| {
@@ -215,7 +255,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                             disk,
                             self.source,
                             self.request.manifest,
-                            policy,
+                            &policy.reader(),
                             kit_sha256,
                             &mut record,
                             |sizes| reserve(ram, self.initrd.clone(), sizes),
@@ -293,6 +333,12 @@ impl Linux<'_> {
         .filter(|_| tree::compatible(buffers.parts[2], stdout))
         .and_then(|line| {
             let extra = self.marker.map(|value| (MARKER, value));
+            #[cfg(feature = "app-profile")]
+            let extra = if self.request.signed_plan && self.request.profile == Profile::Dev {
+                Some((profile::PROPERTY, profile::EMPTY))
+            } else {
+                extra
+            };
             chosen::prepare_with(
                 buffers.parts[2],
                 line,
@@ -316,6 +362,8 @@ impl Linux<'_> {
         #[cfg(all(feature = "logo", feature = "split"))]
         let len = published.unwrap_or(len);
         Ok(Details {
+            #[cfg(feature = "app-profile")]
+            slot: profile::Slot::locate(&buffers.parts[2][..len]),
             regions,
             #[cfg(all(feature = "logo", feature = "split"))]
             keeps_frame: published.is_some(),

@@ -22,7 +22,7 @@ OK, UNAVAILABLE, NEEDS_RECOVERY = 0, 2, 10
 SUPERBLOCK, FEATURE_INCOMPAT, RECOVER = 1024, 96, 4
 
 
-def replay(fixture, binary, output):
+def replay(fixture, binary, output, profile=False):
     if output.exists():
         raise FileExistsError(output)
     app = fixture / "APP"
@@ -69,7 +69,7 @@ def replay(fixture, binary, output):
 
         def check(volume, case, result):
             reads = normal_boot.exercise(tmp, pair, direct, volume, case, None,
-                                         split=True, full=True, result=result)
+                                         split=True, full=True, result=result, profile=profile)
             for name in siblings:
                 assert reads.isdisjoint(extents(tmp, name)), (case, name)
             if case == "valid":
@@ -91,6 +91,7 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Model assertions must be enabled")
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", action="store_true", help="require K0P1 on APP success")
     for argument in ("fixture", "binary", "output"):
         parser.add_argument(argument, type=Path)
     replay(**vars(parser.parse_args()))

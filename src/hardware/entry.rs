@@ -96,6 +96,19 @@ impl<'a> EntryMemory<'a> {
         Some(unsafe { initialized(start, size) })
     }
 
+    /// Consume the sealed staging grant and return only the output field.
+    /// No earlier section borrow can survive sealing.
+    #[cfg(feature = "app-profile")]
+    pub fn into_output(self, range: Range<u32>) -> Option<&'a mut [u8]> {
+        let window = self.free?;
+        if range.is_empty() || range.start < window.start || range.end > window.end {
+            return None;
+        }
+        // SAFETY: the unique grant owns this bounded subrange. No further
+        // access to the rest of the grant is possible through this object.
+        Some(unsafe { initialized(range.start, range.end - range.start) })
+    }
+
     /// Zero the exact destinations before returning a rejected lease.
     /// The same exclusive grant and bounds checks apply as on first use.
     #[cfg(feature = "verify")]

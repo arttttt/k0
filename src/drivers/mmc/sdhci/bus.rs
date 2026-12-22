@@ -109,6 +109,10 @@ impl<R: Port, T: Timer> EmmcHost for Session<'_, R, T> {
         self.activate(setting)
     }
     fn tune(&mut self, width: Width) -> Result<(), Error> {
+        #[cfg(feature = "app-profile")]
+        {
+            self.status.profile.tuning += 1;
+        }
         self.tune_hs200(width)
     }
     fn lower_hs200(&mut self) -> Result<Option<u16>, Error> {

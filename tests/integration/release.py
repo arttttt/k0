@@ -340,7 +340,7 @@ def destinations(image):
     return rd, dt, (end + 4095) & ~4095
 
 
-def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False, result=None, scanout=False):
+def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_digest, platform, *, full=False, result=None, scanout=False, profile=False):
     k, _, r, _, second, _, _, page, d = struct.unpack_from("<9I", image, 8)
     assert image[:8] == b"ANDROID!" and not second and page == 2048
     rd, dt, _ = destinations(image)
@@ -376,6 +376,17 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
     ]
     if nonce is not None:
         expected.append(f'k0,probe = "1-{nonce}";')
+    if profile:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+        from app_profile import decode
+        prop = chosen[len(expected)].strip()
+        prefix = 'k0,trace = "'
+        assert prop.startswith(prefix) and prop.endswith('";')
+        stats = decode(prop[len(prefix):-2])
+        assert stats["cmd17"] and stats["cmd18"] and stats["sessions"] == 1
+        assert stats["phases_us"]["verify"] and stats["fifo_us"]
+        expected.append(prop)
     if result is not None:
         assert len(result) == REPORT_BYTES and blob.count(result) == 1
         prop = chosen[len(expected)].strip()

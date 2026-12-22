@@ -8,6 +8,8 @@ pub(crate) use entry::Firmware;
 
 #[cfg(feature = "ext4")]
 pub(crate) use arch::stack_used;
+#[cfg(feature = "app-profile")]
+pub(crate) use arch::system_control;
 
 #[cfg(any(feature = "storage", feature = "display"))]
 pub(crate) use entry::EntryMemory;

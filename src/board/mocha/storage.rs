@@ -14,6 +14,8 @@ use k0::{
 };
 
 pub(super) struct Boot<'a> {
+    #[cfg(feature = "app-profile")]
+    pub profile: Option<k0::probe::profile::Profile>,
     pub ram: EntryMemory<'a>,
     #[cfg(all(feature = "logo", feature = "split"))]
     pub frame: Option<k0::boot::framebuffer::Framebuffer>,
@@ -45,7 +47,10 @@ pub(super) fn run<R: Monitor, T: Timer>(
         };
         let mut controller = controller;
         let ram = k0::boot::buffers::Staging::new(_ram);
-        let mut observation = trace.as_ref().map(|_| Measurements::default());
+        let observe = trace.is_some();
+        #[cfg(feature = "app-profile")]
+        let observe = observe || boot.profile.is_some();
+        let mut observation = observe.then(Measurements::default);
         #[cfg(feature = "split")]
         let baseline = report.clone();
         let mut attempt = |modes, measurements: &mut Option<Measurements>| {
@@ -67,18 +72,34 @@ pub(super) fn run<R: Monitor, T: Timer>(
             };
             #[cfg(feature = "split")]
             report.clone_from(&baseline);
-            job.check(
+            let result = job.check(
                 card,
                 _timer,
                 #[cfg(feature = "split")]
                 report,
-            )
+                #[cfg(feature = "app-profile")]
+                boot.profile.as_ref(),
+            );
+            #[cfg(feature = "app-profile")]
+            if let (Some(p), Some(t)) = (
+                boot.profile.as_ref(),
+                measurements
+                    .as_ref()
+                    .and_then(|m| m.samples.host.transfer.as_ref()),
+            ) {
+                p.session(t.status);
+            }
+            result
         };
         let mut result = attempt(MODES, &mut observation);
         // Retry the entire authenticated read once. Never mix ranges across
         // sessions, retry a signature error, or reuse an unconfirmed controller.
         if let Err(Failure::Read(timing)) = result {
-            observation = trace.as_ref().map(|_| Measurements::default());
+            #[cfg(feature = "app-profile")]
+            if let Some(p) = &boot.profile {
+                p.begin(k0::probe::profile::Phase::Setup, _timer.now());
+            }
+            observation = observe.then(Measurements::default);
             result = attempt(super::card::SDR, &mut observation);
             if let Some(t) = observation
                 .as_mut()
@@ -118,7 +139,12 @@ pub(super) fn run<R: Monitor, T: Timer>(
         }
         return result
             .ok()
-            .and_then(|checked| checked.into_target())
+            .and_then(|checked| {
+                checked.into_target(
+                    #[cfg(feature = "app-profile")]
+                    boot.profile.as_ref().map(|p| (p, _timer)),
+                )
+            })
             .map_or(Destination::Embedded, Destination::Release);
     }
 

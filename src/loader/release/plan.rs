@@ -1,5 +1,6 @@
 //! A signed plan names the only eligible split kits. Its location is
 //! supplied by the port. The board supplies any durable trial capability.
+use super::split::{Reader, Step};
 use super::{
     Policy, manifest,
     report::{Bytes, Reason, Report, Role},
@@ -267,7 +268,7 @@ fn fits(window: Window, kits: u32, debit: bool) -> bool {
 pub fn load<D: Session, O>(
     disk: &mut D,
     source: &BootSource<'_>,
-    policy: &Policy<'_>,
+    reader: &Reader<'_, impl Fn(Step)>,
     report: &mut Report,
     exit: &mut Exit,
     control: &mut impl Control<D>,
@@ -282,7 +283,7 @@ pub fn load<D: Session, O>(
     if !report.accepts(source.partition()) {
         return Ok(None);
     }
-    let (plan, forced) = match read(disk, source, policy, &mut raw)? {
+    let (plan, forced) = match read(disk, source, reader, &mut raw)? {
         PlanRead::Unavailable => return Ok(None),
         PlanRead::NeedsRecovery => {
             report.reason(Reason::NeedsRecovery);
@@ -375,21 +376,24 @@ pub fn load<D: Session, O>(
 fn read<'a, D: ReadBlocks>(
     disk: &mut D,
     source: &BootSource<'_>,
-    policy: &Policy<'_>,
+    reader: &Reader<'_, impl Fn(Step)>,
     raw: &'a mut [u8; SIZE],
 ) -> Result<PlanRead<'a>, D::Error> {
+    (reader.begin)(Step::Partition);
     let mut part = match gpt::open(disk, source.partition()) {
         Ok(p) => p,
         Err(gpt::Error::Io(e)) => return Err(e),
         _ => return Ok(PlanRead::Unavailable),
     };
+    (reader.begin)(Step::PlanFile);
     match fs::read_file(&mut part, source.path(), raw) {
         Ok(SIZE) => {}
         Err(fs::Error::NeedsRecovery) => return Ok(PlanRead::NeedsRecovery),
         Err(fs::Error::Io(gpt::Error::Io(e))) => return Err(e),
         _ => return Ok(PlanRead::Unavailable),
     }
-    let Some(plan) = verify(raw, policy, source.partition()) else {
+    (reader.begin)(Step::PlanCheck);
+    let Some(plan) = verify(raw, &reader.policy, source.partition()) else {
         return Ok(PlanRead::Unavailable);
     };
     if !matches!(plan.mode, Mode::Working) {
@@ -397,6 +401,7 @@ fn read<'a, D: ReadBlocks>(
         let Some(marker) = path(&mut name, source.path(), WORKING_SUFFIX) else {
             return Ok(PlanRead::Unavailable);
         };
+        (reader.begin)(Step::PlanFile);
         let mut command = [0; 8];
         match fs::read_file(&mut part, marker, &mut command) {
             Err(fs::Error::Missing) => return Ok(PlanRead::Signed(plan)),
@@ -413,7 +418,7 @@ pub fn fetch<'a, D: ReadBlocks>(
     choice: Slot<'_>,
     disk: &mut D,
     source: &BootSource<'_>,
-    policy: Policy<'_>,
+    reader: &Reader<'_, impl Fn(Step)>,
     record: &'a mut [u8; 512],
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
 ) -> Result<Option<split::Download<'a>>, D::Error> {
@@ -430,13 +435,16 @@ pub fn fetch<'a, D: ReadBlocks>(
     let pinned = Policy {
         archive_sha256: Some(choice.archive),
         kernel_version: Some(choice.version),
-        ..policy
+        ..reader.policy
     };
     split::fetch(
         disk,
         &kit,
         descriptor,
-        pinned,
+        &Reader {
+            policy: pinned,
+            begin: &reader.begin,
+        },
         &choice.record,
         record,
         reserve,
