@@ -236,12 +236,11 @@ fn port<D: Bus<Error = ()>>(device: D) -> Port<D> {
 
 #[test]
 fn recover_preflight_faults_before_read_or_write_without_losing_ldo2() {
-    const STATUS: usize = 0x1c;
-    const BUSY: u32 = 1 << 8;
+    const INTERRUPT_MASK: usize = 0x64;
     // The state and drive checks each read VSEL, three assignments and CTRL.
     const BEFORE_WRITE: usize = 2 * 2 * 5;
     for (register, value) in [
-        (STATUS, BUSY),
+        (INTERRUPT_MASK, NO_ACK),
         (INTERRUPT, NO_ACK),
         (FIFO_STATUS, EMPTY | 1),
     ] {

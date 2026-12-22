@@ -8,14 +8,20 @@ const STATUS: usize = 0x1c;
 const SL_CNFG: usize = 0x20;
 const TX: usize = 0x50;
 const RX: usize = 0x54;
+const PACKET_STATUS: usize = 0x58;
+const PACKET_BUSY: u32 = 1;
 const FIFO_CONTROL: usize = 0x5c;
 const FIFO_STATUS: usize = 0x60;
+const CLK_DIVISOR: usize = 0x6c;
+// TRM §33.5.21. The slave queues occupy a separate pair of nibbles.
+const MASTER_FIFO_COUNTS: u32 = 0xff;
 const INT_MASK: usize = 0x64;
 const INT_STATUS: usize = 0x68;
 const BUS_CLEAR: usize = 0x84;
 const CONFIG_LOAD: usize = 0x8c;
 
-const MASTER: u32 = (1 << 11) | (1 << 10); // New master FSM and packet mode.
+const PACKET_MODE: u32 = 1 << 10;
+const MASTER: u32 = (1 << 11) | PACKET_MODE; // New master FSM and packet mode.
 const DEBOUNCE: u32 = 7 << 12;
 const NEWSL: u32 = 1 << 2;
 const NACK: u32 = 1 << 1;
@@ -47,6 +53,13 @@ pub enum Error {
     Fifo,
 }
 
+impl Error {
+    pub fn is_nack(self) -> bool {
+        const NO_ACK: u32 = 1 << 3;
+        matches!(self, Self::Transfer(status) if status & FAULT == NO_ACK)
+    }
+}
+
 pub struct Controller<'a, R, T> {
     io: &'a mut R,
     timer: &'a T,
@@ -54,13 +67,136 @@ pub struct Controller<'a, R, T> {
     failed: bool,
 }
 
-fn idle(io: &impl Registers) -> Result<(), Error> {
+#[derive(Clone, Copy)]
+enum Entry {
+    Live,
+    Owned,
+}
+
+impl Entry {
+    fn idle(self, io: &impl Registers) -> bool {
+        // TRM §33.4.1. STATUS applies only in normal mode.
+        if io.read(CNFG) & PACKET_MODE == 0 {
+            return io.read(STATUS) & BUSY == 0;
+        }
+        // After reset or initial idle qualification, the
+        // exclusive owner uses ALL_DONE and FIFO counts. The T124 packet
+        // status can still show BUSY after a completed repeated start.
+        matches!(self, Self::Owned) || io.read(PACKET_STATUS) & PACKET_BUSY == 0
+    }
+}
+
+/// Fixed packet profile for a controller the port can reset exclusively.
+/// Only three configuration words may differ from reset (TRM §33.5).
+pub struct PacketProfile {
+    divisor: u32,
+    fifo: u32,
+}
+
+impl PacketProfile {
+    const TRIGGERS: u32 = (7 << 5) | (7 << 2);
+    const SLAVE_ADDR1: usize = 0x2c;
+    const SLAVE_ADDR2: usize = 0x30;
+    const TLOW_EXT: usize = 0x34;
+    const SLAVE_DELAY: usize = 0x3c;
+    const SLAVE_MASK: usize = 0x40;
+    const DELAY_RESET: u32 = 0x1e;
+    const MASK_RESET: u32 = 0xfd;
+    const DIV_RESET: u32 = 0x0019_0001;
+    const CFG_RESET: u32 = 1 << 11;
+    const TIMING: usize = 0x94;
+    const TIMING_RESET: [u32; 4] = [0x204, 0x0407_0404, 0x308, 0x000b_0b0b];
+    const BUS_CLEAR_RESET: u32 = 0x0009_0004;
+
+    fn matches(&self, io: &impl Registers) -> bool {
+        io.read(CNFG) == MASTER
+            && io.read(SL_CNFG) == NEWSL
+            && io.read(Self::SLAVE_ADDR1) == 0
+            && io.read(Self::SLAVE_ADDR2) == 0
+            && io.read(Self::TLOW_EXT) == 0
+            && io.read(Self::SLAVE_DELAY) == Self::DELAY_RESET
+            && io.read(Self::SLAVE_MASK) == Self::MASK_RESET
+            && io.read(CLK_DIVISOR) == self.divisor
+            && io.read(FIFO_CONTROL) == self.fifo
+            && io.read(BUS_CLEAR) == Self::BUS_CLEAR_RESET
+            && Self::TIMING_RESET
+                .iter()
+                .enumerate()
+                .all(|(i, v)| io.read(Self::TIMING + i * 4) == *v)
+            && io.read(INT_STATUS) & DONE == 0
+            && idle(io, Entry::Owned).is_ok()
+    }
+
+    /// This is a configuration check only. No TX is legal before reset.
+    pub fn capture(
+        io: &impl Registers,
+        timer: &impl Timer,
+        divisor: u16,
+    ) -> Result<Option<Self>, Error> {
+        const DRAIN_US: u32 = 600; // Over four bytes at standard speed.
+        const STANDARD_DIV_SHIFT: u32 = 16;
+        let profile = Self {
+            divisor: u32::from(divisor) << STANDARD_DIV_SHIFT,
+            fifo: io.read(FIFO_CONTROL) & Self::TRIGGERS,
+        };
+        let snapshot = || {
+            let config = io.read(CNFG);
+            if config & PACKET_MODE == 0 && io.read(STATUS) & BUSY != 0 {
+                return Err(Error::NotReady);
+            }
+            Ok((
+                config,
+                io.read(FIFO_STATUS),
+                io.read(INT_STATUS),
+                profile.matches(io),
+            ))
+        };
+        let before = snapshot()?;
+        if !timer.delay(DRAIN_US) || before != snapshot()? {
+            return Err(Error::NotReady);
+        }
+        let (_, _, _, admitted) = before;
+        Ok(admitted.then_some(profile))
+    }
+
+    /// The caller has asserted and released reset since capture. Require
+    /// proof that the old packet engine was actually reset before use.
+    pub fn restore<'a, R: Registers, T: Timer>(
+        &self,
+        io: &'a mut R,
+        timer: &'a T,
+        id: u8,
+    ) -> Result<Controller<'a, R, T>, Error> {
+        if id >= CONTROLLER_COUNT
+            || io.read(CNFG) != Self::CFG_RESET
+            || io.read(CLK_DIVISOR) != Self::DIV_RESET
+            || io.read(FIFO_CONTROL) != 0
+        {
+            return Err(Error::NotReady);
+        }
+        io.write(CLK_DIVISOR, self.divisor);
+        io.write(FIFO_CONTROL, self.fifo);
+        io.write(CNFG, MASTER);
+        io.write(CONFIG_LOAD, 1);
+        if !timer.wait(|| io.read(CONFIG_LOAD) == 0) || !self.matches(io) {
+            return Err(Error::NotReady);
+        }
+        Ok(Controller {
+            io,
+            timer,
+            id,
+            failed: false,
+        })
+    }
+}
+
+fn idle(io: &impl Registers, entry: Entry) -> Result<(), Error> {
     if io.read(INT_MASK) != 0
-        || io.read(STATUS) & BUSY != 0
+        || !entry.idle(io)
         || io.read(CONFIG_LOAD) != 0
         || io.read(BUS_CLEAR) & 1 != 0
         || io.read(FIFO_CONTROL) & 3 != 0
-        || io.read(FIFO_STATUS) != EMPTY
+        || io.read(FIFO_STATUS) & MASTER_FIFO_COUNTS != EMPTY
         || io.read(INT_STATUS) & FAULT != 0
     {
         return Err(Error::NotReady);
@@ -68,8 +204,8 @@ fn idle(io: &impl Registers) -> Result<(), Error> {
     Ok(())
 }
 
-fn ready(io: &impl Registers) -> Result<(), Error> {
-    idle(io)?;
+fn ready(io: &impl Registers, entry: Entry) -> Result<(), Error> {
+    idle(io, entry)?;
     if io.read(CNFG) & !DEBOUNCE != MASTER || io.read(SL_CNFG) & !NACK != NEWSL {
         return Err(Error::NotReady);
     }
@@ -82,7 +218,7 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         if id >= CONTROLLER_COUNT {
             return Err(Error::NotReady);
         }
-        ready(io)?;
+        ready(io, Entry::Live)?;
         Ok(Self {
             io,
             timer,
@@ -97,7 +233,7 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         if id >= CONTROLLER_COUNT {
             return Err(Error::NotReady);
         }
-        idle(io)?;
+        idle(io, Entry::Live)?;
         let config = io.read(CNFG);
         if config & !(DEBOUNCE | MASTER) != 0 || io.read(SL_CNFG) & !(NEWSL | NACK) != 0 {
             return Err(Error::NotReady);
@@ -130,6 +266,13 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         }
     }
 
+    pub fn finish(self) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::Transfer(self.io.read(INT_STATUS)));
+        }
+        ready(self.io, Entry::Owned)
+    }
+
     fn clear_done(&self) -> Result<(), Error> {
         let status = self.io.read(INT_STATUS);
         if status & FAULT != 0 {
@@ -154,7 +297,7 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         // A pre-existing BUSY, fault or unexpected FIFO state also needs
         // an explicit port recovery before the next transaction.
         self.failed = true;
-        ready(self.io)?;
+        ready(self.io, Entry::Owned)?;
         self.clear_done()?;
 
         // A failed transaction may still be on the wire. Recovery and
@@ -186,7 +329,7 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         let mut status = 0;
         if !self.timer.wait(|| {
             status = io.read(INT_STATUS);
-            status & FAULT != 0 || (status & complete != 0 && io.read(STATUS) & BUSY == 0)
+            status & FAULT != 0 || (status & complete != 0)
         }) {
             return Err(Error::Timeout);
         }
@@ -194,12 +337,12 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
             return Err(Error::Transfer(status));
         }
         let read = value.is_none();
-        if io.read(FIFO_STATUS) != (EMPTY | u32::from(read)) {
+        if io.read(FIFO_STATUS) & MASTER_FIFO_COUNTS != (EMPTY | u32::from(read)) {
             return Err(Error::Fifo);
         }
         let result = if read { io.read(RX) as u8 } else { 0 };
         self.clear_done()?;
-        idle(io)?;
+        idle(io, Entry::Owned)?;
         self.failed = false;
         Ok(result)
     }
@@ -307,6 +450,7 @@ mod tests {
             self.writes.borrow_mut().push((offset, value));
             match offset {
                 TX => {
+                    self.set(PACKET_STATUS, PACKET_BUSY | PACKET_ID_ONE);
                     self.set(INT_STATUS, self.read(INT_STATUS) | self.event);
                     self.set(FIFO_STATUS, self.fifo);
                 }
@@ -339,7 +483,7 @@ mod tests {
     fn preparation_requires_idle_exclusive_controller() {
         let clock = Clock::default();
         for (reg, value) in [
-            (STATUS, BUSY),
+            (PACKET_STATUS, PACKET_BUSY),
             (INT_MASK, 1),
             (CONFIG_LOAD, 1),
             (FIFO_CONTROL, 2),
@@ -357,6 +501,10 @@ mod tests {
         let mut io = Fake::new();
         io.set(CNFG, 0x2000);
         io.set(SL_CNFG, 0);
+        io.set(STATUS, BUSY);
+        assert!(Controller::prepare(&mut io, &clock, 0).is_err());
+        assert!(io.writes.borrow().is_empty());
+        io.set(STATUS, 0);
         assert!(Controller::new(&mut io, &clock, 0).is_err());
         assert!(Controller::prepare(&mut io, &clock, 6).is_err());
         assert!(Controller::prepare(&mut io, &clock, 0).is_ok());
@@ -374,7 +522,7 @@ mod tests {
         for address in [0, 7, 0x78, 0x7f, 0x80, 0xb0] {
             assert_eq!(bus.write(address, 0, 0), Err(Error::Address));
         }
-        bus.io.set(STATUS, BUSY);
+        bus.io.set(INT_MASK, 1);
         assert_eq!(bus.read(0x58, 0), Err(Error::NotReady));
         assert!(io.writes.borrow().is_empty());
     }
@@ -411,7 +559,7 @@ mod tests {
                 *io = Fake::new();
                 match resets {
                     1 => return Err(Error::Timeout),
-                    2 => io.set(STATUS, BUSY),
+                    2 => io.set(PACKET_STATUS, PACKET_BUSY),
                     3 => io.event = NACK_EVENT,
                     _ => {}
                 }

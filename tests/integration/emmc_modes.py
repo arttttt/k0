@@ -12,6 +12,8 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R1, UC_ARM_REG_R2
 from emmc_tree import board_tree, node
 import logo
 import normal_boot
+import storage_recovery
+import power_bus as power
 from plan_boot import REQUEST, boot_result, encode
 from probe_image import unpack
 from ram_pair import kit_pair, overlay, repack
@@ -29,7 +31,10 @@ INHERITED = 0x0004d00d
 MOCHA_DELAYS = (4, 4, 0)
 ALTERNATE_DELAYS = (7, 5, 2)
 TAP_SHIFT, TRIM_SHIFT = 16, 24
-FAST_SOURCE, ORIGINAL_SOURCE = 8, 14
+HS200_X8_SOURCE, FAST_SOURCE, ORIGINAL_SOURCE = 3, 8, 14
+HS200_X8_HZ, NORMAL_HZ, DDR_HZ = 163_200_000, 81_600_000, 40_800_000
+HS200_X8_REDUCED = 0x207  # /4 for the final switch to HS.
+BASE_MHZ = {FAST_SOURCE: 82, HS200_X8_SOURCE: 164}
 COMMAND_CRC, SWITCH_FAILED = 0x28000, 0x980
 CARD_FAILURE, CONTROLLER_FAILURE = 2, 3
 RESTORE_FAULTS = ("restore-car", "restore-clock", "restore-misc", "restore-card", "final-timing")
@@ -67,6 +72,7 @@ class FastCard(release.Card):
         super().__init__(disk, False)
         self.name, self.expected = name, expected
         self.taps, self.sources, self.changes = [], [], []
+        self.supply = None
         self.pending_sample = None
         self.silent_since = None
         self.inhibited = False
@@ -143,8 +149,17 @@ class FastCard(release.Card):
         cpu.mem_write(base + PLLP_MISC, struct.pack("<I", 1 << 18))
         self.source = lambda: int.from_bytes(cpu.mem_read(base + SOURCE, 4), "little")
 
+        if self.supply:
+            self.supply.attach(cpu, base, self)
+
         def change(cpu, kind, address, size, value, data):
-            assert address == base + SOURCE and size == 4 and value in (FAST_SOURCE, ORIGINAL_SOURCE)
+            assert size == 4
+            if address != base + SOURCE and self.supply:
+                self.supply.clock(cpu, address - base, value)
+                return
+            assert address == base + SOURCE and value in (*BASE_MHZ, ORIGINAL_SOURCE)
+            if value == HS200_X8_SOURCE:
+                assert self.supply and self.supply.gated and len(self.supply.samples) == 4
             assert not self.word(CLOCK_CONTROL) & CARD_CLOCK
             self.sources.append(value)
             if ((self.name == "enter-car" and value == FAST_SOURCE and self.high_speed == 2)
@@ -215,7 +230,7 @@ class FastCard(release.Card):
                 return
             # Check activation before the sweep writes its first candidate TAP.
             if (reg == VENDOR_CLOCK and self.word(reg) == self.inherited
-                    and self.source() == FAST_SOURCE and value != self.inherited):
+                    and self.source() in BASE_MHZ and value != self.inherited):
                 trim = self.trim if self.high_speed == 2 else self.ddr_trim
                 assert value >> TAP_SHIFT == self.tap | (trim << (TRIM_SHIFT - TAP_SHIFT))
             if self.name == "restore-clock" and reg == VENDOR_CLOCK and value == self.inherited:
@@ -241,7 +256,7 @@ class FastCard(release.Card):
             assert self.word(HOST_CONTROL) & (WIDTH4 | WIDTH8) == self.width
             if self.high_speed == 2:
                 assert self.power == CLASS and mode == HS200 | SAMPLE and clock == HS
-                assert self.source() == FAST_SOURCE and self.taps[-1] == 66
+                assert self.source() in BASE_MHZ and self.taps[-1] == 66
             elif self.high_speed and self.name == "ddr-switch-error":
                 assert not mode and clock == REDUCED and self.source() == ORIGINAL_SOURCE
             elif self.high_speed:
@@ -278,12 +293,12 @@ class FastCard(release.Card):
         clock = self.word(CLOCK_CONTROL) & 0xffff
         self.put(0x10, 0x900)
         if cmd == 21:
-            assert value == CMD21 and not arg and clock == HS and self.source() == FAST_SOURCE
+            assert value == CMD21 and not arg and clock == HS and self.source() in BASE_MHZ
             assert self.word(4) == {WIDTH8: 128, WIDTH4: 64}[self.width]
             assert self.word(HOST_CONTROL_2_WORD) >> 16 == HS200 | EXECUTE
             assert self.word(VENDOR_CLOCK) & 0x0c == 8
             assert self.word(VENDOR_CLOCK) >> TRIM_SHIFT == self.trim
-            assert (self.word(VENDOR_CLOCK) >> 8) & 255 == 82
+            assert (self.word(VENDOR_CLOCK) >> 8) & 255 == BASE_MHZ[self.source()]
             assert self.word(VENDOR_MISC) & (1 << 3)
             tap = (self.word(VENDOR_CLOCK) >> 16) & 255
             assert self.silent_since is None
@@ -295,7 +310,9 @@ class FastCard(release.Card):
             elif self.name == "unsampled" and tap == SILENT_TAP:
                 # The timer runs but this command never raises an IRQ.
                 self.silent_since = self.now
-            elif self.name != "no-window" and (24 <= tap <= 80 or 112 <= tap <= 128):
+            elif (self.name != "no-window"
+                  and not (self.name == "retune" and self.source() == HS200_X8_SOURCE)
+                  and (24 <= tap <= 80 or 112 <= tap <= 128)):
                 self.put(HOST_CONTROL_2_WORD, (HS200 | SAMPLE) << 16)
                 self.irq = BUFFER_READY
             else:
@@ -310,7 +327,7 @@ class FastCard(release.Card):
         self.changes.append((index, byte))
         self.irq = 3
         if index == TIMING and self.high_speed == 2:
-            assert clock == REDUCED and byte == 1
+            assert clock == (HS200_X8_REDUCED if self.source() == HS200_X8_SOURCE else REDUCED) and byte == 1
         else:
             assert clock == IDENT
         if index == POWER:
@@ -423,7 +440,7 @@ class FastCard(release.Card):
             assert self.commands.count(0) == 4 and not self.sources
             assert (BUS_WIDTH, 6) in self.changes and (BUS_WIDTH, 5) in self.changes
         if self.expected[-1] == HS:
-            assert self.taps == list(range(11, 256)) + [66]
+            assert self.taps == list(range(11, 256)) * (2 if self.name == "retune" else 1) + [66]
             assert self.changes[-1] == (TIMING, 1) or self.name == "retained"
         elif self.expected[-1] == DDR:
             assert (BUS_WIDTH, 6) in self.changes
@@ -468,7 +485,7 @@ REFERENCE_TRACES = {
 }
 
 
-def probe_sample(tree, binary, kernel, card, *, passive=False):
+def probe_sample(tree, binary, kernel, card, *, passive=False, stop=False):
     """Exercise the actual trace encoder with either no request or one LBA."""
     trace = b"-------- " * 40
     request = 'k0,probe = "0-1234abcd"; k0,trace = "' + trace.decode() + '";'
@@ -494,6 +511,12 @@ def probe_sample(tree, binary, kernel, card, *, passive=False):
     cpu.reg_write(UC_ARM_REG_R2, release.IN_TREE)
     embedded = release.BASE + len(binary) - len(kernel)
     cpu.emu_start(release.BASE, embedded, count=10_000_000)
+    if stop:
+        # board_main returned PowerBus. The entry stub must remain at WFI.
+        from unicorn.arm_const import UC_ARM_REG_R0
+        assert cpu.reg_read(UC_ARM_REG_PC) < embedded and cpu.reg_read(UC_ARM_REG_R0) == 9
+        assert not card.commands and not card.sources
+        return None
     assert cpu.reg_read(UC_ARM_REG_PC) == embedded
     raw = bytes(cpu.mem_read(release.IN_TREE + incoming.index(trace), len(trace)))
     if card.name in REFERENCE_TRACES:
@@ -501,7 +524,56 @@ def probe_sample(tree, binary, kernel, card, *, passive=False):
     return raw.split()
 
 
+def power_samples(tree, binary, kernel):
+    disk = bytes(512 * release.SECTORS)
+    low, minimum, nominal, high = 0x44, 0x45, 0x47, 0x48
+    for name, voltage, fault, hz in (
+        ("qualified", nominal, None, HS200_X8_HZ),
+        ("minimum", minimum, None, HS200_X8_HZ),
+        ("low", low, None, NORMAL_HZ),
+        ("high", high, None, NORMAL_HZ),
+        ("retune", nominal, None, NORMAL_HZ),
+        ("ddr", nominal, None, DDR_HZ),
+        *((f, nominal, f, NORMAL_HZ) for f in ("sku", "no-fuse", "fifo", "nack", "pending-0", "divisor", "dfll")),
+        *((f, nominal, f, None) for f in ("gate", "reset", "lost", "load", "timeout",
+                                           "pending-1", "pending-2", "pending-3", "pending-4",
+                                           "activity", "normal-busy", "changed", "arbitration", "mixed")),
+    ):
+        card = FastCard(disk, name, (WIDTH8, 1, DDR) if hz == DDR_HZ else (WIDTH8, 2, HS))
+        supply = card.supply = power.PowerBus(voltage, fault)
+        fields = probe_sample(tree, binary, kernel, card, stop=hz is None)
+        if hz is None:
+            assert fields is None
+            active = name.startswith("pending-") or name in ("activity", "normal-busy", "changed")
+            resets = 2 if name in ("timeout", "arbitration", "mixed") else 1
+            if name in ("activity", "normal-busy", "changed", "pending-1", "pending-2"):
+                resets = 0
+            expected = [power.OPEN] + [power.ASSERT, power.RELEASE] * resets
+            if not active:
+                expected.append(power.CLOSE)
+            assert supply.events == expected, (name, supply.events)
+            assert supply.gated == (not active and name != "gate")
+            print(f"PowerBus stop before Linux: {name}")
+            continue
+        assert card.check() == 1 and supply.gated
+        assert int(fields[14], 16) == hz
+        expected = [HS200_X8_SOURCE if hz == HS200_X8_HZ else FAST_SOURCE, ORIGINAL_SOURCE]
+        if name == "retune":
+            expected = [HS200_X8_SOURCE, ORIGINAL_SOURCE] + expected
+            assert card.commands.count(0) == 3
+        assert card.sources == expected, (name, card.sources)
+        if fault in ("sku", "no-fuse", "pending-0", "dfll"):
+            assert not supply.events
+        elif fault in ("fifo", "divisor"):
+            assert supply.events == [power.OPEN, power.CLOSE]
+        else:
+            assert supply.events == [power.OPEN] + [power.ASSERT, power.RELEASE] * (
+                2 if fault == "nack" else 1) + [power.CLOSE]
+        print(f"Power bus {name}, card clock {hz}")
+
+
 def probe_samples(tree, binary, kernel):
+    power_samples(tree, binary, kernel)
     disk = bytes(512 * release.SECTORS)
     card = FastCard(disk, "passive", None)
     fields = probe_sample(tree, binary, kernel, card, passive=True)
@@ -570,6 +642,10 @@ def run(tmp, control, rails_only):
     key, working, _ = prepare_kits(tmp, tmp, modules="handoff split logo")
     binary = (tmp / "out/mocha/k0.bin").read_bytes()
     probe_samples(tree, binary, kernel)
+    card = FastCard(bytes(512 * release.SECTORS), "power-timeout", None)
+    card.supply = power.PowerBus(0x47, "timeout")
+    storage_recovery.exercise(tmp, base, binary, True, card, power_failure=True)
+    print("Power bus timeout requests bootloader without Linux handoff")
     pair = tmp / "1234abcd"
     pair.mkdir()
 
@@ -592,8 +668,13 @@ def run(tmp, control, rails_only):
         if name == "cleanup-error":
             reason = 3
         result = boot_result(signed, role, reason, kernel)
+        card = FastCard(disk, name, expected, delays)
+        if name == "qualified":
+            card.supply = power.PowerBus(0x47)
         normal_boot.exercise(tmp, pair, working.image, disk, case, None, split=True,
-                             full=True, result=result, model=FastCard(disk, name, expected, delays))
+                             full=True, result=result, model=card)
+        if name == "qualified":
+            assert card.sources == [HS200_X8_SOURCE, ORIGINAL_SOURCE]
 
     root = tmp / "root"
     plan = encode(root, key, 1, "APP", working.path)
@@ -613,6 +694,7 @@ def run(tmp, control, rails_only):
     marked = tmp / "marked"
     kit_pair(marked, control, tmp / "out/mocha/k0.bin", working,
              working.record_digest(tmp), True, False, True)
+    boot("qualified", (WIDTH8, 2, HS), plan)
     boot("cal-hs200", (WIDTH8, 2, HS), plan)
     for fault in ("cal-stuck", "invalid-codes"):
         print(f"Testing {fault}")

@@ -16,6 +16,8 @@ const CLAMP_STATUS: usize = 0x2c;
 #[cfg(feature = "display")]
 const DIS: u32 = 1 << 18;
 
+#[cfg(feature = "storage")]
+mod i2c;
 #[cfg(feature = "display")]
 mod panel;
 #[cfg(feature = "storage")]
@@ -83,6 +85,18 @@ pub fn acquire(_access: crate::hardware::entry::PeripheralAccess) -> (Clocks, Co
 }
 
 impl Clocks {
+    #[cfg(feature = "storage")]
+    pub fn sku(&self) -> Option<u8> {
+        const FUSE: u32 = 1 << (39 - 32);
+        const SKU_INFO: usize = 0x110;
+        if !gates::live(&self.car, gates::GATES_H, gates::RESET_H, FUSE) {
+            return None;
+        }
+        // SAFETY: the fuse shadow bank is clocked and out of reset.
+        let fuses = unsafe { Mmio::<0x7000_f800, 0x400>::take() };
+        Some(fuses.read(SKU_INFO) as u8)
+    }
+
     #[cfg(feature = "handoff")]
     pub fn request_bootloader(&mut self) {
         k0::drivers::reset::tegra124::bootloader(&mut self.pmc);

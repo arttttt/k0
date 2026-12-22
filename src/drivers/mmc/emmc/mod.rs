@@ -274,6 +274,10 @@ impl Identity {
                         continue;
                     }
                 };
+                if b.hz < mode.min_hz {
+                    // A lower point is a separate choice, with its own lane order.
+                    continue;
+                }
                 if b.hz == 0
                     || b.hz > ceiling
                     || (mode.timing == Timing::Hs200 && b.hz <= HS_SDR.max_hz)

@@ -114,15 +114,18 @@ impl<'a, R: Port, C: SdmmcClock, T: Timer, G: Registers> Host<'a, R, C, T, G> {
         self.io.read(reg) == value
     }
 
-    fn plan(&self, timing: Timing, ceiling: u32) -> Option<u32> {
+    fn plan(&self, timing: Timing, ceiling: u32) -> Option<(u32, u32)> {
         let (limit, card_divider) = match timing {
             Timing::Hs200 => (self.wiring.hs200_hz, 1),
             Timing::Ddr52 => (self.wiring.ddr_hz, 2),
             _ => return None,
         };
-        let input = self.source.transfer_hz();
+        let input = self
+            .source
+            .transfer_hz(limit.min(ceiling).checked_mul(card_divider)?)?;
         let hz = input / card_divider;
-        (hz != 0 && input.is_multiple_of(card_divider) && hz <= limit.min(ceiling)).then_some(hz)
+        (hz != 0 && input.is_multiple_of(card_divider) && hz <= limit.min(ceiling))
+            .then_some((input, hz))
     }
 }
 
@@ -168,7 +171,7 @@ impl<R: Port, C: SdmmcClock, T: Timer, G: Registers> Phy for &Host<'_, R, C, T, 
         self.wiring.vcc
     }
     fn bus(&self, timing: Timing, ceiling: u32) -> Result<FastBus, Rejection> {
-        let hz = self.plan(timing, ceiling).ok_or(Rejection::Wiring)?;
+        let (_, hz) = self.plan(timing, ceiling).ok_or(Rejection::Wiring)?;
         self.state()?;
         Ok(FastBus {
             width: self.width,
@@ -199,7 +202,7 @@ impl<R: Port, C: SdmmcClock, T: Timer, G: Registers> Phy for &Host<'_, R, C, T, 
             .map_err(|error| (error, Rejection::Calibration))
     }
     fn activate(&self, setting: Setting) -> Result<u32, Error> {
-        let hz = self
+        let (source, hz) = self
             .plan(setting.timing, setting.hz)
             .ok_or(Error::NotReady)?;
         if hz != setting.hz || self.saved.get().is_some() {
@@ -209,7 +212,6 @@ impl<R: Port, C: SdmmcClock, T: Timer, G: Registers> Phy for &Host<'_, R, C, T, 
         if !self.pads.ready(self.io) {
             return Err(Error::NotReady);
         }
-        let source = self.source.transfer_hz();
         let delays = self.wiring.delays.ok_or(Error::NotReady)?;
         let (phase, cap) = match setting.timing {
             Timing::Hs200 => (delays.hs200(), ENABLE_SDR104),
@@ -223,7 +225,7 @@ impl<R: Port, C: SdmmcClock, T: Timer, G: Registers> Phy for &Host<'_, R, C, T, 
             | PADPIPE_OVERRIDE
             | (source.div_ceil(MHZ) << BASE_MHZ_SHIFT)
             | phase;
-        if !self.source.enable_transfer()
+        if !self.source.enable_transfer(source)
             || !self.write_checked(VENDOR_CLOCK, clock)
             || !self.write_checked(VENDOR_MISC, old.misc | cap)
         {
@@ -402,10 +404,11 @@ mod tests {
             self.accesses.set(self.accesses.get() + 1);
             !self.fast.get()
         }
-        fn transfer_hz(&self) -> u32 {
-            RATE
+        fn transfer_hz(&self, ceiling: u32) -> Option<u32> {
+            (RATE <= ceiling).then_some(RATE)
         }
-        fn enable_transfer(&self) -> bool {
+        fn enable_transfer(&self, hz: u32) -> bool {
+            assert_eq!(hz, RATE);
             self.set(true)
         }
         fn restore(&self) -> bool {

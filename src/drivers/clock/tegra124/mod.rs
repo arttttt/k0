@@ -1,5 +1,6 @@
 //! Tegra124 CAR gates, resets and SDMMC clock sources (t12x/arclk_rst.h).
 use crate::drivers::Registers;
+pub mod dfll;
 pub mod sdmmc;
 
 pub const RESET_L: usize = 0x04;

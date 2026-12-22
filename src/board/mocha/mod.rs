@@ -46,7 +46,7 @@ const LEFT_HOST: Host = Host::A;
 
 pub(crate) enum Destination {
     Embedded,
-    #[cfg(feature = "split")]
+    #[cfg(feature = "storage")]
     Stop(Error),
     #[cfg(feature = "verify")]
     Release(release::Target),
@@ -161,9 +161,16 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     }
                     #[cfg(feature = "storage")]
                     if inputs.device == k0::config::request::BootDevice::Emmc
-                        && let Some(emmc) = _hosts.emmc
+                        && let Some(mut emmc) = _hosts.emmc
                         && (inputs.verification.is_some() || !inputs.display.standalone())
                     {
+                        if (inputs.source.is_some()
+                            || inputs.probe.sector.is_some()
+                            || inputs.probe.partition.is_some())
+                            && let Err(error) = card::qualify(&mut emmc, &mut clocks, &timer)
+                        {
+                            return Destination::Stop(error);
+                        }
                         return clocks
                             .with_sdmmc(emmc, &timer, card::routed, |io, ready, signals| {
                                 if inputs.source.is_none()
@@ -193,7 +200,12 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     Destination::Embedded
                 })();
                 #[cfg(feature = "handoff")]
-                if recovery && matches!(destination, Destination::Embedded) {
+                if recovery
+                    && matches!(
+                        destination,
+                        Destination::Embedded | Destination::Stop(Error::PowerBus)
+                    )
+                {
                     // A reset never lends staging to Linux. Display access may
                     // already be lost and cannot be a prerequisite for recovery.
                     clocks.request_bootloader();

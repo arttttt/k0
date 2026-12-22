@@ -25,9 +25,8 @@
         // Fixed VCCQ on SMPS8. No rail changes during handoff.
         mmc-hs200-1_8v;
         mmc-ddr-1_8v;
-        // R24.1 tegra12_dvfs.c permits up to 82 MHz at the
-        // inherited 51 MHz operating point. DDR divides SDCLK by two.
-        max-frequency = <81600000>;
+        // The high HS200 point also needs a live VDD_CORE grant.
+        max-frequency = <163200000>;
         k0,sdr-max-hz = <25500000>;
         k0,ddr-max-hz = <40800000>;
         // R24.1 mocha-pinmux-e1780 drive_gma, K1 TRM table 63.

@@ -6,6 +6,31 @@ use crate::drivers::{Timer, i2c::Bus};
 // The two register pages use consecutive 7-bit I2C addresses.
 const PMIC: u8 = 0x58;
 const GPIO: u8 = 0x59;
+
+/// TPS65913 SWCU132, tables 1-51/52. Only report an active, steady
+/// low-range setpoint. This is a read of the regulator, not an ADC.
+pub fn smps7_mv(bus: &mut impl Bus) -> Option<u16> {
+    const CTRL: u8 = 0x30;
+    const VOLTAGE: u8 = 0x33;
+    const STATUS_MASK: u8 = 0x30;
+    const AUTO: u8 = 0x10;
+    const PWM: u8 = 0x30;
+    const RANGE: u8 = 0x80;
+    const FIRST_LINEAR: u8 = 6;
+    const BASE_MV: u16 = 500;
+    const STEP_MV: u16 = 10;
+    let mut sample = || Some((bus.read(PMIC, CTRL).ok()?, bus.read(PMIC, VOLTAGE).ok()?));
+    let (control, code) = sample()?;
+    if !matches!(control & STATUS_MASK, AUTO | PWM)
+        || code & RANGE != 0
+        || code < FIRST_LINEAR
+        || sample()? != (control, code)
+    {
+        return None;
+    }
+    Some(BASE_MV + u16::from(code - FIRST_LINEAR) * STEP_MV)
+}
+
 const LDO2_CTRL: u8 = 0x52;
 const LDO5_CTRL: u8 = 0x58;
 const ACTIVE: u8 = 0x01;
@@ -249,6 +274,63 @@ mod tests {
     // Independent wire values from Linux mfd/palmas.h and the TPS65913
     // register map. Exercise preservation of unrelated LDO and GPIO bits.
     const PMIC_PAGE: u8 = 0x58;
+    #[test]
+    fn smps7_requires_two_stable_active_low_range_samples() {
+        const CTRL: u8 = 0x30;
+        const VOLTAGE: u8 = 0x33;
+        const AUTO: u8 = 0x11;
+        const PWM: u8 = 0x33;
+        const ECO: u8 = 0x22;
+        const OFF: u8 = 0;
+        const RANGE: u8 = 0x80;
+        const BELOW_LINEAR: u8 = 5;
+        const NOMINAL: u8 = 0x47;
+        struct Samples<'a>(&'a [u8]);
+        impl Bus for Samples<'_> {
+            type Error = ();
+            fn read(&mut self, device: u8, register: u8) -> Result<u8, ()> {
+                let (&value, rest) = self.0.split_first().ok_or(())?;
+                assert_eq!(device, PMIC_PAGE);
+                assert_eq!(
+                    register,
+                    if self.0.len().is_multiple_of(2) {
+                        CTRL
+                    } else {
+                        VOLTAGE
+                    }
+                );
+                self.0 = rest;
+                Ok(value)
+            }
+            fn write(&mut self, _: u8, _: u8, _: u8) -> Result<(), ()> {
+                panic!("unexpected regulator write")
+            }
+        }
+        let sample = |bytes| super::smps7_mv(&mut Samples(bytes));
+        for (code, mv) in [(0x44, 1120), (0x45, 1130), (NOMINAL, 1150), (0x48, 1160)] {
+            for mode in [AUTO, PWM] {
+                assert_eq!(
+                    super::smps7_mv(&mut Samples(&[mode, code, mode, code])),
+                    Some(mv)
+                );
+            }
+        }
+        for (mode, code) in [
+            (OFF, NOMINAL),
+            (ECO, NOMINAL),
+            (AUTO, RANGE | NOMINAL),
+            (AUTO, BELOW_LINEAR),
+        ] {
+            assert_eq!(
+                super::smps7_mv(&mut Samples(&[mode, code, mode, code])),
+                None
+            );
+        }
+        assert_eq!(sample(&[AUTO, NOMINAL, PWM, NOMINAL]), None);
+        assert_eq!(sample(&[AUTO, NOMINAL, AUTO, NOMINAL - 1]), None);
+        assert_eq!(sample(&[AUTO, NOMINAL]), None);
+    }
+
     const GPIO_PAGE: u8 = 0x59;
     const LDO2_CTRL: u8 = 0x52;
     const LDO2_VOLTAGE: u8 = 0x53;

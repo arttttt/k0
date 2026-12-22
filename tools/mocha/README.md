@@ -948,6 +948,13 @@ that the corresponding measurement was skipped.
 | 35–39 with only a sector read | Calibration stage, pad control, config, status and elapsed microseconds before restoration |
 | 35–39 with partition probe | APP read success, start LBA, sector count, GPT result, little-endian word at byte 56 |
 
+For an active HS200 probe, slot 14 reports `09ba3c00` (163.2 MHz)
+or `04dd1e00` (81.6 MHz). At 81.6 MHz, blank slots 18–19 indicate no
+recorded rejection. The higher point may have been skipped by a width,
+frequency or [power constraint](../../docs/mocha.md#core-supply-check).
+A recorded HS200 tuning failure followed by 81.6 MHz shows a retry.
+These slots do not identify a specific regulator fault.
+
 For a single-sector probe, calibration stages are 1 (comparator power),
 2 (waiting for ACTIVE), 3 (busy), 4 (checking codes), 5 (readback) and
 6 (ready). A blank stage means calibration was never attempted. A GMA

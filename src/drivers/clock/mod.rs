@@ -4,7 +4,9 @@ pub mod tegra124;
 /// encodes a clock register. Restoration remains retryable on lost writes.
 pub trait SdmmcClock {
     fn ready(&self) -> bool;
-    fn transfer_hz(&self) -> u32;
-    fn enable_transfer(&self) -> bool;
+    /// Highest supported input at or below the controller's limit, without I/O.
+    fn transfer_hz(&self, ceiling: u32) -> Option<u32>;
+    /// Apply exactly the previously selected input, or fail.
+    fn enable_transfer(&self, hz: u32) -> bool;
     fn restore(&self) -> bool;
 }

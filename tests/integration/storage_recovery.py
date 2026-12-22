@@ -31,7 +31,7 @@ class NarrowCard(Card):
             self.irq = 0
 
 
-def exercise(tmp, control, payload, bootloader, card, plan=None):
+def exercise(tmp, control, payload, bootloader, card, plan=None, *, power_failure=False):
     kernel, initrd, tree = unpack(control)
     assert payload.endswith(kernel)
     request = REQUEST
@@ -47,6 +47,9 @@ def exercise(tmp, control, payload, bootloader, card, plan=None):
     cpu.mem_map(0x7000e000, 4096)
     cpu.mem_write(0x60006010, struct.pack("<I", 1 << 15))
     cpu.mem_write(0x60006164, struct.pack("<I", 14))
+    if power_failure:
+        assert bootloader
+        card.setup_car(cpu, 0x60006000)
     for base, data in ((BASE, payload), (IN_TREE, tree)):
         cpu.mem_map(base, (len(data) + 4095) & ~4095)
         cpu.mem_write(base, data)
@@ -56,8 +59,11 @@ def exercise(tmp, control, payload, bootloader, card, plan=None):
     cpu.ctl_exits_enabled(True)
     cpu.ctl_set_exits([embedded, stop])
     cpu.emu_start(BASE, 0, timeout=240_000_000)
-    assert card.commands.count(0) == 2
-    assert not card.irq and card.word(0x2c) & 0xffff == 0x103
+    if power_failure:
+        assert not card.commands and card.supply.samples
+    else:
+        assert card.commands.count(0) == 2
+        assert not card.irq and card.word(0x2c) & 0xffff == 0x103
     assert cpu.reg_read(UC_ARM_REG_PC) == (stop if bootloader else embedded)
     assert cpu.reg_read(UC_ARM_REG_R0) == (7 if bootloader else 0)
     if bootloader:

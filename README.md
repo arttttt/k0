@@ -101,7 +101,9 @@ checks section boundaries on either byte source. The Mocha probes can
 [read a complete member](tools/mocha/README.md#full-member-read) or
 [plan RAM destinations](tools/mocha/README.md#placement-check).
 The [eMMC reader](docs/mocha.md#card-read-clock) negotiates its mode
-automatically. Mocha tries HS200, DDR52, then SDR. On one Mocha with
+automatically. Mocha tries HS200 at 163.2 MHz on a qualified eight-line
+bus, then HS200 at 81.6 MHz, DDR52 and SDR. On an SDW64G the first MiB
+of APP matched Linux at both HS200 rates. On one Mocha with
 an SDW16G, k0 read the GPT header over eight lines at 81.6 MHz in HS200
 and 40.8 MHz in DDR52. Both results matched Linux byte for byte.
 Older build commands can keep `fast-emmc` as a compatibility

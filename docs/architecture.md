@@ -442,6 +442,8 @@ the session before returning the download. The release job returns
 either a failure phase or a checked result. Only the result can supply
 a transfer target. The observer encodes that outcome without choosing
 a target. By default a failed release uses the embedded kernel.
+An unresolved [power bus fault](mocha.md#core-supply-check) blocks
+both Linux paths because the host cannot guarantee a safe handoff.
 For full handoff the request can opt into [stock recovery](mocha.md#stock-fastboot-recovery)
 with `k0,on-failure = "bootloader"`. Malformed requests still stop early.
 

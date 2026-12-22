@@ -236,10 +236,12 @@ storage checks and preserve the embedded path.
 The port starts with the firmware's 51 MHz SDMMC4 input and identifies
 the card on one line at /128 (398.44 kHz). The [board description](../src/board/mocha/mocha.dts)
 sets independent limits for each timing. The [board policy](../src/board/mocha/card.rs)
-tries each timing in order, widest supported bus first.
+tries each operating point in order, widest supported bus first. The
+163.2 MHz point is restricted to eight lines.
 
 | Timing | Lines | Card clock | Additional requirements |
 | --- | --- | --- | --- |
+| HS200 | 8 | 163.2 MHz | Same card and tuning requirements as 81.6 MHz, plus the [core supply check](#core-supply-check) |
 | HS200 | 8 or 4 | 81.6 MHz | eMMC 4.5+, HS52 and HS200 at 1.8 V, confirmed CMD21 window |
 | DDR52 | 8 or 4 | 40.8 MHz | eMMC 4.4+, HS52 and DDR at 1.8 V, DDR width switch |
 | High-speed SDR | 8, 4 or 1 | Up to 25.5 MHz | TAP 0, TRIM 4, timeout field 0xe and HS support |
@@ -314,13 +316,50 @@ profile. If the GMA write itself fails to restore, its state is unknown.
 In either case the embedded kernel may inherit changed drive settings.
 An unconfirmed restoration bars further card access, including an SDR retry.
 
-PLLP /5 is
-a Tegra12 tuning point in the same minimum voltage column as 51 MHz in
-R24.1 `tegra12_dvfs.c`. The higher 136 MHz point would need a separate
-core voltage check. Both modes use an 81.6 MHz input. The integer
-BASE_CLK_FREQ field reports 82 MHz. Divider calculations use the exact
-input. The vendor clock follows the R24.1 Tegra12 quirks with PADPIPE
-override enabled and SPI override cleared during the session.
+The SDMMC4 source stays on the fixed 408 MHz PLLP. CAR divider codes
+14, 8 and 3 supply 51, 81.6 and 163.2 MHz respectively. The SDHCI
+BASE_CLK_FREQ field rounds the two transfer inputs up to 82 and 164 MHz.
+Clock calculations use the exact rates. DDR52 divides 81.6 MHz by two.
+The vendor clock follows the R24.1 Tegra12 quirks with PADPIPE override
+enabled and SPI override cleared during the session.
+
+### Core supply check
+
+The SoC adapter caps HS200 at 81.6 MHz on discovery. The Mocha board can
+raise that cap for an active eMMC request only when both trees allow
+eight lines and at least 163.2 MHz. A lower ceiling in either tree wins.
+Passive probes and SD reads skip I2C5.
+
+* Check the clocked fuse shadow for SKU `0x27`. R24.1
+  `tegra12_speedo.c` maps it to SoC speedo ID 0. For that group the
+  SDMMC4 row in `tegra12_dvfs.c` requires at least 1125 mV above
+  136 MHz. The board limits the grant to 1150 mV.
+* Require gated I2C5 with its inherited PLLP /9 source, live CL_DVFS,
+  DVCO held in reset and the documented DFLL reset profile including
+  arbitration. Check for pending I²C requests twice, 2 µs apart, before
+  opening the gate, around reset and after the exchange. No DFLL writes.
+* Validate the packet configuration and observe FIFO counts and interrupt
+  state for 600 µs. On this port PACKET_TRANSFER_STATUS can retain BUSY
+  after ALL_DONE and RX drain. It cannot establish a fresh packet boundary.
+  Reset only I2C5 and verify reset defaults. Restore the packet settings
+  and check CONFIG_LOAD and readback before sending a packet.
+* Read TPS65913 SMPS7 control and voltage twice. Require identical pairs,
+  AUTO or PWM and the low range. Steps are 10 mV, so the accepted setpoints
+  are 1130, 1140 and 1150 mV. This checks the programmed setpoint. It cannot
+  detect transient voltage drops. k0 writes no regulator settings.
+* Close the clock gate and verify it before any card access. An unknown
+  SKU, an incompatible static configuration or an unsuitable sample leaves
+  the lower cap in force. A lone NACK allows the same fallback after a
+  50 µs STOP delay and confirmed controller reset and restoration.
+
+Activity detected after opening the gate, a timeout, arbitration loss or
+unconfirmed restoration forbids Linux entry. If the bus may still be active,
+k0 leaves its clock on. With [stock recovery](#stock-fastboot-recovery)
+configured, k0 requests a reboot into the bootloader. Otherwise the ARM
+entry stub stops with `PowerBus` (9). The screen may remain still. Hold
+Power to force a restart. No boot report can be delivered to Linux here.
+
+### Card negotiation and tuning
 
 CMD6 can change only volatile BUS_WIDTH, HS_TIMING and POWER_CLASS.
 For wide SDR the power class must be zero at the qualified VCC, or
@@ -339,7 +378,10 @@ error, Execute Tuning clear and Sampling Clock Select set. The host
 keeps SDCLK running for 1 ms after a corrupt command response. It
 rechecks the point three quarters across the widest passing window of
 at least six taps. A failed transition requires reidentification and
-matching card fields before the next candidate.
+matching card fields before the next candidate. After a failed 163.2 MHz
+tuning attempt, k0 restores the 51 MHz input, identifies the card again
+and tunes independently at 81.6 MHz. Without a high-rate grant it goes
+straight to 81.6 MHz. It never repeats that point for the same width.
 
 Single sectors use CMD17. A contiguous extent can use up to 128 sectors
 per request. CMD23 gives the card the same nonzero count as SDHCI
@@ -351,6 +393,12 @@ read never resumes midway or starts another candidate on that lease.
 
 See [storage session failure](#storage-session-failure) for shutdown
 order, recovery checks and the one permitted SDR retry.
+
+On one Mocha with an SDW64G, RAM probes found the widest passing CMD21
+windows at taps 75–176 at 163.2 MHz and 75–223 at 81.6 MHz. The selected
+taps (150 and 186) passed the final check. A diagnostic read of the first
+MiB of APP in 256 eight-sector transfers matched the SHA-256 from Linux
+at both rates. These observations cover one device under warm restart.
 
 A passive fastboot probe on one Mocha with an SDW16G found calibration
 disabled and GMA at 0x00108040. Two RAM boots read LBA 1 over eight
@@ -499,7 +547,9 @@ bits, verifies the write, then requests one PMC reset. If a mode is already
 pending or reset fails, execution stops. This assumes EBT honors bootloader
 mode, as tested on Mocha. An invalid incoming DT or a failure before
 parsing the request still stops at entry. USB controls and probes must
-omit this property. Without it the existing embedded fallback remains.
+omit this property. Without it the embedded fallback remains available
+for ordinary kit failures. An unresolved [power bus fault](#core-supply-check)
+blocks both Linux paths and honors the same reboot request.
 
 For a manual recovery from power-off, hold Volume Down and Power and
 check `fastboot devices` over USB. The automatic path was checked from

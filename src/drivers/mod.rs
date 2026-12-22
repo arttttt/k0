@@ -7,11 +7,11 @@ pub mod clock;
 pub mod display;
 #[cfg(any(feature = "display", feature = "sd"))]
 pub mod gpio;
-#[cfg(feature = "panel")]
+#[cfg(any(feature = "panel", feature = "storage"))]
 pub mod i2c;
 #[cfg(feature = "storage")]
 pub mod mmc;
-#[cfg(feature = "panel")]
+#[cfg(any(feature = "panel", feature = "storage"))]
 pub mod pmic;
 #[cfg(feature = "panel")]
 pub mod power;

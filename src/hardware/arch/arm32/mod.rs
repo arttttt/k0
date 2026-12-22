@@ -11,7 +11,7 @@ unsafe extern "C" fn board_main(kernel: u32, _: u32, dtb: u32, image: &Image) ->
     let entry = unsafe { Firmware::new(image, kernel, dtb, board::MEMORY, board::RESERVED) };
     match board::start(entry) {
         Ok(board::Destination::Embedded) => 0,
-        #[cfg(feature = "split")]
+        #[cfg(feature = "storage")]
         Ok(board::Destination::Stop(error)) => error as u64,
         #[cfg(feature = "verify")]
         Ok(board::Destination::Release(target)) => {

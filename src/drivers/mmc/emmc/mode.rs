@@ -34,7 +34,27 @@ impl Timing {
 pub struct Mode {
     pub timing: Timing,
     pub max_hz: u32,
+    pub(super) min_hz: u32,
     pub(super) widths: [Option<Width>; 3],
+}
+
+impl Mode {
+    /// Prefer a specific HS200 operating point before the wider fallback policy.
+    pub const fn hs200_x8(hz: u32) -> Self {
+        Self {
+            timing: Timing::Hs200,
+            min_hz: hz,
+            max_hz: hz,
+            widths: [Some(Width::Eight), None, None],
+        }
+    }
+
+    pub const fn capped(mut self, hz: u32) -> Self {
+        if hz < self.max_hz {
+            self.max_hz = hz;
+        }
+        self
+    }
 }
 
 const SDR_WIDTHS: [Option<Width>; 3] = [Some(Width::Eight), Some(Width::Four), Some(Width::One)];
@@ -43,21 +63,25 @@ const WIDE: [Option<Width>; 3] = [Some(Width::Eight), Some(Width::Four), None];
 pub const HS200: Mode = Mode {
     timing: Timing::Hs200,
     max_hz: 200_000_000,
+    min_hz: 0,
     widths: WIDE,
 };
 pub const DDR52: Mode = Mode {
     timing: Timing::Ddr52,
     max_hz: 52_000_000,
+    min_hz: 0,
     widths: WIDE,
 };
 pub const HS_SDR: Mode = Mode {
     timing: Timing::HighSpeed,
     max_hz: 52_000_000,
+    min_hz: 0,
     widths: SDR_WIDTHS,
 };
 pub const LEGACY: Mode = Mode {
     timing: Timing::Legacy,
     max_hz: 26_000_000,
+    min_hz: 0,
     widths: SDR_WIDTHS,
 };
 

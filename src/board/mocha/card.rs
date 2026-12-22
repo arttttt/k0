@@ -1,6 +1,9 @@
 //! Bind the selected card protocol to its one-shot host session.
 use crate::hardware::soc::tegra124::Sdmmc;
-use k0::drivers::clock::tegra124::SDMMC_SOURCE_HZ;
+use k0::drivers::clock::tegra124::{
+    SDMMC_SOURCE_HZ,
+    sdmmc::{FAST_HZ, NORMAL_HZ},
+};
 use k0::drivers::mmc::{
     emmc::{DDR52, HS_SDR, HS200, LEGACY, Mode},
     sdhci::Slot,
@@ -8,7 +11,37 @@ use k0::drivers::mmc::{
 };
 
 // The order expresses board preference. Both endpoints must grant each mode.
-pub(super) const MODES: &[Mode] = &[HS200, DDR52, HS_SDR, LEGACY];
+pub(super) const MODES: &[Mode] = &[
+    Mode::hs200_x8(FAST_HZ),
+    HS200.capped(NORMAL_HZ),
+    DDR52,
+    HS_SDR,
+    LEGACY,
+];
+
+/// Mocha connects VDD_CORE to TPS65913 SMPS7 on the power I2C bus.
+/// R24.1 tegra12_dvfs.c, SDMMC4 column above 136 MHz.
+pub(super) fn qualify(
+    port: &mut Sdmmc,
+    clocks: &mut crate::hardware::soc::tegra124::Clocks,
+    timer: &crate::hardware::soc::tegra124::Counter,
+) -> Result<(), k0::boot::Error> {
+    use k0::drivers::{mmc::emmc::Width, pmic::palmas};
+    const MOCHA_SKU: u8 = 0x27; // R24.1 tegra12_speedo.c, SoC speedo ID 0.
+    const MIN_CORE_MV: u16 = 1125;
+    const NOMINAL_CORE_MV: u16 = 1150;
+    if port.width == Width::Eight
+        && port.hs200_limit() >= FAST_HZ
+        && clocks.sku() == Some(MOCHA_SKU)
+        && clocks
+            .with_i2c5(timer, |bus| palmas::smps7_mv(bus))
+            .map_err(|_| k0::boot::Error::PowerBus)?
+            .is_some_and(|mv| (MIN_CORE_MV..=NOMINAL_CORE_MV).contains(&mv))
+    {
+        port.grant_hs200(FAST_HZ);
+    }
+    Ok(())
+}
 
 #[cfg(feature = "verify")]
 pub(super) const SDR: &[Mode] = &[HS_SDR, LEGACY];

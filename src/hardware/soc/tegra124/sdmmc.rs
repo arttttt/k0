@@ -23,6 +23,7 @@ pub struct Sdmmc {
     pub width: Width,
     pub max_hz: Option<u32>,
     pub(super) wiring: Wiring,
+    hs200_limit: u32,
     fixed_supply: bool,
     allows_hs200: bool,
     allows_ddr: bool,
@@ -58,7 +59,7 @@ impl Sdmmc {
         let max = port.max_hz?;
         port.max_hz = Some(cell(slow?)?.min(max));
         let wiring = &mut port.wiring;
-        wiring.hs200_hz = if port.allows_hs200 { max } else { 0 };
+        port.hs200_limit = if port.allows_hs200 { max } else { 0 };
         wiring.ddr_hz = if port.allows_ddr {
             cell(limit?)?.min(max)
         } else {
@@ -78,6 +79,14 @@ impl Sdmmc {
         Some(port)
     }
 
+    pub fn hs200_limit(&self) -> u32 {
+        self.hs200_limit
+    }
+
+    pub fn grant_hs200(&mut self, hz: u32) {
+        self.wiring.hs200_hz = self.hs200_limit.min(hz);
+    }
+
     pub fn delays(&self) -> Option<Delays> {
         self.wiring.delays
     }
@@ -86,6 +95,7 @@ impl Sdmmc {
         self.width = self.width.min(running.width);
         if !running.fixed_supply {
             // The SDR qualification still uses the board trim.
+            self.hs200_limit = 0;
             self.wiring = Wiring {
                 delays: self.wiring.delays,
                 ..Wiring::default()
@@ -93,8 +103,8 @@ impl Sdmmc {
         } else {
             self.wiring.vcc = Some(k0::drivers::mmc::emmc::Supply::High);
             let maximum = running.max_hz.unwrap_or(u32::MAX);
-            self.wiring.hs200_hz = if running.allows_hs200 {
-                self.wiring.hs200_hz.min(maximum)
+            self.hs200_limit = if running.allows_hs200 {
+                self.hs200_limit.min(maximum)
             } else {
                 0
             };
@@ -107,6 +117,8 @@ impl Sdmmc {
                 0
             };
         }
+        // No power-bus access is needed for the conservative PLLP point.
+        self.grant_hs200(gates::sdmmc::NORMAL_HZ);
         self.max_hz = match (self.max_hz, running.max_hz) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -294,6 +306,7 @@ impl Sdmmc {
                 width,
                 max_hz,
                 wiring: Wiring::default(),
+                hs200_limit: 0,
                 fixed_supply,
                 allows_hs200,
                 allows_ddr,

@@ -22,6 +22,7 @@ pub enum Error {
     Scanout,
     Recovery,
     Watchdog,
+    PowerBus,
 }
 
 /// Passed by the architecture entry code.
