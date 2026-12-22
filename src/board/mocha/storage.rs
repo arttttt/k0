@@ -63,6 +63,10 @@ pub(super) fn run<R: Monitor, T: Timer>(
                 ram: &ram,
                 initrd: initrd.clone(),
             };
+            #[cfg(feature = "app-profile")]
+            if let Some(output) = measurements.as_mut() {
+                output.samples.profile = boot.profile.is_some();
+            }
             let card = Card {
                 device: inputs.device,
                 controller: controller.lend(),

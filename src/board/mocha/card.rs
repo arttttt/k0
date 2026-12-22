@@ -90,11 +90,17 @@ use k0::{
 
 #[derive(Default)]
 pub(super) struct Samples {
+    #[cfg(feature = "app-profile")]
+    pub profile: bool,
     pub host: Observation,
     pub platform: tegra::Diagnostics,
 }
 
 impl<R: tegra::Monitor> Observer<R> for Samples {
+    #[cfg(feature = "app-profile")]
+    fn measure_pio(&self) -> bool {
+        self.profile
+    }
     fn initial(&mut self, port: &R, state: Initial, active: bool) {
         self.host.initial(port, state, active);
         self.platform = tegra::Diagnostics {

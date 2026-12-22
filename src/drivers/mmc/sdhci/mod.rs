@@ -69,6 +69,8 @@ const HOST_CONTROL_2_WORD: usize = TIMING - 2;
 pub struct Status {
     #[cfg(feature = "app-profile")]
     pub profile: profile::Counters,
+    #[cfg(feature = "app-profile")]
+    measured: bool,
     pub command: u32,
     pub irq: u32,
     pub response: u32,
@@ -244,7 +246,8 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             SdOpCond => 41,
         };
         #[cfg(feature = "app-profile")]
-        let start = matches!(cmd, Read | ReadMultiple | SetBlockCount).then(|| self.timer.now());
+        let start = (self.status.measured && matches!(cmd, Read | ReadMultiple | SetBlockCount))
+            .then(|| self.timer.now());
         self.status.command = index;
         self.wait(
             PRESENT,
@@ -303,7 +306,9 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             self.status.cleanup_command = Some(index);
         }
         #[cfg(feature = "app-profile")]
-        self.status.profile.issued(cmd, data.len());
+        if start.is_some() {
+            self.status.profile.issued(cmd, data.len());
+        }
         self.io.write(COMMAND, flags);
         self.event(COMMAND_COMPLETE)?;
         let response = if cmd == Csd {
@@ -479,6 +484,10 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
 /// this one to capture platform-specific fields at the same boundaries.
 /// Observers must only read the port, including on an inactive host.
 pub trait Observer<R> {
+    #[cfg(feature = "app-profile")]
+    fn measure_pio(&self) -> bool {
+        false
+    }
     fn initial(&mut self, port: &R, state: Initial, active: bool);
     fn completed(&mut self, port: &R, transfer: Transfer);
 }
@@ -570,7 +579,11 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
             return Err(Error::Timeout.into());
         }
         let timing = observer.as_ref().map(|_| self.timing());
-        let mut status = Status::default();
+        let mut status = Status {
+            #[cfg(feature = "app-profile")]
+            measured: observer.as_deref().is_some_and(|o| o.measure_pio()),
+            ..Status::default()
+        };
         let result = self.transfer(&mut status, finish, run);
         if let (Some(out), Some(timing)) = (observer, timing) {
             out.completed(
@@ -613,7 +626,6 @@ impl<'a, R: Port, T: Timer> Controller<'a, R, T> {
         finish: impl FnOnce(&mut Session<'_, R, T>, bool) -> Result<(), Cleanup>,
         run: impl FnOnce(&mut Session<'_, R, T>) -> Result<O, Error>,
     ) -> Result<O, SessionError> {
-        *status = Status::default();
         let io = &*self.io;
         let timer = self.timer;
         let control = io.read(CONTROL);

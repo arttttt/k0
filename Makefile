@@ -89,6 +89,7 @@ ifneq ($(filter trial-model,$(FEATURES)),)
 	$(PYTHON) -B tests/k0try_vectors.py
 endif
 	$(PYTHON) -B -m unittest discover -s tests -p test_k0br.py
+	$(PYTHON) -B -m unittest discover -s tests -p test_app_profile.py
 ifneq ($(filter split trial-model,$(FEATURES)),)
 	$(PYTHON) -B -m unittest discover -s tests -p test_boot_plan.py
 endif

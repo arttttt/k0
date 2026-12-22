@@ -833,6 +833,9 @@ The private key is discarded. The output directory must be new.
 python3 -B tests/integration/usb_plan.py "$BUILD" "$MKBOOTIMG" out/usb-pair
 ```
 
+If APP already contains an installed plan, use the
+[isolated replay procedure](#replay-an-existing-usb-kit-alongside-an-installed-plan) below.
+
 The test checks the actual pair on the ARM model before exporting
 `APP/`. Install its immutable kit and signed plan following the
 [installation order](../../docs/boot-plan.md#release-and-installation).
@@ -866,7 +869,7 @@ SHA-256 values, including the public key. Keep the saved direct control
 and fallback. Rebuild only k0 in a separate checkout on the build host.
 
 ```sh
-fixture="$PWD/out/usb-pair"
+fixture=/absolute/path/to/usb-pair
 make MODULES="handoff split fast-emmc" K0_PUBLIC_KEY="$fixture/public.raw" \
     ZIMAGE="$fixture/APP/kernels/usb-test/zImage"
 python3 -B tests/integration/replay_app.py "$fixture" out/mocha/k0.bin out/replay.img
@@ -882,10 +885,48 @@ reuse it only after confirming an exact match. Copy only `zImage`,
 `initramfs.cpio.gz`, `board.dtb` and `kernel-manifest.bin` from the saved
 kit there, then put the fixture's `APP/kernels/boot-plan.bin` **inside
 the same test directory**. Never copy the whole fixture over APP.
-Verify all five hashes and recheck the installed files before unmounting.
+Verify all five hashes and compare the installed files against the hashes
+recorded before installation, then unmount APP.
 Use temporary RAM boots of the saved `control.img` and `out/replay.img`.
 Apply the USB checks above. The result identifies the plan by digest.
 The path comes from the RAM image.
+
+### Measure the signed APP boot
+
+Use the isolated replay procedure with `MODULES="app-profile fast-emmc"`
+and pass `--profile` to `replay_app.py`. This diagnostic build exports
+a K0P1 record only on a successful dev signed boot. The normal input
+rules still reject a probe marker on a signed request. The outgoing
+Linux tree has its own `/chosen/k0,trace` string. Its first word identifies
+the layout, independent of the public 176-byte K0BR v2 property.
+
+```sh
+python3 -B tools/app_profile.py < status.txt
+```
+
+The phase clock starts after decoding the firmware request, at acquisition
+of the platform timer. It stops after storage cleanup and sealing the
+verified target, before serializing the result. It excludes any subsequent
+display retirement, final ARM branch, Linux and USB enumeration.
+Use identical display settings across runs. Keep direct RAM controls
+and uninstrumented boots in the same series.
+
+* `display` includes the optional logo. `setup` includes resource checks,
+  card identification, timing negotiation and tuning.
+* `partition` covers GPT. Plan and manifest file phases cover filesystem
+  lookup and reads. Each check phase includes digest, signature and
+  policy checks up to the next phase.
+* `reserve` includes placement and initialization. `components` covers
+  filesystem access and reading the three payloads into final RAM.
+  `verify` includes the three hashes and structural validation.
+* `tree` covers Linux preparation. `close` includes card and controller
+  restoration. Repeated phases accumulate across candidates and sessions.
+* Command, CMD23, buffer wait, FIFO and completion times are nested in
+  the phases. Never add them to the total. The read histogram counts
+  commands issued, including unsuccessful attempts. The card setting
+  is the final negotiated setting. Keep retries separate from clean runs.
+  The clock rate is derived from the programmed clock, not a frequency
+  counter. Stack usage is the high-water mark up to publication.
 
 ### Manual kit selection
 
