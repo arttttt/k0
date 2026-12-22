@@ -32,6 +32,7 @@ MOCHA_DELAYS = (4, 4, 0)
 ALTERNATE_DELAYS = (7, 5, 2)
 TAP_SHIFT, TRIM_SHIFT = 16, 24
 HS200_X8_SOURCE, FAST_SOURCE, ORIGINAL_SOURCE = 3, 8, 14
+MOCHA_HS200_LIMIT_HZ = 200_000_000
 HS200_X8_HZ, NORMAL_HZ, DDR_HZ = 163_200_000, 81_600_000, 40_800_000
 HS200_X8_REDUCED = 0x207  # /4 for the final switch to HS.
 BASE_MHZ = {FAST_SOURCE: 82, HS200_X8_SOURCE: 164}
@@ -525,6 +526,10 @@ def probe_sample(tree, binary, kernel, card, *, passive=False, stop=False):
 
 
 def power_samples(tree, binary, kernel):
+    board = board_tree(binary)
+    _, _, props = node(board, EMMC[1:].encode())
+    limit, = struct.unpack_from(">I", board, props[b"max-frequency"] + 8)
+    assert limit == MOCHA_HS200_LIMIT_HZ
     disk = bytes(512 * release.SECTORS)
     low, minimum, nominal, high = 0x44, 0x45, 0x47, 0x48
     for name, voltage, fault, hz in (

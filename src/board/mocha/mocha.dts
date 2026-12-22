@@ -25,8 +25,7 @@
         // Fixed VCCQ on SMPS8. No rail changes during handoff.
         mmc-hs200-1_8v;
         mmc-ddr-1_8v;
-        // The high HS200 point also needs a live VDD_CORE grant.
-        max-frequency = <163200000>;
+        max-frequency = <200000000>;
         k0,sdr-max-hz = <25500000>;
         k0,ddr-max-hz = <40800000>;
         // R24.1 mocha-pinmux-e1780 drive_gma, K1 TRM table 63.

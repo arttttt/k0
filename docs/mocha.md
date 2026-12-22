@@ -236,8 +236,10 @@ storage checks and preserve the embedded path.
 The port starts with the firmware's 51 MHz SDMMC4 input and identifies
 the card on one line at /128 (398.44 kHz). The [board description](../src/board/mocha/mocha.dts)
 sets independent limits for each timing. The [board policy](../src/board/mocha/card.rs)
-tries each operating point in order, widest supported bus first. The
-163.2 MHz point is restricted to eight lines.
+tries each operating point in order, widest supported bus first.
+Mocha's `max-frequency` is the 200 MHz HS200 bus ceiling. With the
+current PLLP divider choices, k0 can select up to 163.2 MHz on eight
+lines or 81.6 MHz on four lines.
 
 | Timing | Lines | Card clock | Additional requirements |
 | --- | --- | --- | --- |
