@@ -328,6 +328,14 @@ grants no advanced timings. A PHY reports why preparation failed and keeps
 ownership of its changes until restoration succeeds. While calibration
 is busy the host must retain the internal clock and reject reuse.
 
+For PIO, the session checks buffer readiness and the deadline for each
+sector. It asks the port to drain exactly one block from a single FIFO
+register. The default port accepts byte-aligned buffers. The Tegra adapter
+forwards this operation to its register provider. The physical MMIO
+provider checks the register once per block and uses word stores only
+when the entire destination is aligned. The source remains a sequence
+of volatile reads from the same address. No DMA or extra staging is used.
+
 A tuning strategy starts a sequence, requests blocks and reads the
 completion, EXECUTE and SAMPLED flags independently. An automatic PHY
 can issue several CMD21s per sequence. The [Tegra strategy](../src/drivers/mmc/tegra/host.rs)

@@ -13,6 +13,14 @@ pub trait Port: Registers {
     fn phy(&self) -> impl Phy + '_ {
         phy::Fixed
     }
+    /// Drain one ready block. Every word comes from the same buffer port.
+    /// A block supplied by a filesystem need only be byte-aligned.
+    fn read_fifo(&self, offset: usize, block: &mut Block) {
+        for word in block.as_chunks_mut::<{ size_of::<u32>() }>().0 {
+            *word = self.read(offset).to_le_bytes();
+        }
+    }
+
     fn write8(&self, offset: usize, value: u8);
     fn write16(&self, offset: usize, value: u16);
 }
@@ -357,9 +365,7 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
                     self.status.profile.wait_us += now.wrapping_sub(*t);
                     *t = now;
                 }
-                for word in block.as_chunks_mut::<4>().0 {
-                    *word = self.io.read(FIFO).to_le_bytes();
-                }
+                self.io.read_fifo(FIFO, block);
                 #[cfg(feature = "app-profile")]
                 if let Some(t) = &mut last {
                     let now = self.timer.now();
@@ -715,6 +721,45 @@ mod tests {
     use core::cell::Cell;
 
     mod automatic;
+
+    #[test]
+    fn fifo_drains_one_sector_from_a_fixed_address_in_order() {
+        struct Queue(Cell<u32>);
+        impl Registers for Queue {
+            fn read(&self, offset: usize) -> u32 {
+                assert_eq!(offset, FIFO);
+                let index = self.0.get();
+                self.0.set(index + 1);
+                0x1234_5600 | index
+            }
+            fn write(&self, _: usize, _: u32) {
+                panic!()
+            }
+        }
+        impl Port for Queue {
+            fn write8(&self, _: usize, _: u8) {
+                panic!()
+            }
+            fn write16(&self, _: usize, _: u16) {
+                panic!()
+            }
+        }
+        const BYTES: usize = size_of::<Block>();
+        const WORD: usize = size_of::<u32>();
+        const GUARD: u8 = 0xa5;
+        for start in 1..=WORD {
+            let fifo = Queue(Cell::new(0));
+            let mut storage = [GUARD; BYTES + WORD + 1];
+            let out: &mut Block = (&mut storage[start..start + BYTES]).try_into().unwrap();
+            fifo.read_fifo(FIFO, out);
+            assert_eq!(fifo.0.get() as usize, BYTES / WORD);
+            for (i, bytes) in out.chunks_exact(WORD).enumerate() {
+                assert_eq!(bytes, [i as u8, 0x56, 0x34, 0x12]);
+            }
+            assert_eq!(storage[start - 1], GUARD);
+            assert_eq!(storage[start + BYTES], GUARD);
+        }
+    }
 
     struct Clock;
     impl Timer for Clock {

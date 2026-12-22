@@ -141,6 +141,9 @@ impl<R: Port, C: SdmmcClock, T: Timer, G: Registers> Port for Host<'_, R, C, T, 
     fn phy(&self) -> impl Phy + '_ {
         self
     }
+    fn read_fifo(&self, offset: usize, block: &mut crate::storage::Block) {
+        self.io.read_fifo(offset, block);
+    }
     fn write8(&self, reg: usize, value: u8) {
         self.io.write8(reg, value)
     }

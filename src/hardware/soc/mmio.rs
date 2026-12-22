@@ -17,6 +17,15 @@ impl<const BASE: usize, const SIZE: usize> Mmio<BASE, SIZE> {
         ptr::without_provenance_mut(BASE + offset)
     }
 
+    /// Check once, then keep reading the same register for this borrow.
+    #[inline]
+    fn reader(&self, offset: usize) -> impl Fn() -> u32 + '_ {
+        let reg = self.address::<u32>(offset);
+        // SAFETY: take establishes MMIO access for the borrow. address
+        // checks bounds and alignment. Each call is one volatile word read.
+        move || unsafe { reg.read_volatile() }
+    }
+
     #[inline]
     fn store<T: Copy>(&self, offset: usize, value: T) {
         // SAFETY: only integer stores of the peripheral's legal widths.
@@ -29,8 +38,7 @@ impl<const BASE: usize, const SIZE: usize> Mmio<BASE, SIZE> {
 
 impl<const BASE: usize, const SIZE: usize> Registers for Mmio<BASE, SIZE> {
     fn read(&self, offset: usize) -> u32 {
-        // SAFETY: take establishes MMIO access. address checks the range.
-        unsafe { self.address::<u32>(offset).read_volatile() }
+        self.reader(offset)()
     }
 
     fn write(&self, offset: usize, value: u32) {
@@ -52,6 +60,22 @@ impl<const BASE: usize, const SIZE: usize> k0::drivers::mmc::sdhci::Port for Mmi
 where
     Self: HostWindow,
 {
+    fn read_fifo(&self, offset: usize, block: &mut k0::storage::Block) {
+        let next = self.reader(offset);
+        // SAFETY: this exclusive, initialized byte buffer permits every u32
+        // bit pattern. align_to_mut separates any unaligned prefix and tail.
+        if let ([], words, []) = unsafe { block.align_to_mut::<u32>() } {
+            for word in words {
+                *word = next().to_le();
+            }
+        } else {
+            // Do not issue an unaligned word store with the MMU off.
+            for word in block.as_chunks_mut::<{ size_of::<u32>() }>().0 {
+                *word = next().to_le_bytes();
+            }
+        }
+    }
+
     fn write16(&self, offset: usize, value: u16) {
         self.store(offset, value);
     }
