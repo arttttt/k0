@@ -296,7 +296,75 @@ def select_kit(path, role, split=False, legacy=False):
     return source, base + "/latest.json", archive, None
 
 
-def main():
+PLAN_BYTES = 24
+VERIFY_BYTES = 40
+STAGE_BYTES = 120
+ENTRY_MAP_BYTES = 20
+SECTOR_BYTES = 512
+FILE_DATA_BYTES = 4100
+TRACE_SLOTS = 40
+EMPTY_SLOT = b"-------- "
+
+
+def properties(args, pin, kit_pin):
+    """Build the exact property bytes consumed by the firmware request parser."""
+    fields = {}
+
+    def strings(*values):
+        return b"".join(value.encode("ascii") + b"\0" for value in values)
+
+    def cell(value):
+        return value.to_bytes(4, "big")
+
+    if args.entry_map:
+        fields["k0,entry-map"] = bytes(ENTRY_MAP_BYTES)
+    if args.boot_source:
+        fields["k0,boot-source"] = strings(*args.boot_source)
+    if pin is not None:
+        fields["k0,archive-sha256"] = pin
+    if kit_pin is not None:
+        fields["k0,kit-sha256"] = kit_pin
+    if args.kit_handoff is not None:
+        fields["k0,handoff"] = cell(2)
+        fields["k0,kernel-version"] = strings(args.kit_handoff)
+    elif args.handoff:
+        fields["k0,handoff"] = cell(1)
+    if args.verify:
+        if not args.no_probe:
+            fields["k0,verify"] = bytes(VERIFY_BYTES)
+        fields["k0,manifest"] = strings(args.verify)
+    if args.stage:
+        fields["k0,stage"] = bytes(STAGE_BYTES)
+    if args.trace or args.stage or args.read_emmc or args.display or args.partition:
+        fields["k0,trace"] = EMPTY_SLOT * TRACE_SLOTS + b"\0"
+    if args.panel_state:
+        fields["k0,display"] = cell(4)
+    elif args.logo:
+        fields["k0,display"] = cell(3)
+    elif args.display_info:
+        fields["k0,display"] = cell(2)
+    elif args.display:
+        fields["k0,display"] = cell(1)
+    if args.read_emmc:
+        fields["k0,sector"] = bytes(SECTOR_BYTES)
+    if args.partition:
+        fields["k0,partition"] = strings(args.partition)
+        fields["k0,app"] = bytes(SECTOR_BYTES)
+    if args.file:
+        fields["k0,file"] = strings(args.file)
+        fields["k0,file-data"] = bytes(FILE_DATA_BYTES)
+    if args.stream:
+        fields["k0,stream"] = cell(1)
+    if args.plan:
+        fields["k0,plan"] = bytes(PLAN_BYTES)
+    if args.sections:
+        fields["k0,sections"] = cell(1)
+    if args.member:
+        fields["k0,member"] = strings(args.member)
+    return fields
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="SmokeMainline output directory")
     parser.add_argument("mkbootimg", type=Path, help="legacy Python tool with --dt")
@@ -334,7 +402,7 @@ def main():
     parser.add_argument("--logo", action="store_true", help="show the compiled boot logo on active DSI")
     parser.add_argument("--display-info", action="store_true", help="inspect active window A and address translation")
     parser.add_argument("--display", action="store_true", help="show two colors on active DSI")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.kit_handoff is not None:
         if not args.kits or not args.select:
             parser.error("--kit-handoff requires --kits and --select")
@@ -402,6 +470,11 @@ def main():
         parser.error("--sections requires --file")
     if member is not None and (not path or not kit.valid_member(member)):
         parser.error("expected a file and a flat archive name")
+    return parser, args, pin, kit_pin
+
+
+def main():
+    parser, args, pin, kit_pin = parse_args()
     try:
         payload = load_payload(Path("out/mocha"), args)
     except ValueError as error:
@@ -439,55 +512,14 @@ def main():
         initrd = ramdisk(work, obj, archive, inputs, recipe, info["patches_commit"],
                          args.acm, args.entry_map)
         (work / "init.gz").write_bytes(initrd)
-        extra = b''
-        if args.entry_map:
-            extra += b'k0,entry-map = <0 0 0 0 0>;'
-        if args.boot_source:
-            values = b'", "'.join(field.encode("ascii") for field in args.boot_source)
-            extra += b'k0,boot-source = "' + values + b'";'
+        fields = properties(args, pin, kit_pin)
+        extra = b"".join(f"{key} = [{value.hex(' ')}];".encode("ascii")
+                         for key, value in fields.items())
         if pin is not None:
-            extra += b'k0,archive-sha256 = [' + pin.hex(" ").encode("ascii") + b'];'
+            label, path = args.boot_source[:2]
             print(f"{args.select} {label}:{path} sha256={pin.hex()}")
         if kit_pin is not None:
-            extra += b'k0,kit-sha256 = [' + kit_pin.hex(" ").encode("ascii") + b'];'
             print(f"kit_sha256={kit_pin.hex()}")
-        if args.kit_handoff is not None:
-            extra += b'k0,handoff = <2>;'
-            extra += b'k0,kernel-version = "' + args.kit_handoff.encode("ascii") + b'";'
-        elif args.handoff:
-            extra += b'k0,handoff = <1>;'
-        if args.verify and not args.no_probe:
-            extra += b'k0,verify = [' + b'00 ' * 40 + b'];'
-        if args.verify:
-            extra += b'k0,manifest = "' + args.verify.encode("ascii") + b'";'
-        if args.stage:
-            extra += b'k0,stage = [' + b'00 ' * 120 + b'];'
-        if args.trace or args.stage or args.read_emmc or args.display or args.partition:
-            extra += b'k0,trace = "' + b'-------- ' * 40 + b'";'
-        if args.panel_state:
-            extra += b'k0,display = <4>;'
-        elif args.logo:
-            extra += b'k0,display = <3>;'
-        elif args.display_info:
-            extra += b'k0,display = <2>;'
-        elif args.display:
-            extra += b'k0,display = <1>;'
-        if args.read_emmc:
-            extra += b'k0,sector = [' + b'00 ' * 512 + b'];'
-        if args.partition:
-            extra += b'k0,partition = "' + args.partition.encode("ascii") + b'";'
-            extra += b'k0,app = [' + b'00 ' * 512 + b'];'
-        if args.file:
-            extra += b'k0,file = "' + args.file.encode("ascii") + b'";'
-            extra += b'k0,file-data = [' + b'00 ' * 4100 + b'];'
-        if args.stream:
-            extra += b'k0,stream = <1>;'
-        if args.plan:
-            extra += b'k0,plan = <0 0 0 0 0 0>;'
-        if args.sections:
-            extra += b'k0,sections = <1>;'
-        if args.member:
-            extra += b'k0,member = "' + args.member.encode("ascii") + b'";'
         dtb = build / tree
         if extra or not args.no_probe:
             dtb = make_tree(obj, work, output, "probe", dtb, kernel, bootimg,

@@ -29,15 +29,15 @@ pub fn empty_reservations(blob: &[u8]) -> bool {
 
 /// Editors require a packed v17 tree. Firmware discovery can also read
 /// trees with padding and therefore uses the more permissive walker.
-pub(crate) struct Packed {
-    pub size: usize,
-    pub reserve: usize,
-    pub structure: usize,
-    pub strings: usize,
+pub struct Packed {
+    pub(crate) size: usize,
+    pub(crate) reserve: usize,
+    pub(crate) structure: usize,
+    pub(crate) strings: usize,
 }
 
 impl Packed {
-    pub fn read(tree: &[u8]) -> Option<Self> {
+    pub(crate) fn read(tree: &[u8]) -> Option<Self> {
         let size = tree_size(tree, u32::MAX).ok()?;
         let blob = tree.get(..size)?;
         let structure = word(blob, STRUCT_OFFSET)?;

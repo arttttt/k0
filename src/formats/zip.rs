@@ -44,6 +44,31 @@ impl<R: ReadAt> ReadAt for Member<'_, R> {
     }
 }
 
+const MAX_ENTRIES: u16 = 16;
+const END_SIGNATURE: &[u8] = b"PK\x05\x06";
+const END_BYTES: usize = 22;
+const END_DISK_NUMBERS: usize = 4;
+const END_DISK_COUNT: usize = 8;
+const END_TOTAL_COUNT: usize = 10;
+const END_DIRECTORY_SIZE: usize = 12;
+const END_DIRECTORY_OFFSET: usize = 16;
+const END_COMMENT_LENGTH: usize = 20;
+
+const CENTRAL_SIGNATURE: &[u8] = b"PK\x01\x02";
+const CENTRAL_BYTES: usize = 46;
+const CENTRAL_VERSION_NEEDED: usize = 6;
+const CENTRAL_FLAGS_AND_METHOD: usize = 8;
+const CENTRAL_CRC: usize = 16;
+const CENTRAL_COMPRESSED_SIZE: usize = 20;
+const CENTRAL_SIZE: usize = 24;
+const CENTRAL_NAME_LENGTH: usize = 28;
+const CENTRAL_EXTRA_LENGTH: usize = 30;
+const CENTRAL_COMMENT_LENGTH: usize = 32;
+const CENTRAL_INTERNAL_ATTRIBUTES: usize = 36;
+const CENTRAL_LOCAL_OFFSET: usize = 42;
+
+const LOCAL_SIGNATURE: &[u8] = b"PK\x03\x04";
+const LOCAL_BYTES: usize = 30;
 const MAX_NAME: usize = 64;
 
 pub fn valid_name(name: &[u8]) -> bool {
@@ -55,11 +80,11 @@ pub fn valid_name(name: &[u8]) -> bool {
 }
 
 fn short(buf: &[u8], i: usize) -> u16 {
-    u16::from_le_bytes(buf[i..i + 2].try_into().unwrap())
+    u16::from_le_bytes(buf[i..i + size_of::<u16>()].try_into().unwrap())
 }
 
 fn word(buf: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes(buf[i..i + 4].try_into().unwrap())
+    u32::from_le_bytes(buf[i..i + size_of::<u32>()].try_into().unwrap())
 }
 
 fn take<E>(pos: &mut u32, len: u32, end: u32) -> Result<u32, Error<E>> {
@@ -81,50 +106,61 @@ pub fn open<'a, R: ReadAt>(
     if !valid_name(name.as_bytes()) {
         return Err(Unsupported);
     }
-    let end = source.size().checked_sub(22).ok_or(Format)?;
-    let mut tail = [0; 22];
+    let end = source.size().checked_sub(END_BYTES as u32).ok_or(Format)?;
+    let mut tail = [0; END_BYTES];
     source.read_at(end, &mut tail).map_err(Io)?;
-    if &tail[..4] != b"PK\x05\x06" {
+    if !tail.starts_with(END_SIGNATURE) {
         return Err(Format);
     }
-    let count = short(&tail, 10);
-    if word(&tail, 4) != 0
-        || count != short(&tail, 8)
-        || !(1..=16).contains(&count)
-        || short(&tail, 20) != 0
+    let count = short(&tail, END_TOTAL_COUNT);
+    if word(&tail, END_DISK_NUMBERS) != 0
+        || count != short(&tail, END_DISK_COUNT)
+        || !(1..=MAX_ENTRIES).contains(&count)
+        || short(&tail, END_COMMENT_LENGTH) != 0
     {
         return Err(Unsupported);
     }
-    let directory = word(&tail, 16);
-    if directory.checked_add(word(&tail, 12)) != Some(end) {
+    let directory = word(&tail, END_DIRECTORY_OFFSET);
+    if directory.checked_add(word(&tail, END_DIRECTORY_SIZE)) != Some(end) {
         return Err(Corrupt);
     }
     let mut index = directory;
     let mut local = 0;
     let mut found = None;
     for _ in 0..count {
-        let mut entry = [0; 46];
+        let mut entry = [0; CENTRAL_BYTES];
         source
-            .read_at(take(&mut index, 46, end)?, &mut entry)
+            .read_at(take(&mut index, CENTRAL_BYTES as u32, end)?, &mut entry)
             .map_err(Io)?;
-        if &entry[..4] != b"PK\x01\x02" || word(&entry, 42) != local {
+        if !entry.starts_with(CENTRAL_SIGNATURE) || word(&entry, CENTRAL_LOCAL_OFFSET) != local {
             return Err(Corrupt);
         }
-        let len = short(&entry, 28);
+        let len = short(&entry, CENTRAL_NAME_LENGTH);
         // No flags, compression, extra fields, comments or split volumes.
         let supported = (1..=MAX_NAME).contains(&usize::from(len));
-        if word(&entry, 8) != 0 || entry[30..36] != [0; 6] || !supported {
+        if word(&entry, CENTRAL_FLAGS_AND_METHOD) != 0
+            || entry[CENTRAL_EXTRA_LENGTH..CENTRAL_INTERNAL_ATTRIBUTES]
+                .iter()
+                .any(|&v| v != 0)
+            || !supported
+        {
             return Err(Unsupported);
         }
-        let size = word(&entry, 24);
-        if word(&entry, 20) != size {
+        let size = word(&entry, CENTRAL_SIZE);
+        if word(&entry, CENTRAL_COMPRESSED_SIZE) != size {
             return Err(Corrupt);
         }
-        let mut header = [0; 30];
+        let mut header = [0; LOCAL_BYTES];
         source
-            .read_at(take(&mut local, 30, directory)?, &mut header)
+            .read_at(
+                take(&mut local, LOCAL_BYTES as u32, directory)?,
+                &mut header,
+            )
             .map_err(Io)?;
-        if &header[..4] != b"PK\x03\x04" || header[4..] != entry[6..32] {
+        if !header.starts_with(LOCAL_SIGNATURE)
+            || header[LOCAL_SIGNATURE.len()..]
+                != entry[CENTRAL_VERSION_NEEDED..CENTRAL_COMMENT_LENGTH]
+        {
             return Err(Corrupt);
         }
         let mut central_name = [0; MAX_NAME];
@@ -142,7 +178,9 @@ pub fn open<'a, R: ReadAt>(
         }
         let start = take(&mut local, size, directory)?;
         if central_name == name.as_bytes()
-            && found.replace((start, size, word(&entry, 16))).is_some()
+            && found
+                .replace((start, size, word(&entry, CENTRAL_CRC)))
+                .is_some()
         {
             return Err(Corrupt);
         }

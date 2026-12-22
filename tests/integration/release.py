@@ -17,7 +17,7 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_AR
 
 from probe_image import sections, unpack
 from ram_pair import REPORT_BYTES
-from emmc import ARCHIVE, FILE, gpt, output_offset, staged_ranges
+from emmc import ARCHIVE, FILE, STACK_FILL, gpt, output_offset, staged_ranges
 
 
 BASE, IN_TREE = 0x80a00000, 0x83400000
@@ -445,7 +445,7 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
     cpu.reg_write(UC_ARM_REG_R2, IN_TREE)
     prefix = len(payload) - len(kernel)
     embedded = BASE + prefix
-    assert prefix > STACK and payload[prefix - STACK:prefix] == b"\xa5" * STACK
+    assert prefix > STACK and payload[prefix - STACK:prefix] == bytes([STACK_FILL]) * STACK
     # Use native exits at both Linux entry points. Even an unexpected
     # fallback must stop before executing the first kernel instruction.
     cpu.ctl_exits_enabled(True)

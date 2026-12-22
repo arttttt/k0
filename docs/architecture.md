@@ -26,7 +26,7 @@ binary
 
 library
   probe             → boot, drivers, storage, fs, formats::{zip, android, fdt, zimage}, config::{request, firmware}
-  probe::stage      → boot::buffers, sha2
+  probe::stage      → boot::buffers, config::request, sha2
   drivers/clock     → drivers::{Registers, Timer}
   drivers/watchdog  → drivers::Registers (trial model only)
   drivers/mmc       → drivers::{Registers, Timer, WAIT_WINDOW_MS, WAIT_WINDOW_US, clock::SdmmcClock}, storage::{Block, ReadBlocks}
@@ -53,7 +53,8 @@ library
     trial (model)   → plan, report, config::{request, source}, storage, fs
   config::source    → storage::gpt (storage), fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
-  formats::{zip, android} → storage::ReadAt
+  formats::zip      → storage::ReadAt
+  formats::android  → storage::ReadAt, formats::fdt (header size)
   formats::fdt      → boot::Error
   formats::fdt::simplefb → boot::framebuffer (display)
   formats::{k0br, zimage} → core

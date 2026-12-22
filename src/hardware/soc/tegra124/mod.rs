@@ -1,7 +1,10 @@
 //! Clock and power ownership during a firmware handoff.
 use super::mmio::Mmio;
 #[cfg(feature = "display")]
-use k0::drivers::display::tegra::{car, state::Skip};
+use k0::drivers::display::tegra::{
+    car,
+    state::{Skip, Translation},
+};
 #[cfg(any(feature = "sd", feature = "display"))]
 use k0::drivers::gpio::tegra::{Pin, Sample};
 use k0::drivers::{Registers, Timer, clock::tegra124 as gates};
@@ -22,6 +25,19 @@ pub use sdmmc::Sdmmc;
 
 const CAR_BASE: usize = 0x60006000;
 const CAR_SIZE: usize = 0x1000;
+const GPIO_BASE: usize = 0x6000_d000;
+const GPIO_SIZE: usize = 0x1000;
+#[cfg(any(feature = "sd", feature = "display"))]
+type Gpio = Mmio<GPIO_BASE, GPIO_SIZE>;
+type Pinmux = Mmio<0x7000_3000, 0x1000>;
+#[cfg(feature = "display")]
+type ApbMisc = Mmio<0x7000_0000, 0x1000>;
+#[cfg(feature = "display")]
+type DsiA = Mmio<0x5430_0000, 0x1000>;
+#[cfg(feature = "display")]
+type DsiB = Mmio<0x5440_0000, 0x1000>;
+#[cfg(feature = "display")]
+type Mc = Mmio<0x7001_9000, 0x1000>;
 type Car = Mmio<CAR_BASE, CAR_SIZE>;
 type Pmc = Mmio<0x7000e400, 0x400>;
 #[cfg(feature = "sd")]
@@ -76,12 +92,7 @@ impl Clocks {
     pub fn sample_pin(&self, pin: Pin) -> Sample {
         // SAFETY: GPIO and pinmux stay accessible on this entry. No
         // register capability escapes the synchronous sample.
-        let (gpio, mux) = unsafe {
-            (
-                Mmio::<0x6000_d000, 0x1000>::take(),
-                Mmio::<0x7000_3000, 0x1000>::take(),
-            )
-        };
+        let (gpio, mux) = unsafe { (Gpio::take(), Pinmux::take()) };
         pin.sample(&gpio, &mux)
     }
 
@@ -137,7 +148,7 @@ impl Clocks {
             let drive = k0::drivers::mmc::tegra::DriveGroup::new(unsafe { Gma::take() });
             let signals = source.ready().then(|| {
                 // SAFETY: always-on pinmux, sampled read-only for routing.
-                let mux = unsafe { Mmio::<0x7000_3000, 0x1000>::take() };
+                let mux = unsafe { Pinmux::take() };
                 sdmmc::sdmmc4_signals(drive.read(), &mux)
             });
             let mut wiring = host.wiring;
@@ -155,11 +166,18 @@ impl Clocks {
     }
 
     #[cfg(feature = "display")]
-    pub fn display_translation(&self) -> [u32; 3] {
+    pub fn display_translation(&self) -> Translation {
+        const SMMU_CONFIG: usize = 0x010;
+        const SMMU_TRANSLATION_ENABLE_0: usize = 0x228;
+        const SMMU_DC_ASID: usize = 0x240;
         // SAFETY: the Tegra124 memory controller is live while executing
         // from DRAM. Only read the SMMU config, client gates and DC ASID.
-        let mc = unsafe { Mmio::<0x7001_9000, 0x1000>::take() };
-        [0x010, 0x228, 0x240].map(|reg| mc.read(reg))
+        let mc = unsafe { Mc::take() };
+        Translation {
+            smmu_config: mc.read(SMMU_CONFIG),
+            client_gates: mc.read(SMMU_TRANSLATION_ENABLE_0),
+            dc_asid: mc.read(SMMU_DC_ASID),
+        }
     }
 
     #[cfg(feature = "display")]

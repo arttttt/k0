@@ -49,45 +49,26 @@ pub use scanout::{Presentation, Scanout};
 // DC_WIN and DC_WINBUF word indices from ardisplay.h.
 mod window {
     pub const OPTIONS: usize = 0x700;
-    const BYTE_SWAP: usize = 0x701;
-    const COLOR_DEPTH: usize = 0x703;
+    pub const BYTE_SWAP: usize = 0x701;
+    pub const COLOR_DEPTH: usize = 0x703;
     pub const POSITION: usize = 0x704;
     pub const SIZE: usize = 0x705;
     pub const PRESCALED_SIZE: usize = 0x706;
-    const H_INITIAL_DDA: usize = 0x707;
-    const V_INITIAL_DDA: usize = 0x708;
-    const DDA_INCREMENT: usize = 0x709;
+    pub const H_INITIAL_DDA: usize = 0x707;
+    pub const V_INITIAL_DDA: usize = 0x708;
+    pub const DDA_INCREMENT: usize = 0x709;
     pub const LINE_STRIDE: usize = 0x70a;
-    const BLEND_LAYER_CONTROL: usize = 0x716;
+    pub const BLEND_LAYER_CONTROL: usize = 0x716;
     pub const START_ADDR: usize = 0x800;
-    const H_OFFSET: usize = 0x806;
-    const V_OFFSET: usize = 0x808;
-    const SURFACE_KIND: usize = 0x80b;
-    const START_ADDR_HI: usize = 0x80d;
-    pub const REGISTERS: [usize; 16] = [
-        OPTIONS,
-        BYTE_SWAP,
-        COLOR_DEPTH,
-        POSITION,
-        SIZE,
-        PRESCALED_SIZE,
-        H_INITIAL_DDA,
-        V_INITIAL_DDA,
-        DDA_INCREMENT,
-        LINE_STRIDE,
-        BLEND_LAYER_CONTROL,
-        START_ADDR,
-        H_OFFSET,
-        V_OFFSET,
-        SURFACE_KIND,
-        START_ADDR_HI,
-    ];
+    pub const H_OFFSET: usize = 0x806;
+    pub const V_OFFSET: usize = 0x808;
+    pub const SURFACE_KIND: usize = 0x80b;
+    pub const START_ADDR_HI: usize = 0x80d;
     pub const SELECT_A: u32 = 1 << 4;
     pub const SELECT_B: u32 = 1 << 5;
     pub const SELECT_C: u32 = 1 << 6;
     pub const SELECTORS: [u32; 3] = [SELECT_A, SELECT_B, SELECT_C];
 }
-use window::REGISTERS as WINDOW_A;
 
 // Display register indices are in words.
 const CMD: usize = 4 * 0x032;
@@ -177,14 +158,14 @@ impl<'a, R: Registers, T: Timer> Display<'a, R, T> {
     }
 
     /// Read window A without committing any display state.
-    pub fn window_a(&mut self) -> Option<[u32; 16]> {
+    pub fn window_a(&mut self) -> Option<state::WindowState> {
         let dc = &*self.io;
         if dc.read(ACCESS) != 0 || dc.read(ACTIVATE) != 0 {
             return None;
         }
         let header = dc.read(HEADER);
         dc.write(HEADER, window::SELECT_A);
-        let state = WINDOW_A.map(|reg| active(dc, 4 * reg));
+        let state = state::WindowState::read(|offset| active(dc, offset));
         dc.write(HEADER, header);
         Some(state)
     }

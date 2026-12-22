@@ -107,6 +107,10 @@ load address                           _start, first instruction
 
 Offsets are relative to the runtime load address. The stack grows
 downward. It reserves 8 KiB by default and 32 KiB with `verify`.
+The port also defines an absolute `__stack_fill` word for the ARM scanner.
+The build script inserts the same repeated byte into the linker fill
+pattern and final stack word. The scanner compares the value directly,
+without adding the runtime load address.
 The linker rejects nonempty BSS because the entry has no BSS
 clear loop. The entry code saves the machine ID and DTB pointer across
 Rust, then enters Linux with r0 zero, r1 restored and r2 pointing at the

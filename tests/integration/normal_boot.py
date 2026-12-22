@@ -222,7 +222,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     cpu.emu_start(BASE, 0, timeout=180_000_000)
     incoming = cpu.mem_read(IN_TREE, len(tree))
     stack = cpu.mem_read(embedded - release.STACK, release.STACK)
-    depth = len(stack.lstrip(b"\xa5"))
+    depth = len(stack.lstrip(bytes([release.STACK_FILL])))
     assert 0 < depth <= release.STACK - 64
     trace = report = nonce = None
     if marked:

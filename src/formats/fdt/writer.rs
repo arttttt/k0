@@ -1,6 +1,10 @@
 //! Append structure tokens and property names to a packed v17 tree.
 use super::wire::*;
 
+pub(crate) fn property_size(bytes: usize, text: bool) -> usize {
+    PROP_HEADER + (bytes + usize::from(text)).next_multiple_of(WORD)
+}
+
 pub(crate) struct Writer<'a> {
     pub tokens: &'a mut [u8],
     pub names: &'a mut [u8],

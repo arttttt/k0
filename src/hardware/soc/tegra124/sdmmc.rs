@@ -1,6 +1,6 @@
 //! Resolve the supported Tegra124 eMMC wiring from the firmware tree.
 //! A register tuple can only select a known window. It never becomes a pointer.
-use super::{CAR_BASE, CAR_SIZE};
+use super::{CAR_BASE, CAR_SIZE, GPIO_BASE, GPIO_SIZE};
 use k0::drivers::mmc::tegra::{Calibration, Delays, DriveProfile, Wiring};
 use k0::drivers::{clock::tegra124 as gates, mmc::emmc::Width};
 use k0::formats::fdt::{Node, visit_nodes};
@@ -234,7 +234,7 @@ impl Sdmmc {
                     let [reg, status, controller, cells] =
                         n.properties([b"reg", b"status", b"gpio-controller", b"#gpio-cells"])?;
                     if matching
-                        || reg? != window(0x6000_d000, 0x1000)
+                        || reg? != window(GPIO_BASE, GPIO_SIZE)
                         || !enabled(status)
                         || !controller?.is_empty()
                         || cells? != 2u32.to_be_bytes()

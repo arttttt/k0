@@ -44,6 +44,15 @@ def gpt(count, corrupt, mismatch, label):
     return blocks
 
 
+NORMAL_STACK_BYTES = 8 * 1024
+STACK_FILL = 0xa5
+STACK_SLOT = 33
+GPIO_BASE, GPIO_SIZE = 0x6000d000, 4096
+INVALID_GPIO_WINDOWS = {
+    "gpio-base": (GPIO_BASE + GPIO_SIZE, GPIO_SIZE),
+    "gpio-size": (GPIO_BASE, GPIO_SIZE * 2),
+}
+
 DATA = bytes(range(251)) * 7
 FILE = "kernels/kernel-1/latest.json"
 ARCHIVE = "kernels/kernel-1/kernel.zip"
@@ -214,11 +223,16 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         assert b"linux,initrd-start\0" not in tree and b"linux,initrd-end\0" not in tree
         if initrd is not None:
             tree = with_initrd(tree, initrd, sd)
+            if sd in INVALID_GPIO_WINDOWS:
+                window = struct.pack(">QQ", GPIO_BASE, GPIO_SIZE)
+                assert tree.count(window) == 1
+                tree = tree.replace(window, struct.pack(">QQ", *INVALID_GPIO_WINDOWS[sd]))
             if sd == "wrong-dt":
                 pin = struct.pack(">II", 170, 0)
                 assert pin in tree
                 tree = tree.replace(pin, struct.pack(">II", 170, 1))
     entry = base + len(payload) - len(kernel)
+    assert payload[entry - base - NORMAL_STACK_BYTES:entry - base] == bytes([STACK_FILL]) * NORMAL_STACK_BYTES
     mmc, timer = (0x700b0400 if sd else 0x700b0600), 0x60005010
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_alignment)
@@ -249,7 +263,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         for host in (0x700b0000, 0x700b0600):
             cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, other_host,
                          begin=host, end=host + 511)
-        cpu.mem_map(0x6000d000, 4096)
+        cpu.mem_map(GPIO_BASE, GPIO_SIZE)
         cpu.mem_map(0x70003000, 4096)
         put(0x60006018, 0 if sd == "gated" else 1 << 5)
         put(0x600061bc, 14)
@@ -258,7 +272,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         put(0x6000d534, 4 if sd == "absent" else 0)
         put(0x700033e8, 1 << 5)
         for offset in (0x404, 0x414, 0x424):
-            put(0x6000d000 + offset, int(sd != "unpowered"))
+            put(GPIO_BASE + offset, int(sd != "unpowered"))
     put(mmc + 0x28, 0xf20)
     put(mmc + 0x2c, 0x0103 if sd == "timeout" else 0xe0103)
     put(mmc + 0x3c, 4 << 16)
@@ -316,7 +330,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
 
     def stack(cpu, access, addr, size, value, data):
         nonlocal depth
-        assert entry - 8192 <= addr and addr + size <= entry
+        assert entry - NORMAL_STACK_BYTES <= addr and addr + size <= entry
         depth = max(depth, entry - addr)
 
     def io(cpu, access, addr, size, value, data):
@@ -435,7 +449,7 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, io, begin=start, end=end)
     cpu.emu_start(base, entry, count=32_000_000 if stream or stage else 6_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == entry
-    if sd in ("absent", "gated", "unpowered", "timeout", "wrong-dt"):
+    if sd in ("absent", "gated", "unpowered", "timeout", "wrong-dt", *INVALID_GPIO_WINDOWS):
         assert not commands and not reads and not clocks
         assert cpu.mem_read(entry, len(kernel)) == kernel
         return depth
@@ -488,6 +502,8 @@ def check(args, fault=None, count=128, corrupt=False, mismatch=False, missing=Fa
         start = tree.index(b"-------- " * 40)
         trace = result[start:start + 360].split()
         assert int(trace[32], 16) == requested
+        # The scan runs before the final return to the embedded kernel.
+        assert 0 < int(trace[STACK_SLOT], 16) <= depth < NORMAL_STACK_BYTES, (trace[STACK_SLOT], depth)
     if stage:
         assert cpu.reg_read(UC_ARM_REG_R0) == 0
         assert cpu.reg_read(UC_ARM_REG_R1) == 0x1234
@@ -565,6 +581,8 @@ if __name__ == "__main__":
     depth = max(depth, check(args, "read", stuck_reset=True))
     if args.sd:
         for case in ("absent", "unpowered", "gated", "present"):
+            depth = max(depth, check(args, sd=case))
+        for case in INVALID_GPIO_WINDOWS:
             depth = max(depth, check(args, sd=case))
         depth = max(depth, check(args, "read", sd="present"), check(args, sd="wrong-dt"), check(args, sd="timeout"))
         print("SDHC selection, removal, power, clock, read failure and host isolation verified")

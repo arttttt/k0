@@ -2,6 +2,17 @@
 //! File ranges are independent of any physical addresses in the header.
 use crate::storage::ReadAt;
 
+const MAGIC: &[u8] = b"ANDROID!";
+const LAYOUT_BYTES: usize = 48;
+const PAGE_SIZES: [u32; 4] = [2048, 4096, 8192, 16384];
+const MIN_DTB_BYTES: u32 = super::fdt::wire::HEADER_BYTES as u32;
+const KERNEL_SIZE: usize = 8;
+const RAMDISK_SIZE: usize = 16;
+const SECOND_SIZE: usize = 24;
+const PAGE_SIZE: usize = 36;
+const DT_SIZE: usize = 40;
+const UNUSED: usize = 44;
+
 // Legacy boot_img_hdr.cmdline follows the 16-byte product name.
 const CMDLINE_OFFSET: usize = 64;
 const CMDLINE_SIZE: usize = 512;
@@ -40,22 +51,23 @@ pub struct Layout {
 
 impl Layout {
     pub fn read<R: ReadAt>(image: &mut R) -> Result<Self, Error<R::Error>> {
-        let mut header = [0; 48];
+        let mut header = [0; LAYOUT_BYTES];
         let length = image.size();
         if length < header.len() as u32 {
             return Err(Error::Layout);
         }
         image.read_at(0, &mut header).map_err(Error::Io)?;
-        if &header[..8] != b"ANDROID!" {
+        if !header.starts_with(MAGIC) {
             return Err(Error::Format);
         }
-        let word = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
-        let page = word(36);
+        let word =
+            |i: usize| u32::from_le_bytes(header[i..i + size_of::<u32>()].try_into().unwrap());
+        let page = word(PAGE_SIZE);
         // Only the legacy --dt layout uses offset 40 as a DTB size.
-        if !matches!(page, 2048 | 4096 | 8192 | 16384)
-            || word(24) != 0
-            || word(40) < 40
-            || word(44) != 0
+        if !PAGE_SIZES.contains(&page)
+            || word(SECOND_SIZE) != 0
+            || word(DT_SIZE) < MIN_DTB_BYTES
+            || word(UNUSED) != 0
         {
             return Err(Error::Unsupported);
         }
@@ -70,9 +82,9 @@ impl Layout {
             Ok(section)
         };
         let layout = Self {
-            kernel: take(word(8))?,
-            ramdisk: take(word(16))?,
-            tree: take(word(40))?,
+            kernel: take(word(KERNEL_SIZE))?,
+            ramdisk: take(word(RAMDISK_SIZE))?,
+            tree: take(word(DT_SIZE))?,
         };
         if offset != length {
             return Err(Error::Layout);

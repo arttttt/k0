@@ -1,13 +1,21 @@
 //! Validate the memory and CPU contract of the first supported release.
-use k0::linux::chosen::{self, Item};
+use k0::{
+    formats::fdt::{self, Item},
+    linux::chosen,
+};
 
 pub fn compatible(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> bool {
     const TWO: &[u8] = &[0, 0, 0, 2];
     let mut seen = 0u32;
-    if !k0::formats::fdt::empty_reservations(tree) {
+    if !fdt::empty_reservations(tree) {
         return false;
     }
-    let valid = chosen::inspect_with_stdout(tree, stdout, |path, item| {
+    let mut policy = chosen::Policy::new(stdout);
+    let valid = fdt::visit_packed(tree, |path, item| {
+        policy.observe(path, item);
+        if matches!(item, Item::Nop) {
+            return true;
+        }
         let Item::Property(key, value) = item else {
             return match path {
                 [node] if *node == b"memory" || node.starts_with(b"memory@") => {
@@ -46,5 +54,5 @@ pub fn compatible(tree: &[u8], stdout: Option<&core::ffi::CStr>) -> bool {
         seen |= mask;
         matched
     });
-    valid.is_ok() && seen == (1 << 14) - 1
+    valid.is_some() && policy.finish().is_ok() && seen == (1 << 14) - 1
 }

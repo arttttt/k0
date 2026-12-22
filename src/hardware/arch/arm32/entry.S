@@ -90,6 +90,6 @@ k0_stack_used:
 .Lbottom:
     .word __stack_bottom
 .Lfill:
-    .word 0xa5a5a5a5
+    .word __stack_fill
 
 .section .note.GNU-stack, "", %progbits

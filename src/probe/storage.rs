@@ -1,4 +1,4 @@
-use super::Trace;
+use super::{SLOT_BYTES, Trace};
 use crate::config::request::PartitionProbe;
 use crate::drivers::mmc::{sdhci::Observation, tegra};
 use crate::storage::{Block, ReadBlocks, gpt};
@@ -275,8 +275,8 @@ impl Trace<'_> {
             }
         }
         // A storage-only probe can use the unused display sample slots.
-        let available = self.0[12 * 9..20 * 9]
-            .as_chunks::<9>()
+        let available = self.0[12 * SLOT_BYTES..20 * SLOT_BYTES]
+            .as_chunks::<SLOT_BYTES>()
             .0
             .iter()
             .all(|s| s[0] == b'-');
@@ -344,7 +344,7 @@ impl Trace<'_> {
         let restored = transfer.restored;
         self.record_many(26, [restored.present, restored.clock, restored.at_us]);
         // An active color test owns slots 30–34. Preserve its measurements.
-        if self.0[30 * 9] == b'-' {
+        if self.0[30 * SLOT_BYTES] == b'-' {
             self.record_many(
                 30,
                 [status.csd_speed.into(), status.fast.into(), status.reads],

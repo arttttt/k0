@@ -1,5 +1,7 @@
 //! Adopt a running linear, unscaled window A and switch it at a frame boundary.
-use super::{BACKGROUND, Display, ENABLE, HEADER, OPTIONS, WINDOW_A, active, commit, window};
+use super::{
+    BACKGROUND, Display, ENABLE, HEADER, OPTIONS, active, commit, state::WindowState, window,
+};
 use crate::{
     boot::framebuffer::{Framebuffer, PixelFormat},
     drivers::{Registers, Timer, display::Frame},
@@ -111,38 +113,26 @@ impl<R: Registers, T: Timer> Display<'_, R, T> {
             }
         }
         dc.write(HEADER, window::SELECT_A);
-        let state = WINDOW_A.map(|reg| active(dc, 4 * reg));
-        if state != WINDOW_A.map(|reg| dc.read(4 * reg)) {
+        let state = WindowState::read(|offset| active(dc, offset));
+        if state != WindowState::read(|offset| dc.read(offset)) {
             return None;
         }
         let stride = PixelFormat::Rgba8888.row_bytes(self.mode as u16);
-        let prescaled = (self.mode & 0xffff_0000) | stride;
-        // No rotation, swapping, tiling, high address bits or source offsets.
-        // Ignore the unused UV stride and block height for pitched RGBA.
-        if state[..9]
-            != [
-                ENABLE,
-                0,
-                13,
-                0,
-                self.mode,
-                prescaled,
-                0x800,
-                0x800,
-                0x1000_1000,
-            ]
-            || state[9] & 0xffff != stride
-            || state[10..14] != [1 << 24, expected, 0, 0]
-            || state[14] & 3 != 0
-            || state[15] != 0
-        {
+        let mut layout = WindowState::linear_rgba(0, self.mode, stride, expected);
+        const RGB_STRIDE_MASK: u32 = 0xffff;
+        const SURFACE_KIND_MASK: u32 = 3;
+        // Only after comparing both banks, permit the unused UV stride
+        // and block height for pitched RGBA. Restore the complete stride.
+        layout.line_stride |= state.line_stride & !RGB_STRIDE_MASK;
+        layout.surface_kind |= state.surface_kind & !SURFACE_KIND_MASK;
+        if state != layout {
             return None;
         }
         Some(Window {
             position: 0,
             size: self.mode,
-            prescaled,
-            stride: state[9],
+            prescaled: state.prescaled_size,
+            stride: state.line_stride,
             address: expected,
         })
     }

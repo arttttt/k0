@@ -1,7 +1,7 @@
 use super::Trace;
 use crate::drivers::display::tegra::{
     car,
-    state::{DcState, HeadState, Inputs, Link, Skip},
+    state::{DcState, HeadState, Inputs, Link, Skip, Translation},
 };
 use crate::drivers::gpio::tegra::Sample;
 use crate::drivers::{Registers, Timer, display::tegra::Display};
@@ -37,16 +37,38 @@ pub fn inspect<R: Registers, T: Timer>(
 
 pub fn window<R: Registers, T: Timer>(
     mut display: Display<'_, R, T>,
-    translation: [u32; 3],
+    translation: Translation,
     trace: &mut Trace<'_>,
 ) {
     trace.display_state(display.snapshot(), translation);
     if let Some(state) = display.window_a() {
-        trace.record_many(24, state);
+        trace.record_many(
+            WINDOW_A,
+            [
+                state.options,
+                state.byte_swap,
+                state.color_depth,
+                state.position,
+                state.size,
+                state.prescaled_size,
+                state.h_initial_dda,
+                state.v_initial_dda,
+                state.dda_increment,
+                state.line_stride,
+                state.blend_layer_control,
+                state.start_addr,
+                state.h_offset,
+                state.v_offset,
+                state.surface_kind,
+                state.start_addr_hi,
+            ],
+        );
     }
 }
 
 // The slot layout is shared with tools/mocha/README.md and the USB init.
+const MC_TRANSLATION: usize = 21;
+const WINDOW_A: usize = 24;
 const DC_BANK: usize = 12;
 const PANEL_CLOCKS: usize = 7;
 const PANEL_GPIO: usize = 21;
@@ -175,9 +197,16 @@ impl Trace<'_> {
         }
     }
 
-    pub fn display_state(&mut self, snapshot: DcState, translation: [u32; 3]) {
+    pub fn display_state(&mut self, snapshot: DcState, translation: Translation) {
         self.dc_state(snapshot);
-        self.record_many(21, translation);
+        self.record_many(
+            MC_TRANSLATION,
+            [
+                translation.smmu_config,
+                translation.client_gates,
+                translation.dc_asid,
+            ],
+        );
     }
 
     #[cfg(feature = "logo")]
@@ -218,10 +247,11 @@ mod tests {
             vsn: Some(Sample { gpio: 7, mux: 0 }),
             backlight_io: None,
         };
-        let mut bytes = [b'-'; 360];
+        use crate::config::request::{SLOT_BYTES, TRACE_BYTES};
+        let mut bytes = [b'-'; TRACE_BYTES];
         let mut trace = Trace::start(&mut bytes, [0; 6], 0);
         trace.panel_state(inputs, Err(Skip::Power), pins, Stream::Unknown);
-        let slot = |index: usize| &bytes[index * 9..index * 9 + 8];
+        let slot = |index: usize| &bytes[index * SLOT_BYTES..(index + 1) * SLOT_BYTES - 1];
         assert_eq!(slot(21), b"00000003");
         assert_eq!(slot(22), b"--------");
         assert_eq!(slot(23), b"00000007");

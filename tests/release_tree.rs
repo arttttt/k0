@@ -40,5 +40,29 @@ fn prepare_mocha_tree() {
         Some((c"k0,probe", "1-01234567")),
     )
     .unwrap();
-    std::fs::write(std::env::var("K0_TEST_OUTPUT").unwrap(), &copy[..size]).unwrap();
+    assert!(!tree::compatible(&copy[..size], None));
+
+    // Exercise the board policy with a real dev tree as well as a public one.
+    let output = std::env::var("K0_TEST_OUTPUT").unwrap();
+    let stdout = c"serial0:115200n8";
+    std::fs::write(&output, &original).unwrap();
+    assert!(
+        std::process::Command::new("fdtput")
+            .args([
+                "-t",
+                "s",
+                &output,
+                "/chosen",
+                "stdout-path",
+                stdout.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dev = std::fs::read(&output).unwrap();
+    assert!(tree::compatible(&dev, Some(stdout)));
+    assert!(!tree::compatible(&dev, None));
+    assert!(!tree::compatible(&original, Some(stdout)));
+    std::fs::write(&output, &copy[..size]).unwrap();
 }

@@ -28,6 +28,12 @@ const DONE: u32 = PACKET_DONE | ALL_DONE;
 // NACK, FIFO faults and any other unexpected event.
 const FAULT: u32 = !(DONE | 3);
 
+// Generic packet header, followed by length minus one and I2C flags.
+const PACKET_ID_ONE: u32 = 1 << 16;
+const CONTROLLER_ID_SHIFT: u32 = 12;
+const PROTOCOL_I2C: u32 = 1 << 4;
+const CONTROLLER_COUNT: u8 = 6;
+const ADDRESS_SHIFT: u32 = 1;
 const RESTART: u32 = 1 << 16;
 const NOTIFY: u32 = 1 << 17;
 const READ: u32 = 1 << 19;
@@ -73,7 +79,7 @@ fn ready(io: &impl Registers) -> Result<(), Error> {
 impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
     /// Borrow an existing packet controller without changing its configuration.
     pub fn new(io: &'a mut R, timer: &'a T, id: u8) -> Result<Self, Error> {
-        if id >= 6 {
+        if id >= CONTROLLER_COUNT {
             return Err(Error::NotReady);
         }
         ready(io)?;
@@ -88,7 +94,7 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
     /// Explicitly switch an idle polling controller to packet mode. This
     /// persists until the owner resets it. Never flush a predecessor's FIFO.
     pub fn prepare(io: &'a mut R, timer: &'a T, id: u8) -> Result<Self, Error> {
-        if id >= 6 {
+        if id >= CONTROLLER_COUNT {
             return Err(Error::NotReady);
         }
         idle(io)?;
@@ -153,9 +159,9 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
 
         // A failed transaction may still be on the wire. Recovery and
         // controller reset belong to the port. Never retry a register write.
-        let address = u32::from(device) << 1;
+        let address = u32::from(device) << ADDRESS_SHIFT;
         let reg = u32::from(register);
-        let header = (1 << 16) | (u32::from(self.id) << 12) | (1 << 4);
+        let header = PACKET_ID_ONE | (u32::from(self.id) << CONTROLLER_ID_SHIFT) | PROTOCOL_I2C;
         let io = &*self.io;
         let send = |words: &[u32]| {
             for &word in words {
@@ -165,7 +171,12 @@ impl<'a, R: Registers, T: Timer> Controller<'a, R, T> {
         // Header, byte count minus one, address/flags, optional LE payload.
         // Both packets fit together in the eight-word FIFO.
         let complete = if let Some(byte) = value {
-            send(&[header, 1, address | NOTIFY, reg | (u32::from(byte) << 8)]);
+            send(&[
+                header,
+                1,
+                address | NOTIFY,
+                u32::from_le_bytes([register, byte, 0, 0]),
+            ]);
             DONE
         } else {
             send(&[header, 0, address | RESTART, reg]);

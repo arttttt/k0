@@ -2,6 +2,9 @@
 
 use k0::linux::chosen::{Error, prepare};
 
+const TOTAL: usize = 4;
+const STRINGS: usize = 12;
+const CELL: usize = size_of::<u32>();
 const MARKER: &str = "1-1234abcd";
 
 // A reservation before the root, and a sibling with a property after /chosen.
@@ -164,7 +167,7 @@ fn ordinary_release_has_only_linux_properties() {
 
 #[test]
 fn dev_requires_one_exact_stdout_path_and_no_prior_result() {
-    use k0::linux::chosen::{inspect_with_stdout, prepare_with};
+    use k0::linux::chosen::prepare_with;
     let stdout = Some(c"serial0:115200n8");
     let path = ("stdout-path", b"serial0:115200n8\0".as_slice());
     let report = [0x55; k0::formats::k0br::SIZE];
@@ -189,13 +192,13 @@ fn dev_requires_one_exact_stdout_path_and_no_prior_result() {
         let mut blob = tree(1, &props);
         blob.resize(blob.len() + 1024, 0);
         let before = blob.clone();
-        assert!(inspect_with_stdout(&blob, stdout, |_, _| true).is_err());
+        assert!(inspect(&blob, stdout).is_err());
         assert!(write(&mut blob).is_err());
         assert_eq!(blob, before);
     }
     let mut original = tree(1, &[path]);
-    assert!(inspect_with_stdout(&original, stdout, |_, _| true).is_ok());
-    assert!(inspect_with_stdout(&original, None, |_, _| true).is_err());
+    assert!(inspect(&original, stdout).is_ok());
+    assert!(inspect(&original, None).is_err());
     let before = original.clone();
     assert_eq!(write(&mut original), Err(Error::Space));
     assert_eq!(original, before);
@@ -269,5 +272,79 @@ fn edited_tree_limit_includes_inserted_properties() {
         blob[32..36].copy_from_slice(&(input as u32 - strings).to_be_bytes());
         blob.resize(input + 16 * 1024, 0);
         assert_eq!(populate(&mut blob), expected);
+    }
+}
+
+#[test]
+fn firmware_padding_is_not_accepted_for_editing() {
+    let mut blob = tree(1, &[]);
+    let mut strings = 0;
+    for at in [STRINGS, TOTAL] {
+        let field = &mut blob[at..at + CELL];
+        let old = u32::from_be_bytes(field.try_into().unwrap());
+        if at == STRINGS {
+            strings = old as usize;
+        }
+        field.copy_from_slice(&(old + CELL as u32).to_be_bytes());
+    }
+    blob.splice(strings..strings, [0; CELL]);
+    assert!(k0::formats::fdt::visit_nodes(&blob, |_| Some(())).is_some());
+    assert_unchanged(blob, Error::Tree);
+}
+
+fn inspect(blob: &[u8], stdout: Option<&core::ffi::CStr>) -> Result<usize, Error> {
+    let mut policy = k0::linux::chosen::Policy::new(stdout);
+    k0::formats::fdt::visit_packed(blob, |path, item| {
+        policy.observe(path, item);
+        true
+    })
+    .ok_or(Error::Tree)?;
+    policy.finish()
+}
+
+#[test]
+fn chosen_forbids_children_unit_addresses_and_padding_tokens() {
+    const NOP: u32 = 4;
+    const BEGIN_NODE: u32 = 1;
+    const END_NODE: u32 = 2;
+    const STRUCTURE_SIZE: usize = 36;
+    const ROOT: usize = 72;
+    fn insert(mut blob: Vec<u8>, at: usize, tokens: &[u8]) -> Vec<u8> {
+        blob.splice(at..at, tokens.iter().copied());
+        for pos in [TOTAL, STRINGS, STRUCTURE_SIZE] {
+            let field = &mut blob[pos..pos + CELL];
+            let length = u32::from_be_bytes(field.try_into().unwrap());
+            field.copy_from_slice(&(length + tokens.len() as u32).to_be_bytes());
+        }
+        blob
+    }
+    let empty = tree(1, &[]);
+    let start = inspect(&empty, None).unwrap();
+    let nop = NOP.to_be_bytes();
+    assert_unchanged(insert(empty.clone(), start, &nop), Error::Chosen);
+    let mut child = BEGIN_NODE.to_be_bytes().to_vec();
+    child.extend(b"foo\0");
+    child.extend(END_NODE.to_be_bytes());
+    assert_unchanged(insert(empty.clone(), start, &child), Error::Chosen);
+    // Keep one valid /chosen so missing it cannot explain the rejection.
+    let mut unit = insert(tree(2, &[]), start, &[0; CELL]);
+    unit[start - 2..start].copy_from_slice(b"@0");
+    assert_unchanged(unit, Error::Chosen);
+
+    let stdout = c"serial0";
+    let serial = tree(1, &[("stdout-path", stdout.to_bytes_with_nul())]);
+    let end = start + serial.len() - empty.len() - b"stdout-path\0".len();
+    for at in [start, end] {
+        assert_eq!(
+            inspect(&insert(serial.clone(), at, &nop), Some(stdout)),
+            Err(Error::Chosen)
+        );
+    }
+    let bus = empty.windows(CELL).position(|w| w == b"bus\0").unwrap() + CELL;
+    let strings = u32::from_be_bytes(empty[STRINGS..STRINGS + CELL].try_into().unwrap()) as usize;
+    for at in [ROOT, bus, strings - CELL] {
+        let mut valid = insert(empty.clone(), at, &nop);
+        valid.extend([0; 256]);
+        assert!(populate(&mut valid).is_ok());
     }
 }

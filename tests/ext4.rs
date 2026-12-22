@@ -188,6 +188,22 @@ fn read_images_and_reject_bad_metadata() {
         let dir_block = u32::from_le_bytes(disk.bytes[root + 60..root + 64].try_into().unwrap())
             as usize
             * size;
+        // Independent superblock offsets, including error bits on a clean volume.
+        const STATE: usize = 1024 + 58;
+        const INCOMPAT: usize = 1024 + 96;
+        const NEEDS_REPLAY: u32 = 0x46;
+        let state = STATE..STATE + size_of::<u16>();
+        let clean = disk.bytes[state.clone()].to_vec();
+        for bad in [0u16, 3, 5] {
+            disk.bytes[state.clone()].copy_from_slice(&bad.to_le_bytes());
+            assert_eq!(read(&mut disk, path, &mut out), Err(Error::Unsupported));
+        }
+        disk.bytes[state].copy_from_slice(&clean);
+        let flags = INCOMPAT..INCOMPAT + size_of::<u32>();
+        let saved = disk.bytes[flags.clone()].to_vec();
+        disk.bytes[flags.clone()].copy_from_slice(&NEEDS_REPLAY.to_le_bytes());
+        assert_eq!(read(&mut disk, path, &mut out), Err(Error::NeedsRecovery));
+        disk.bytes[flags].copy_from_slice(&saved);
         for (off, value) in [
             (dir_block + 4, 0u32),
             (root + 60, u32::MAX),
@@ -195,7 +211,6 @@ fn read_images_and_reject_bad_metadata() {
             (1024 + 4, u32::MAX),
             (1024 + 40, 0),
             (1024 + 56, 0),
-            (1024 + 96, 0x46),
         ] {
             let saved = disk.bytes[off..off + 4].to_vec();
             disk.bytes[off..off + 4].copy_from_slice(&value.to_le_bytes());

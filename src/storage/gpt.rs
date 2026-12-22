@@ -3,6 +3,28 @@
 
 use super::{Block, ReadBlocks, crc32};
 
+const SIGNATURE: &[u8] = b"EFI PART";
+const REVISION_1_0: u32 = 0x0001_0000;
+const HEADER_BYTES: usize = 92;
+const PRIMARY_LBA: u32 = 1;
+const FIRST_TABLE_LBA: u32 = PRIMARY_LBA + 1;
+const HEADER_REVISION: usize = 8;
+const HEADER_SIZE: usize = 12;
+const HEADER_CRC: usize = 16;
+const HEADER_RESERVED: usize = 20;
+const HEADER_CURRENT_LBA: usize = 24;
+const HEADER_BACKUP_LBA: usize = 32;
+const HEADER_FIRST_USABLE: usize = 40;
+const HEADER_LAST_USABLE: usize = 48;
+const HEADER_TABLE_LBA: usize = 72;
+const HEADER_ENTRY_COUNT: usize = 80;
+const HEADER_ENTRY_SIZE: usize = 84;
+const HEADER_TABLE_CRC: usize = 88;
+
+const TYPE_GUID_BYTES: usize = 16;
+const START_LBA: usize = 32;
+const END_LBA: usize = 40;
+const ENTRIES_PER_SECTOR: usize = size_of::<Block>() / ENTRY_SIZE;
 const MAX_ENTRIES: usize = 128;
 const ENTRY_SIZE: usize = 128;
 const NAME_OFFSET: usize = 56;
@@ -24,11 +46,11 @@ pub enum Error<E> {
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    u32::from_le_bytes(bytes[offset..offset + size_of::<u32>()].try_into().unwrap())
 }
 
 fn lba<E>(bytes: &[u8], offset: usize) -> Result<u32, Error<E>> {
-    if word(bytes, offset + 4) != 0 {
+    if word(bytes, offset + size_of::<u32>()) != 0 {
         return Err(Error::Geometry);
     }
     Ok(word(bytes, offset))
@@ -85,22 +107,22 @@ impl<D: ReadBlocks> ReadBlocks for Partition<'_, D> {
 }
 
 fn header<E>(block: &mut Block, here: u32, other: u32) -> Result<u32, Error<E>> {
-    if &block[..8] != b"EFI PART"
-        || word(block, 8) != 0x10000
-        || word(block, 12) != 92
-        || word(block, 20) != 0
+    if !block.starts_with(SIGNATURE)
+        || word(block, HEADER_REVISION) != REVISION_1_0
+        || word(block, HEADER_SIZE) != HEADER_BYTES as u32
+        || word(block, HEADER_RESERVED) != 0
     {
         return Err(Error::Header);
     }
-    let expected = word(block, 16);
-    block[16..20].fill(0);
-    if !crc32(!0, &block[..92]) != expected {
+    let expected = word(block, HEADER_CRC);
+    block[HEADER_CRC..HEADER_RESERVED].fill(0);
+    if !crc32(!0, &block[..HEADER_BYTES]) != expected {
         return Err(Error::HeaderCrc);
     }
-    if lba(block, 24)? != here || lba(block, 32)? != other {
+    if lba(block, HEADER_CURRENT_LBA)? != here || lba(block, HEADER_BACKUP_LBA)? != other {
         return Err(Error::Geometry);
     }
-    lba(block, 72)
+    lba(block, HEADER_TABLE_LBA)
 }
 
 // Release both sector buffers and the overlap table before the caller
@@ -113,29 +135,31 @@ pub fn open<'a, D: ReadBlocks>(
     let other = disk
         .sectors()
         .checked_sub(1)
-        .filter(|&n| n > 2)
+        .filter(|&n| n > FIRST_TABLE_LBA)
         .ok_or(Error::Geometry)?;
-    let mut block = [0; 512];
-    let mut backup = [0; 512];
-    disk.read(1, &mut block).map_err(Error::Io)?;
-    let table = header(&mut block, 1, other)?;
+    let mut block = [0; size_of::<Block>()];
+    let mut backup = [0; size_of::<Block>()];
+    disk.read(PRIMARY_LBA, &mut block).map_err(Error::Io)?;
+    let table = header(&mut block, PRIMARY_LBA, other)?;
     disk.read(other, &mut backup).map_err(Error::Io)?;
-    let mirror = header(&mut backup, other, 1)?;
+    let mirror = header(&mut backup, other, PRIMARY_LBA)?;
     // Both headers must agree on usable LBAs, disk GUID and array metadata.
-    if block[40..72] != backup[40..72] || block[80..92] != backup[80..92] {
+    if block[HEADER_FIRST_USABLE..HEADER_TABLE_LBA] != backup[HEADER_FIRST_USABLE..HEADER_TABLE_LBA]
+        || block[HEADER_ENTRY_COUNT..HEADER_BYTES] != backup[HEADER_ENTRY_COUNT..HEADER_BYTES]
+    {
         return Err(Error::Mismatch);
     }
-    let first = lba(&block, 40)?;
-    let last = lba(&block, 48)?;
-    let count = word(&block, 80) as usize;
-    let checksum = word(&block, 88);
-    if table < 2
+    let first = lba(&block, HEADER_FIRST_USABLE)?;
+    let last = lba(&block, HEADER_LAST_USABLE)?;
+    let count = word(&block, HEADER_ENTRY_COUNT) as usize;
+    let checksum = word(&block, HEADER_TABLE_CRC);
+    if table < FIRST_TABLE_LBA
         || first > last
         || last >= mirror
         || !(1..=MAX_ENTRIES).contains(&count)
-        || word(&block, 84) != ENTRY_SIZE as u32
-        || first.saturating_sub(table) < count.div_ceil(4) as u32
-        || other.saturating_sub(mirror) < count.div_ceil(4) as u32
+        || word(&block, HEADER_ENTRY_SIZE) != ENTRY_SIZE as u32
+        || first.saturating_sub(table) < count.div_ceil(ENTRIES_PER_SECTOR) as u32
+        || other.saturating_sub(mirror) < count.div_ceil(ENTRIES_PER_SECTOR) as u32
     {
         return Err(Error::Geometry);
     }
@@ -144,23 +168,23 @@ pub fn open<'a, D: ReadBlocks>(
     let mut used = 0;
     let mut found = None;
     let mut crc = !0;
-    for i in (0..count).step_by(4) {
-        disk.read(table + (i / 4) as u32, &mut block)
+    for i in (0..count).step_by(ENTRIES_PER_SECTOR) {
+        disk.read(table + (i / ENTRIES_PER_SECTOR) as u32, &mut block)
             .map_err(Error::Io)?;
-        disk.read(mirror + (i / 4) as u32, &mut backup)
+        disk.read(mirror + (i / ENTRIES_PER_SECTOR) as u32, &mut backup)
             .map_err(Error::Io)?;
-        let bytes = &block[..(count - i).min(4) * ENTRY_SIZE];
+        let bytes = &block[..(count - i).min(ENTRIES_PER_SECTOR) * ENTRY_SIZE];
         if bytes != &backup[..bytes.len()] {
             return Err(Error::Mismatch);
         }
         // The matched arrays have identical CRCs and the headers agree on it.
         crc = crc32(crc, bytes);
         for entry in bytes.as_chunks::<ENTRY_SIZE>().0 {
-            if entry[..16] == [0; 16] {
+            if entry[..TYPE_GUID_BYTES] == [0; TYPE_GUID_BYTES] {
                 continue;
             }
-            let start = lba(entry, 32)?;
-            let end = lba(entry, 40)?;
+            let start = lba(entry, START_LBA)?;
+            let end = lba(entry, END_LBA)?;
             if start < first || start > end || end > last {
                 return Err(Error::Range);
             }

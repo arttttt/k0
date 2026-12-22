@@ -24,8 +24,12 @@ LENGTH = 512 * 1088 * 4
 STAGING_END = 0x88000000
 ADDRESS = STAGING_END - LENGTH
 POSITION, SIZE = (896 << 16) | 512, (1088 << 16) | 512
+DISPLAY_INFO = 2
+SMMU_CONFIG, CLIENT_GATES, DC_ASID = 0x010, 0x228, 0x240
+ASID_ENABLE = 1 << 31
+LINE_STRIDE, STRIDE_ALIGNMENT = 0x70a, 64
 REGS = (0x700, 0x701, 0x703, 0x704, 0x705, 0x706, 0x707, 0x708,
-        0x709, 0x70a, 0x716, 0x800, 0x806, 0x808, 0x80b, 0x80d)
+        0x709, LINE_STRIDE, 0x716, 0x800, 0x806, 0x808, 0x80b, 0x80d)
 EBT = (0x40000000, 0, 13, 0, 0x08000600, 0x08001800, 0x800, 0x800,
        0x10001000, 0x0c001800, 0x01000000, 0xad012000, 0, 0, 0x10, 0)
 # Commit numbers that time out. All other updates take effect on a frame edge.
@@ -50,8 +54,8 @@ class Head:
             CAR + 0xa0: 0x48000000, CAR + 0xac: 1 << 18,  # fixed PLLP
             CAR + 0x138: 0 if case == "other-parent" else 2 << 29,  # DISP1 from PLLD_OUT0
             CAR + 0xd0: 0x4802840c, CAR + 0xdc: 0x40400910,  # locked PLLD
-            MC + 0x010: 0xffffffff, MC + 0x228: 0xffffffff,
-            MC + 0x240: 1 << 31 if case == "translated" else 0,
+            MC + SMMU_CONFIG: 0xffffffff, MC + CLIENT_GATES: 0xffffffff,
+            MC + DC_ASID: ASID_ENABLE if case == "translated" else 0,
         }
         self.initial = {
             0x032: 0 if case == "inactive" else 0x20, 0x036: 0x50155,
@@ -59,10 +63,18 @@ class Head:
             0x4e4: 0, (B, 0x700): 1 << 30 if case == "second" else 0, (C, 0x700): 0,
         }
         self.initial.update({(A, reg): value for reg, value in zip(REGS, EBT)})
+        if case == "display-info":
+            # Use distinct samples so any trace slot permutation is observable.
+            for offset in (SMMU_CONFIG, CLIENT_GATES, DC_ASID):
+                self.reg[MC + offset] = offset
+            for reg in REGS:
+                self.initial[A, reg] = reg
         if case == "address":
             self.initial[A, 0x800] += 4096
         if case == "format":
             self.initial[A, 0x703] = 12
+        if case == "stride":
+            self.initial[A, LINE_STRIDE] += STRIDE_ALIGNMENT
         self.active = self.initial.copy()
         self.shadow = self.initial.copy()
         if case == "pending-window":
@@ -149,6 +161,12 @@ class Head:
         assert self.gates == ([] if self.case == "host-on" else [0x320, 0x324]), self.case
         assert (self.access, self.header) == (0, C) and self.shadow == self.original_shadow
         assert self.active == (self.logo if self.case == "stuck-restore" else self.initial)
+        if self.case == "display-info":
+            assert not self.commits and self.capture is None
+            assert [int(x, 16) for x in trace[21:]] == [SMMU_CONFIG, CLIENT_GATES, DC_ASID, *REGS]
+            return
+        if self.case == "translated":
+            assert [int(x, 16) for x in trace[21:24]] == [0xffffffff, 0xffffffff, ASID_ENABLE]
         if self.case in ("live", "host-on", *TIMEOUTS):
             assert [int(x, 16) for x in trace[12:20]] == [
                 0x20, 0x50155, 0, 0, C, 0x20000000, 0x08000600, 0]
@@ -171,6 +189,10 @@ class Head:
 
 def exercise(case, kernel, payload, tree, initrd, nonce, raw):
     _, _, props = node(tree, b"chosen")
+    if case == "display-info":
+        tree = bytearray(tree)
+        struct.pack_into(">I", tree, props[b"k0,display"] + 8, DISPLAY_INFO)
+        tree = bytes(tree)
     if case == "no-initrd":
         tree = bytearray(tree)
         for name in (b"linux,initrd-start", b"linux,initrd-end"):
@@ -237,8 +259,8 @@ def main(args):
         tree = chosen_overlay(Path(work), tree, initrd, BOOTARGS)
     _, _, props = node(tree, b"chosen")
     assert struct.unpack_from(">I", tree, props[b"k0,display"] + 8)[0] == 3
-    for case in ("live", "host-on", "other-parent", "inactive", "mode", "translated", "pending-window",
-                 "second", "address", "format", "no-initrd", "dcache",
+    for case in ("display-info", "live", "host-on", "other-parent", "inactive", "mode", "translated", "pending-window",
+                 "second", "address", "format", "stride", "no-initrd", "dcache",
                  "dsi-a-off", "dsi-b-off", "dsi-a-reset",
                  "dsi-b-reset", "busy", *TIMEOUTS):
         capture = exercise(case, kernel, payload, tree, initrd, args.pair.name, raw)

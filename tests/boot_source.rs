@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "boot_source/probe_abi.rs"]
+mod probe_abi;
+
 use k0::config::request::{ReleaseMode, parse};
 
 #[cfg(feature = "split")]

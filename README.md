@@ -54,7 +54,7 @@ outside the preset. Storage builds compile the board DTS with `dtc` (or `DTC=/pa
 
 Without a saved selection the default build has no external Rust dependencies.
 Use GNU Make, stable Rust with Cargo (tested with Rust 1.100.1) and
-`llvm-objcopy` and Python 3 for the build record. Rust supplies the linker.
+`llvm-objcopy` and Python 3 for the build record and host probe tests. Rust supplies the linker.
 
 ```sh
 rustup target add armv7a-none-eabi

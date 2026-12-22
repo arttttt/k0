@@ -4,7 +4,7 @@ use k0::{
     boot::Error,
     drivers::{
         Registers, Timer,
-        display::tegra::{Display, Scanout},
+        display::tegra::{Display, Scanout, state::Translation},
     },
     probe::Trace,
 };
@@ -16,7 +16,7 @@ pub(super) enum Mode<'call, 'trace, 'ram> {
 
 pub(super) fn show<'a, R: Registers, T: Timer>(
     mut display: Display<'_, R, T>,
-    translation: [u32; 3],
+    translation: Translation,
     ram: &mut EntryMemory<'a>,
     mut mode: Mode<'_, '_, 'a>,
 ) -> Result<u32, Error> {
@@ -25,7 +25,7 @@ pub(super) fn show<'a, R: Registers, T: Timer>(
     }
     // Global MC fields can read as all ones on this entry. Require the
     // observed disabled DC ASID, and identity addressing from the CPU.
-    if translation[2] != 0 {
+    if !translation.dc_asid_disabled() {
         return Ok(0);
     }
     let area = match mode {

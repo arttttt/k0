@@ -2,7 +2,8 @@
 //! The caller owns a DC-visible, contiguous, coherent physical allocation
 //! until STOP and window disable have been confirmed in the active bank.
 use super::{
-    ACCESS, ACTIVATE, CMD, DSI, ENABLE, HEADER, Mode, OPTIONS, OUT, POWER, WINDOW_A, active, commit,
+    ACCESS, ACTIVATE, CMD, DSI, HEADER, Mode, OPTIONS, OUT, POWER, active, commit,
+    state::WindowState, window,
 };
 use crate::drivers::{Registers, Timer, display::Frame};
 
@@ -71,7 +72,7 @@ fn pack(horizontal: u16, vertical: u16) -> u32 {
 struct Setup {
     mode: Mode,
     shift: u8,
-    window: [u32; 16],
+    window: WindowState,
 }
 
 impl Setup {
@@ -101,24 +102,8 @@ impl Setup {
             return None;
         }
         // Same opaque linear RGBA8 window format as the inherited path.
-        let window = [
-            ENABLE,
-            0,
-            13,
-            pack(x, y),
-            pack(width, height),
-            pack(stride, height),
-            0x800,
-            0x800,
-            0x1000_1000,
-            u32::from(stride),
-            1 << 24,
-            base,
-            0,
-            0,
-            0,
-            0,
-        ];
+        let window =
+            WindowState::linear_rgba(pack(x, y), pack(width, height), u32::from(stride), base);
         Some(Self {
             mode,
             shift,
@@ -157,7 +142,7 @@ pub fn idle(dc: &impl Registers) -> bool {
     {
         return false;
     }
-    let empty = super::window::SELECTORS.into_iter().all(|selector| {
+    let empty = window::SELECTORS.into_iter().all(|selector| {
         dc.write(HEADER, selector);
         dc.read(OPTIONS) == 0 && active(dc, OPTIONS) == 0
     });
@@ -242,18 +227,19 @@ fn run<'a, R: Registers>(
             presentation_error,
         })
     };
-    dc.write(HEADER, super::window::SELECT_A);
+    dc.write(HEADER, window::SELECT_A);
     dc.write(EVENTS, events | WATCH);
-    for (reg, value) in WINDOW_A.into_iter().zip(setup.window) {
+    for (reg, value) in setup.window.registers() {
         dc.write(4 * reg, value);
     }
     for (reg, value) in setup.timings() {
         dc.write(4 * reg, value);
     }
     let latched = commit(dc, timer, GENERAL_AND_A)
-        && WINDOW_A
+        && setup
+            .window
+            .registers()
             .into_iter()
-            .zip(setup.window)
             .all(|(reg, value)| active(dc, 4 * reg) == value)
         && setup
             .timings()
@@ -451,10 +437,28 @@ mod tests {
                 seen = true;
                 let a = dc.active.borrow();
                 assert_eq!(a[0x409], 0x0800_0600);
-                assert_eq!(a[0x704], 0x0380_0200);
-                assert_eq!(a[0x800], 0x8400_0000);
-                assert_eq!(a[0x70a], 2048);
-                assert_eq!(a[0x700], ENABLE);
+                // Independent register image for a centered 512 x 256 surface.
+                const EXPECTED_WINDOW: [(usize, u32); 16] = [
+                    (0x700, 0x4000_0000),
+                    (0x701, 0),
+                    (0x703, 13),
+                    (0x704, 0x0380_0200),
+                    (0x705, 0x0100_0200),
+                    (0x706, 0x0100_0800),
+                    (0x707, 0x800),
+                    (0x708, 0x800),
+                    (0x709, 0x1000_1000),
+                    (0x70a, 2048),
+                    (0x716, 0x0100_0000),
+                    (0x800, 0x8400_0000),
+                    (0x806, 0),
+                    (0x808, 0),
+                    (0x80b, 0),
+                    (0x80d, 0),
+                ];
+                for (reg, expected) in EXPECTED_WINDOW {
+                    assert_eq!(a[reg], expected, "window register {reg:#x}");
+                }
                 assert_eq!(a[CMD / 4], 0x20);
                 light
             });

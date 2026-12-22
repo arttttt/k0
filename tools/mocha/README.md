@@ -528,7 +528,7 @@ entry would report that same version with `1-<nonce>`. A return to the
 embedded kernel would report the **test** version with `1-<nonce>`.
 
 The host archive fixture runs when `K0_TEST_ARCHIVE` is set. To compare
-the real DTB before and after the edit, set `K0_TEST_DTB` to the unmodified
+the real DTB before and after the edit, put `fdtput` on `PATH` and set `K0_TEST_DTB` to the unmodified
 release DTB and `K0_TEST_OUTPUT` to an output file. Run
 `cargo test --locked --test release_tree -- --ignored` and decompile both
 with `dtc -I dtb -O dts`. Only the four chosen properties should differ.
@@ -1072,7 +1072,7 @@ slots otherwise used by storage. A matching module is required.
 
 - `--display-info` requires `display`. It reads window A without committing
   a frame. Slots 21–23 contain MC offsets `0x010`, `0x228` and `0x240`.
-  Slots 24–39 follow the [window register list](../../src/drivers/display/tegra/mod.rs).
+  Slots 24–39 follow the [window trace order](../../src/probe/display.rs).
 - `--logo` requires `logo`, which includes `display`. Slots 21–23 use
   the same MC layout. Slots 30–34 report buffer address, position, size,
   restore success and stage. Stage 1 means programming started, 2 means

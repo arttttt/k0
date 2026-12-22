@@ -3,12 +3,20 @@
 use super::Error;
 use crate::storage::{Block, ReadAt, ReadBlocks};
 
+const SECTOR_BYTES: usize = size_of::<Block>();
+const MIN_BLOCK_BYTES: u32 = 1024;
+const SUPERBLOCK_OFFSET: u32 = 1024;
+const SUPERBLOCK_SECTOR: u32 = SUPERBLOCK_OFFSET / SECTOR_BYTES as u32;
+const ROOT_INODE: u32 = 2;
+const LOOKUP_SECTORS: u32 = 256;
+const MAX_DIRECTORY: u32 = 16 * 1024;
+
 fn le16(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
 }
 
 fn le32(b: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+    u32::from_le_bytes(b[i..i + size_of::<u32>()].try_into().unwrap())
 }
 
 struct Reader<'a, D> {
@@ -42,18 +50,18 @@ impl<D: ReadBlocks> Reader<'_, D> {
         mut out: &mut [u8],
     ) -> Result<(), Error<D::Error>> {
         while !out.is_empty() {
-            let from = pos % 512;
-            let lba = start + (pos / 512) as u32;
-            if from == 0 && out.len() >= 512 && self.current != Some(lba) {
-                let count = (out.len() / 512).min(self.left as usize);
+            let from = pos % SECTOR_BYTES;
+            let lba = start + (pos / SECTOR_BYTES) as u32;
+            if from == 0 && out.len() >= SECTOR_BYTES && self.current != Some(lba) {
+                let count = (out.len() / SECTOR_BYTES).min(self.left as usize);
                 if count == 0 {
                     return Err(Error::TooLarge);
                 }
                 if lba >= self.limit || count > (self.limit - lba) as usize {
                     return Err(Error::Corrupt);
                 }
-                let (whole, rest) = out.split_at_mut(count * 512);
-                let blocks = whole.as_chunks_mut::<512>().0;
+                let (whole, rest) = out.split_at_mut(count * SECTOR_BYTES);
+                let blocks = whole.as_chunks_mut::<SECTOR_BYTES>().0;
                 self.left -= count as u32;
                 self.current = None;
                 self.disk.read_blocks(lba, blocks).map_err(Error::Io)?;
@@ -63,7 +71,7 @@ impl<D: ReadBlocks> Reader<'_, D> {
                 out = rest;
                 continue;
             }
-            let n = out.len().min(512 - from);
+            let n = out.len().min(SECTOR_BYTES - from);
             let block = self.sector(lba)?;
             out[..n].copy_from_slice(&block[from..from + n]);
             pos += n;
@@ -73,11 +81,82 @@ impl<D: ReadBlocks> Reader<'_, D> {
     }
 }
 
+const SB_INODES: usize = 0;
+const SB_BLOCKS_LO: usize = 4;
+const SB_FIRST_DATA_BLOCK: usize = 20;
+const SB_LOG_BLOCK_SIZE: usize = 24;
+const SB_BLOCKS_PER_GROUP: usize = 32;
+const SB_INODES_PER_GROUP: usize = 40;
+const SB_MAGIC: usize = 56;
+const SB_STATE: usize = 58;
+const SB_INODE_SIZE: usize = 88;
+const SB_INCOMPAT: usize = 96;
+const SB_RO_COMPAT: usize = 100;
+const SB_DESC_SIZE: usize = 254;
+const SB_BLOCKS_HI: usize = 336;
+
+const EXT4_MAGIC: u16 = 0xef53;
+const CLEAN: u16 = 1;
+const MAX_LOG_BLOCK_SIZE: u32 = 2;
+const INCOMPAT_FILETYPE: u32 = 1 << 1;
+const INCOMPAT_RECOVER: u32 = 1 << 2;
+const INCOMPAT_EXTENTS: u32 = 1 << 6;
+const INCOMPAT_64BIT: u32 = 1 << 7;
+const INCOMPAT_FLEX_BG: u32 = 1 << 9;
+const INCOMPAT_CSUM_SEED: u32 = 1 << 13;
+const REQUIRED: u32 = INCOMPAT_FILETYPE | INCOMPAT_EXTENTS;
+const ALLOWED: u32 = REQUIRED | INCOMPAT_64BIT | INCOMPAT_FLEX_BG | INCOMPAT_CSUM_SEED;
+const RO_COMPAT_BIGALLOC: u32 = 1 << 9;
+const DESCRIPTOR_BYTES: u16 = 32;
+const WIDE_DESCRIPTOR_BYTES: u16 = 64;
+const INODE_TABLE_LO: usize = 8;
+const INODE_TABLE_HI: usize = 40;
+
 /// Accept a reserved tail only outside the entire clean filesystem.
 #[cfg(feature = "trial-model")]
 pub(crate) fn fits_before(superblock: &Block, sectors: u32) -> bool {
-    Geometry::parse::<()>(superblock, sectors).is_ok() && le32(superblock, 336) == 0
+    Geometry::parse::<()>(superblock, sectors).is_ok() && le32(superblock, SB_BLOCKS_HI) == 0
 }
+
+const INODE_MODE: usize = 0;
+const INODE_SIZE_LO: usize = 4;
+const INODE_LINKS: usize = 26;
+const INODE_FLAGS: usize = 32;
+const INODE_BLOCKS: usize = 40;
+const INODE_SIZE_HI: usize = 108;
+
+const EXTENT_MAGIC: usize = 0;
+const EXTENT_COUNT: usize = 2;
+const EXTENT_CAPACITY: usize = 4;
+const EXTENT_DEPTH: usize = 6;
+
+const DIRENT_INODE: usize = 0;
+const DIRENT_LENGTH: usize = 4;
+const DIRENT_NAME_SIZE: usize = 6;
+
+const INODE_BYTES: usize = 128;
+const INODE_SIZES: [u32; 3] = [INODE_BYTES as u32, 256, 512];
+const MODE_TYPE: u16 = 0xf000;
+const DIRECTORY: u16 = 0x4000;
+const REGULAR: u16 = 0x8000;
+const EXTENTS_FLAG: u32 = 0x80000;
+const COMPRESSED: u32 = 1 << 2;
+const ENCRYPTED: u32 = 1 << 11;
+const INLINE_DATA: u32 = 1 << 28;
+const CASEFOLD: u32 = 1 << 30;
+const UNSUPPORTED_INODE_FLAGS: u32 = COMPRESSED | ENCRYPTED | INLINE_DATA | CASEFOLD;
+const EXTENT_SIGNATURE: u16 = 0xf30a;
+const EXTENT_BYTES: usize = 12;
+const EXTENT_LOGICAL_BLOCK: usize = 0;
+const EXTENT_LENGTH: usize = 4;
+const EXTENT_START_HI: usize = 6;
+const EXTENT_START_LO: usize = 8;
+const MAX_INITIALIZED_BLOCKS: u32 = 32768;
+const INLINE_EXTENTS: usize = 4;
+const INLINE_BYTES: usize = EXTENT_BYTES * (1 + INLINE_EXTENTS);
+const DIRENT_HEADER: usize = 8;
+const DIRENT_ALIGNMENT: usize = 4;
+const NAME_BYTES: usize = u8::MAX as usize;
 
 struct Geometry {
     blocks: u32,
@@ -91,44 +170,46 @@ struct Geometry {
 
 impl Geometry {
     fn parse<E>(sb: &Block, capacity: u32) -> Result<Self, Error<E>> {
-        if le16(sb, 56) != 0xef53 {
+        if le16(sb, SB_MAGIC) != EXT4_MAGIC {
             return Err(Error::Format);
         }
-        let log = le32(sb, 24);
-        const INCOMPAT_RECOVER: u32 = 1 << 2;
-        let flags = le32(sb, 96);
+        let log = le32(sb, SB_LOG_BLOCK_SIZE);
+        let flags = le32(sb, SB_INCOMPAT);
         if flags & INCOMPAT_RECOVER != 0 {
             return Err(Error::NeedsRecovery);
         }
         // FILETYPE, EXTENTS, 64BIT, FLEX_BG and CSUM_SEED. Refuse recovery and
         // layouts with relocated descriptor blocks or nonstandard clusters.
-        if log > 2
-            || flags & 0x42 != 0x42
-            || flags & !0x22c2 != 0
-            || le16(sb, 58) != 1
-            || le32(sb, 100) & 0x200 != 0
+        if log > MAX_LOG_BLOCK_SIZE
+            || flags & REQUIRED != REQUIRED
+            || flags & !ALLOWED != 0
+            || le16(sb, SB_STATE) != CLEAN
+            || le32(sb, SB_RO_COMPAT) & RO_COMPAT_BIGALLOC != 0
         {
             return Err(Error::Unsupported);
         }
-        let wide = flags & 0x80 != 0;
-        let inode_size = u32::from(le16(sb, 88));
-        let blocks = le32(sb, 4);
-        let first = le32(sb, 20);
-        let per_group = le32(sb, 40);
-        let block_group = le32(sb, 32);
-        let spb = 2 << log;
+        let wide = flags & INCOMPAT_64BIT != 0;
+        let inode_size = u32::from(le16(sb, SB_INODE_SIZE));
+        let blocks = le32(sb, SB_BLOCKS_LO);
+        let first = le32(sb, SB_FIRST_DATA_BLOCK);
+        let per_group = le32(sb, SB_INODES_PER_GROUP);
+        let block_group = le32(sb, SB_BLOCKS_PER_GROUP);
+        let spb = (MIN_BLOCK_BYTES / SECTOR_BYTES as u32) << log;
         if first != u32::from(log == 0)
             || blocks <= first + 1
             || blocks > capacity / spb
-            || !matches!(inode_size, 128 | 256 | 512)
+            || !INODE_SIZES.contains(&inode_size)
             || per_group == 0
             || block_group == 0
-            || (wide && (le32(sb, 336) != 0 || le16(sb, 254) != 64))
+            || (wide
+                && (le32(sb, SB_BLOCKS_HI) != 0 || le16(sb, SB_DESC_SIZE) != WIDE_DESCRIPTOR_BYTES))
         {
             return Err(Error::Corrupt);
         }
-        let inodes = le32(sb, 0);
-        if inodes < 2 || inodes.div_ceil(per_group) > (blocks - first).div_ceil(block_group) {
+        let inodes = le32(sb, SB_INODES);
+        if inodes < ROOT_INODE
+            || inodes.div_ceil(per_group) > (blocks - first).div_ceil(block_group)
+        {
             return Err(Error::Corrupt);
         }
         Ok(Self {
@@ -137,7 +218,11 @@ impl Geometry {
             inodes,
             per_group,
             inode_size,
-            descriptor_size: if wide { 64 } else { 32 },
+            descriptor_size: u32::from(if wide {
+                WIDE_DESCRIPTOR_BYTES
+            } else {
+                DESCRIPTOR_BYTES
+            }),
             descriptors: (first + 1) * spb,
         })
     }
@@ -152,54 +237,58 @@ impl Geometry {
         }
         let group = (number - 1) / self.per_group;
         let within = (number - 1) % self.per_group;
-        let descriptors = 512 / self.descriptor_size;
+        let descriptors = SECTOR_BYTES as u32 / self.descriptor_size;
         let sector = io.sector(self.descriptors + group / descriptors)?;
         let offset = ((group % descriptors) * self.descriptor_size) as usize;
-        let table = le32(sector, offset + 8);
+        let table = le32(sector, offset + INODE_TABLE_LO);
         if table == 0
             || table >= self.blocks
-            || (self.descriptor_size == 64 && le32(sector, offset + 40) != 0)
+            || (self.descriptor_size == u32::from(WIDE_DESCRIPTOR_BYTES)
+                && le32(sector, offset + INODE_TABLE_HI) != 0)
         {
             return Err(Error::Corrupt);
         }
-        let per_sector = 512 / self.inode_size;
+        let per_sector = SECTOR_BYTES as u32 / self.inode_size;
         let lba = (table * self.sectors_per_block)
             .checked_add(within / per_sector)
             .ok_or(Error::Corrupt)?;
         let base = ((within % per_sector) * self.inode_size) as usize;
-        let bytes = &io.sector(lba)?[base..base + 128];
-        let mode = le16(bytes, 0) & 0xf000;
-        let flags = le32(bytes, 32);
-        let size = le32(bytes, 4);
-        if !matches!(mode, 0x4000 | 0x8000)
-            || le32(bytes, 108) != 0
-            || le16(bytes, 26) == 0
-            || flags & 0x80000 == 0
-            || flags & 0x5000_0804 != 0
+        let bytes = &io.sector(lba)?[base..base + INODE_BYTES];
+        let mode = le16(bytes, INODE_MODE) & MODE_TYPE;
+        let flags = le32(bytes, INODE_FLAGS);
+        let size = le32(bytes, INODE_SIZE_LO);
+        if !matches!(mode, DIRECTORY | REGULAR)
+            || le32(bytes, INODE_SIZE_HI) != 0
+            || le16(bytes, INODE_LINKS) == 0
+            || flags & EXTENTS_FLAG == 0
+            || flags & UNSUPPORTED_INODE_FLAGS != 0
         {
             return Err(Error::Unsupported);
         }
-        let root = &bytes[40..100];
-        if le16(root, 0) != 0xf30a || le16(root, 4) != 4 || le16(root, 6) != 0 {
+        let root = &bytes[INODE_BLOCKS..INODE_BLOCKS + INLINE_BYTES];
+        if le16(root, EXTENT_MAGIC) != EXTENT_SIGNATURE
+            || le16(root, EXTENT_CAPACITY) != INLINE_EXTENTS as u16
+            || le16(root, EXTENT_DEPTH) != 0
+        {
             return Err(Error::Unsupported);
         }
-        let count = usize::from(le16(root, 2));
-        if count > 4 {
+        let count = usize::from(le16(root, EXTENT_COUNT));
+        if count > INLINE_EXTENTS {
             return Err(Error::Corrupt);
         }
         let mut node = Node {
-            directory: mode == 0x4000,
+            directory: mode == DIRECTORY,
             size,
-            runs: [(0, 0); 4],
+            runs: [(0, 0); INLINE_EXTENTS],
         };
         let mut next = 0;
         for (i, run) in node.runs[..count].iter_mut().enumerate() {
-            let pos = 12 * (i + 1);
-            let len = u32::from(le16(root, pos + 4));
-            let start = le32(root, pos + 8);
-            if le32(root, pos) != next
-                || !(1..=32768).contains(&len)
-                || le16(root, pos + 6) != 0
+            let pos = EXTENT_BYTES * (i + 1);
+            let len = u32::from(le16(root, pos + EXTENT_LENGTH));
+            let start = le32(root, pos + EXTENT_START_LO);
+            if le32(root, pos + EXTENT_LOGICAL_BLOCK) != next
+                || !(1..=MAX_INITIALIZED_BLOCKS).contains(&len)
+                || le16(root, pos + EXTENT_START_HI) != 0
                 || start == 0
                 || start >= self.blocks
                 || len > self.blocks - start
@@ -209,7 +298,7 @@ impl Geometry {
             *run = (start, len);
             next += len;
         }
-        if size.div_ceil(self.sectors_per_block * 512) != next {
+        if size.div_ceil(self.sectors_per_block * SECTOR_BYTES as u32) != next {
             return Err(Error::Corrupt);
         }
         Ok(node)
@@ -221,11 +310,11 @@ impl Geometry {
         dir: &Node,
         name: &[u8],
     ) -> Result<u32, Error<D::Error>> {
-        let bytes = self.sectors_per_block * 512;
+        let bytes = self.sectors_per_block * SECTOR_BYTES as u32;
         if !dir.directory || dir.size == 0 || !dir.size.is_multiple_of(bytes) {
             return Err(Error::Corrupt);
         }
-        if dir.size > 16384 {
+        if dir.size > MAX_DIRECTORY {
             return Err(Error::TooLarge);
         }
         let mut found = None;
@@ -233,20 +322,23 @@ impl Geometry {
             let start = dir.extent(i)?.0 * self.sectors_per_block;
             let mut pos = 0;
             while pos < bytes as usize {
-                let mut header = [0; 8];
+                let mut header = [0; DIRENT_HEADER];
                 if bytes as usize - pos < header.len() {
                     return Err(Error::Corrupt);
                 }
                 io.copy(start, pos, &mut header)?;
-                let number = le32(&header, 0);
-                let len = le16(&header, 4) as usize;
-                let n = usize::from(header[6]);
-                if len < 8 + n || !len.is_multiple_of(4) || len > bytes as usize - pos {
+                let number = le32(&header, DIRENT_INODE);
+                let len = le16(&header, DIRENT_LENGTH) as usize;
+                let n = usize::from(header[DIRENT_NAME_SIZE]);
+                if len < DIRENT_HEADER + n
+                    || !len.is_multiple_of(DIRENT_ALIGNMENT)
+                    || len > bytes as usize - pos
+                {
                     return Err(Error::Corrupt);
                 }
                 if number != 0 && n == name.len() {
-                    let mut candidate = [0; 255];
-                    io.copy(start, pos + 8, &mut candidate[..n])?;
+                    let mut candidate = [0; NAME_BYTES];
+                    io.copy(start, pos + DIRENT_HEADER, &mut candidate[..n])?;
                     if &candidate[..n] == name && found.replace(number).is_some() {
                         return Err(Error::Corrupt);
                     }
@@ -261,7 +353,7 @@ impl Geometry {
 struct Node {
     directory: bool,
     size: u32,
-    runs: [(u32, u32); 4],
+    runs: [(u32, u32); INLINE_EXTENTS],
 }
 
 impl Node {
@@ -293,7 +385,7 @@ impl<D: ReadBlocks> ReadAt for File<'_, D> {
         if offset > self.size() || out.len() > (self.size() - offset) as usize {
             return Err(Error::TooLarge);
         }
-        let bytes = self.sectors_per_block * 512;
+        let bytes = self.sectors_per_block * SECTOR_BYTES as u32;
         while !out.is_empty() {
             let (block, remaining) = self.node.extent(offset / bytes)?;
             let start = block * self.sectors_per_block;
@@ -318,12 +410,12 @@ pub(super) fn open<'a, D: ReadBlocks>(
         disk,
         buf: scratch,
         current: None,
-        left: 256,
+        left: LOOKUP_SECTORS,
         limit: capacity,
     };
-    let fs = Geometry::parse(io.sector(2)?, capacity)?;
+    let fs = Geometry::parse(io.sector(SUPERBLOCK_SECTOR)?, capacity)?;
     io.limit = fs.blocks * fs.sectors_per_block;
-    let mut node = fs.inode(&mut io, 2)?;
+    let mut node = fs.inode(&mut io, ROOT_INODE)?;
     for component in relative.split('/') {
         let number = fs.find(&mut io, &node, component.as_bytes())?;
         node = fs.inode(&mut io, number)?;

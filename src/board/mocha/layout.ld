@@ -1,6 +1,9 @@
 OUTPUT_ARCH(arm)
 ENTRY(_start)
 
+/* link.rs supplies the literal required by LLD and the absolute scan value. */
+__stack_fill = @STACK_FILL@;
+
 SECTIONS
 {
     /* Zero-based offsets. The actual load address comes from the PC. */
@@ -19,9 +22,9 @@ SECTIONS
     /* Include the stack in the file so it cannot spill past the payload. */
     .stack ALIGN(8) : {
         __stack_bottom = .;
-        FILL(0xa5a5a5a5)
+        FILL(@STACK_FILL@)
         . += __stack_bytes - 4;
-        LONG(0xa5a5a5a5)
+        LONG(__stack_fill)
     }
     __kernel_offset = .;
     .kernel : { KEEP(*(.kernel)) }

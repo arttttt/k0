@@ -1,5 +1,5 @@
 //! Read-only GPIO samples and display evidence during firmware handoff.
-use super::{Clocks, DIS, Mmio, Registers, Timer};
+use super::{ApbMisc, Clocks, DIS, DsiA, DsiB, Registers, Timer};
 use k0::drivers::display::tegra::{
     Display, Resolution,
     car::{self, PllD},
@@ -16,7 +16,7 @@ impl Clocks {
         mode: Resolution,
     ) -> (Inputs, Result<HeadState, Skip>) {
         // SAFETY: the firmware entry keeps APB_MISC accessible.
-        let misc = unsafe { Mmio::<0x7000_0000, 0x1000>::take() };
+        let misc = unsafe { ApbMisc::take() };
         let inputs = Inputs {
             reset_h: self.car.read(car::RESET_H),
             reset_u: self.car.read(car::RESET_U),
@@ -62,12 +62,7 @@ impl Clocks {
         }
         // SAFETY: both hosts are accessible under the exclusive, stable
         // firmware clock tree. The HOST1X borrow spans both reads.
-        let (a, b) = unsafe {
-            (
-                Mmio::<0x5430_0000, 0x1000>::take(),
-                Mmio::<0x5440_0000, 0x1000>::take(),
-            )
-        };
+        let (a, b) = unsafe { (DsiA::take(), DsiB::take()) };
         Ok(Links {
             a: Link::read(&a),
             b: Link::read(&b),

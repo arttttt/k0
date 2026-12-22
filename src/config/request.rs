@@ -9,18 +9,39 @@ use core::{ffi::CStr, ops::Range};
 
 pub const MARKER: &CStr = c"k0,probe";
 
+// Byte lengths of the diagnostic properties in the firmware tree.
+// Trace has a trailing NUL outside the writable slots. Boot source is
+// a variable-length string list validated by BootSource.
+pub(crate) const CELL_BYTES: usize = size_of::<u32>();
+const SECTION_COUNT: usize = 3;
+pub(crate) const RANGE_BYTES: usize = 2 * CELL_BYTES;
+pub(crate) const PLAN_BYTES: usize = SECTION_COUNT * RANGE_BYTES;
+pub(crate) const DIGEST_BYTES: usize = 32;
+pub(crate) const VERIFY_BYTES: usize = DIGEST_BYTES + 2 * CELL_BYTES;
+pub(crate) const STAGE_BYTES: usize = PLAN_BYTES + SECTION_COUNT * DIGEST_BYTES;
+const ENTRY_MAP_CELLS: usize = 5;
+const ENTRY_MAP_BYTES: usize = ENTRY_MAP_CELLS * CELL_BYTES;
+const TRACE_SLOTS: usize = 40;
+pub(crate) const SLOT_BYTES: usize = 9;
+pub(crate) const TRACE_BYTES: usize = TRACE_SLOTS * SLOT_BYTES;
+const SECTOR_BYTES: usize = 512;
+#[cfg(feature = "ext4")]
+const FILE_SAMPLE_BYTES: usize = 4096;
+#[cfg(feature = "ext4")]
+const FILE_DATA_BYTES: usize = CELL_BYTES + FILE_SAMPLE_BYTES;
+
 #[cfg(feature = "ext4")]
 pub struct FileProbe<'a> {
     pub path: &'a str,
     pub sections: bool,
     pub stream: bool,
     pub member: Option<&'a str>,
-    pub result: &'a mut [u8; 4100],
+    pub result: &'a mut [u8; FILE_DATA_BYTES],
 }
 
 pub struct PartitionProbe<'a> {
     pub name: &'a str,
-    pub block: &'a mut [u8; 512],
+    pub block: &'a mut [u8; SECTOR_BYTES],
     #[cfg(feature = "ext4")]
     pub file: Option<FileProbe<'a>>,
 }
@@ -97,12 +118,12 @@ impl DisplayRequest {
 pub struct Probe<'a> {
     pub args_info: BootArgsInfo,
     pub marker: Option<&'a str>,
-    pub verification: Option<&'a mut [u8; 40]>,
-    pub plan: Option<&'a mut [u8; 24]>,
-    pub stage: Option<&'a mut [u8; 120]>,
-    pub entry_map: Option<&'a mut [u8; 20]>,
-    pub trace: Option<&'a mut [u8; 360]>,
-    pub sector: Option<&'a mut [u8; 512]>,
+    pub verification: Option<&'a mut [u8; VERIFY_BYTES]>,
+    pub plan: Option<&'a mut [u8; PLAN_BYTES]>,
+    pub stage: Option<&'a mut [u8; STAGE_BYTES]>,
+    pub entry_map: Option<&'a mut [u8; ENTRY_MAP_BYTES]>,
+    pub trace: Option<&'a mut [u8; TRACE_BYTES]>,
+    pub sector: Option<&'a mut [u8; SECTOR_BYTES]>,
     pub partition: Option<PartitionProbe<'a>>,
 }
 
@@ -162,7 +183,7 @@ impl Fields {
         match name {
             #[cfg(feature = "ext4")]
             b"k0,plan" => {
-                if self.plan.is_some() || data != [0; 24] {
+                if self.plan.is_some() || data != [0; PLAN_BYTES] {
                     return None;
                 }
                 self.plan = Some(offset..offset + data.len());
@@ -192,7 +213,7 @@ impl Fields {
                 self.kernel_version = Some(offset..offset + version.len());
             }
             b"k0,verify" => {
-                if !cfg!(feature = "verify") || self.verify.is_some() || data != [0; 40] {
+                if !cfg!(feature = "verify") || self.verify.is_some() || data != [0; VERIFY_BYTES] {
                     return None;
                 }
                 self.verify = Some(offset..offset + data.len());
@@ -252,13 +273,13 @@ impl Fields {
                 self.manifest = Some(offset..offset + path.len());
             }
             b"k0,stage" => {
-                if !cfg!(feature = "stage") || self.stage.is_some() || data != [0; 120] {
+                if !cfg!(feature = "stage") || self.stage.is_some() || data != [0; STAGE_BYTES] {
                     return None;
                 }
                 self.stage = Some(offset..offset + data.len());
             }
             b"k0,entry-map" => {
-                if self.entry_map.is_some() || data != [0; 20] {
+                if self.entry_map.is_some() || data != [0; ENTRY_MAP_BYTES] {
                     return None;
                 }
                 self.entry_map = Some(offset..offset + data.len());
@@ -302,17 +323,17 @@ impl Fields {
                 self.marker = Some(offset);
             }
             b"k0,trace" => {
-                if self.trace.is_some() || data.len() != 361 || data[360] != 0 {
+                if self.trace.is_some() || data.len() != TRACE_BYTES + 1 || data[TRACE_BYTES] != 0 {
                     return None;
                 }
-                self.trace = Some(offset..offset + 360);
+                self.trace = Some(offset..offset + TRACE_BYTES);
             }
             #[cfg(feature = "storage")]
             b"k0,sector" => {
-                if self.sector.is_some() || data.len() != 512 {
+                if self.sector.is_some() || data.len() != SECTOR_BYTES {
                     return None;
                 }
-                self.sector = Some(offset..offset + 512);
+                self.sector = Some(offset..offset + SECTOR_BYTES);
             }
             #[cfg(feature = "storage")]
             b"k0,partition" => {
@@ -324,10 +345,10 @@ impl Fields {
             }
             #[cfg(feature = "storage")]
             b"k0,app" => {
-                if self.app.is_some() || data.len() != 512 {
+                if self.app.is_some() || data.len() != SECTOR_BYTES {
                     return None;
                 }
-                self.app = Some(offset..offset + 512);
+                self.app = Some(offset..offset + SECTOR_BYTES);
             }
             #[cfg(feature = "ext4")]
             b"k0,file" => {
@@ -362,7 +383,10 @@ impl Fields {
             }
             #[cfg(feature = "ext4")]
             b"k0,file-data" => {
-                if self.result.is_some() || data.len() != 4100 || data.iter().any(|&v| v != 0) {
+                if self.result.is_some()
+                    || data.len() != FILE_DATA_BYTES
+                    || data.iter().any(|&v| v != 0)
+                {
                     return None;
                 }
                 self.result = Some(offset..offset + data.len());
@@ -483,6 +507,14 @@ fn boot_source(data: &[u8]) -> Option<BootSource<'_>> {
     }
 }
 
+fn output<const N: usize>(bytes: &mut [u8]) -> Result<Option<&mut [u8; N]>, Error> {
+    if bytes.is_empty() {
+        Ok(None)
+    } else {
+        bytes.try_into().map(Some).map_err(|_| Error::Tree)
+    }
+}
+
 pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     let size = tree_size(blob, blob.len() as u32)?;
     let blob = &mut blob[..size];
@@ -598,36 +630,32 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
             bootargs,
         })
     };
-    // Only an explicit, fully validated diagnostic request changes the input.
-    let marker = if flag.is_empty() {
-        None
-    } else {
-        flag[0] = b'1';
-        Some(core::str::from_utf8(flag).map_err(|_| Error::Tree)?)
+    let boot_result = output(boot_result)?;
+    let mut probe = Probe {
+        args_info: chosen.args_info,
+        marker: None,
+        verification: output(verify)?,
+        plan: output(plan)?,
+        stage: output(stage)?,
+        entry_map: output(entry_map)?,
+        trace: output(trace)?,
+        sector: output(sector)?,
+        partition,
     };
+    // Only an explicit, fully validated diagnostic request changes the input.
+    if !flag.is_empty() {
+        flag[0] = b'1';
+        probe.marker = Some(core::str::from_utf8(flag).map_err(|_| Error::Tree)?);
+    }
     Ok(Handoff {
         device: fields.device.unwrap_or_default(),
         recovery: fields.recovery,
-        boot_result: if boot_result.is_empty() {
-            None
-        } else {
-            Some(boot_result.try_into().map_err(|_| Error::Tree)?)
-        },
+        boot_result,
         verification,
         initrd,
         source,
         display: fields.display,
-        probe: Probe {
-            args_info: chosen.args_info,
-            marker,
-            verification: verify.try_into().ok(),
-            plan: plan.try_into().ok(),
-            stage: stage.try_into().ok(),
-            entry_map: entry_map.try_into().ok(),
-            trace: trace.try_into().ok(),
-            sector: sector.try_into().ok(),
-            partition,
-        },
+        probe,
     })
 }
 
