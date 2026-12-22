@@ -348,3 +348,25 @@ fn chosen_forbids_children_unit_addresses_and_padding_tokens() {
         assert!(populate(&mut valid).is_ok());
     }
 }
+
+#[cfg(feature = "app-profile")]
+#[test]
+fn profile_output_requires_a_unique_bounded_placeholder() {
+    use k0::probe::profile::{EMPTY, PROPERTY, Slot};
+    let name = PROPERTY.to_str().unwrap();
+    let value = format!("{EMPTY}\0");
+    let field = (name, value.as_bytes());
+    assert!(Slot::locate(&tree(1, &[])).is_none());
+    assert!(Slot::locate(&tree(1, &[field, field])).is_none());
+    assert!(Slot::locate(&tree(1, &[(name, b"wrong\0")])).is_none());
+    let blob = tree(1, &[field]);
+    let slot = Slot::locate(&blob).unwrap();
+    let actual = slot.range(0, blob.len() as u32).unwrap();
+    assert_eq!(
+        &blob[actual.start as usize..actual.end as usize],
+        EMPTY.as_bytes()
+    );
+    assert!(slot.range(0, actual.end).is_none());
+    assert!(slot.range(0, actual.end + 1).is_some());
+    assert!(slot.range(u32::MAX, blob.len() as u32).is_none());
+}

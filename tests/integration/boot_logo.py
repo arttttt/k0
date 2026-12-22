@@ -19,11 +19,12 @@ import release
 from split_kit import prepare_kits
 
 
-def run(tmp, control, trees=None):
+def run(tmp, control, trees=None, profile_app=False):
     base = control.read_bytes()
     kernel, _, tree = unpack(base)
     (tmp / "zImage").write_bytes(kernel)
-    key, working, trial = prepare_kits(tmp, tmp, modules="handoff split logo")
+    modules = "handoff split logo" + (" app-profile" if profile_app else "")
+    key, working, trial = prepare_kits(tmp, tmp, modules=modules)
     binary = tmp / "out/mocha/k0.bin"
     raw = tmp / "reference.rgba"
     subprocess.run([sys.executable, "-B", ROOT / "tools/logo.py", ROOT / "assets/k0.svg",
@@ -133,7 +134,7 @@ def run(tmp, control, trees=None):
         dev_plan = encode(root, key, 4, "APP", working.path)
         path.write_bytes(dev_plan)
         normal_boot.exercise(tmp, dev_pair, dev, release.make_volume(tmp, sectors=131072),
-                             "valid", frame, split=True, full=True, keep_frame=keep,
+                             "valid", frame, split=True, full=True, keep_frame=keep, profile=profile_app,
                              result=boot_result(dev_plan, 1, 0, kernel, dev=True))
         if trees is not None:
             output = trees / ("handoff" if keep else "control")
@@ -158,6 +159,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("control", type=Path)
     parser.add_argument("--trees", type=Path, help="save dev input and final Linux DTBs for comparison")
+    parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        run(Path(work), args.control, args.trees)
+        run(Path(work), args.control, args.trees, args.profile)

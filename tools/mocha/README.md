@@ -921,12 +921,26 @@ and uninstrumented boots in the same series.
   `verify` includes the three hashes and structural validation.
 * `tree` covers Linux preparation. `close` includes card and controller
   restoration. Repeated phases accumulate across candidates and sessions.
-* Command, CMD23, buffer wait, FIFO and completion times are nested in
-  the phases. Never add them to the total. The read histogram counts
+  In a diagnostic build, tree preparation includes locating the output
+  slot by traversing the edited DTB after any framebuffer publication.
+* Command, CMD23, CMD13, buffer wait, FIFO and completion times are nested in
+  the phases. Never add them to the total. `outside_pio_us` includes other
+  commands, CPU work, timer overhead and any incomplete failing intervals.
+  Failed commands are counted separately before storage cleanup. The read histogram counts
   commands issued, including unsuccessful attempts. The card setting
-  is the final negotiated setting. Keep retries separate from clean runs.
+  is the final negotiated setting. A retry also reports the prior mode,
+  its rate and the read failure. The last negotiation rejection is separate.
+  Use only `valid_for_speed` records for steady-state measurements.
   The clock rate is derived from the programmed clock, not a frequency
   counter. Stack usage is the high-water mark up to publication.
+
+For a separate memory experiment, build with `ram-bench fast-emmc`.
+This includes app-profile and uses the already reserved kernel buffer
+before any component read. The shorter of the embedded and target kernel
+lengths bounds the sample. Fill, copy and zero times exclude validation.
+Timer cost covers 1000 reads plus the closing timestamp. The checks and
+the experiment are part of the reserve phase. Exclude these boots from
+the baseline. No cache control register is modified.
 
 ### Manual kit selection
 

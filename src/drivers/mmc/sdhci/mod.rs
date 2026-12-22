@@ -207,6 +207,10 @@ impl<R: Port, T: Timer> Host for Session<'_, R, T> {
 impl<R: Port, T: Timer> Session<'_, R, T> {
     fn issue(&mut self, cmd: Command, arg: u32, data: &mut [Block]) -> Result<u32, Error> {
         let result = self.execute(cmd, arg, data);
+        #[cfg(feature = "app-profile")]
+        if result.is_err() && self.status.measured && !self.cleanup {
+            self.status.profile.errors = self.status.profile.errors.saturating_add(1);
+        }
         if result.is_err()
             && self.status.setting.is_some()
             && self.status.fast
@@ -246,7 +250,9 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
             SdOpCond => 41,
         };
         #[cfg(feature = "app-profile")]
-        let start = (self.status.measured && matches!(cmd, Read | ReadMultiple | SetBlockCount))
+        let start = (self.status.measured
+            && matches!(cmd, Read | ReadMultiple | SetBlockCount | Status)
+            && !self.cleanup)
             .then(|| self.timer.now());
         self.status.command = index;
         self.wait(
@@ -330,7 +336,9 @@ impl<R: Port, T: Timer> Session<'_, R, T> {
         #[cfg(feature = "app-profile")]
         if let Some(start) = start {
             let elapsed = self.timer.now().wrapping_sub(start);
-            if cmd == SetBlockCount {
+            if cmd == Status {
+                self.status.profile.status_us += elapsed;
+            } else if cmd == SetBlockCount {
                 self.status.profile.count_us += elapsed;
             } else {
                 self.status.profile.command_us += elapsed;

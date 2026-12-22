@@ -18,6 +18,20 @@ use k0::{
     loader::release::{Policy, Prepared, fetch},
 };
 
+#[cfg(feature = "app-profile")]
+fn phase(step: k0::loader::release::split::Step) -> Phase {
+    use k0::loader::release::split::Step;
+    match step {
+        Step::Partition => Phase::Partition,
+        Step::PlanFile => Phase::PlanFile,
+        Step::PlanCheck => Phase::PlanCheck,
+        Step::ManifestFile => Phase::ManifestFile,
+        Step::ManifestCheck => Phase::ManifestCheck,
+        Step::Reserve => Phase::Reserve,
+        Step::Components => Phase::Components,
+    }
+}
+
 /// Only this module can construct a checked entry.
 pub(crate) struct Target {
     kernel: u32,
@@ -171,7 +185,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
             #[cfg(feature = "app-profile")]
             let reader = k0::loader::release::split::Reader {
                 policy,
-                begin: |step: k0::loader::release::split::Step| mark(step.into()),
+                begin: |step: k0::loader::release::split::Step| mark(phase(step)),
             };
             #[cfg(not(feature = "app-profile"))]
             let reader = policy.reader();
@@ -195,7 +209,22 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                                 self.source,
                                 &reader,
                                 &mut record,
-                                |sizes| reserve(lease.grant()?.lend(), self.initrd.clone(), sizes),
+                                |sizes| {
+                                    let grant = lease.grant()?;
+                                    #[cfg(feature = "ram-bench")]
+                                    let input = grant.embedded;
+                                    let buffers =
+                                        reserve(grant.lend(), self.initrd.clone(), sizes)?;
+                                    #[cfg(feature = "ram-bench")]
+                                    if let Some(p) = measurement {
+                                        p.ram.set(k0::probe::ram::sample(
+                                            timer,
+                                            input,
+                                            buffers.parts[0],
+                                        ));
+                                    }
+                                    Some(buffers)
+                                },
                             )?
                             else {
                                 return Ok(None);

@@ -30,6 +30,7 @@ handoff = ["verify"]
 split = ["verify"]
 trial-model = ["split"]
 app-profile = ["handoff", "split"]
+ram-bench = ["app-profile"]
 
 [dependencies]
 ed25519-dalek = { version = "3.0", default-features = false, optional = true }

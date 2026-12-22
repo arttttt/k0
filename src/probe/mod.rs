@@ -6,6 +6,8 @@ use crate::config::request::{SLOT_BYTES, TRACE_BYTES};
 pub mod display;
 #[cfg(feature = "app-profile")]
 pub mod profile;
+#[cfg(feature = "ram-bench")]
+pub mod ram;
 #[cfg(feature = "stage")]
 pub mod stage;
 #[cfg(feature = "storage")]

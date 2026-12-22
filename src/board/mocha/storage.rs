@@ -91,7 +91,7 @@ pub(super) fn run<R: Monitor, T: Timer>(
                     .as_ref()
                     .and_then(|m| m.samples.host.transfer.as_ref()),
             ) {
-                p.session(t.status);
+                p.session(t);
             }
             result
         };

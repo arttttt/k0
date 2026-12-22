@@ -290,7 +290,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     reads = card.check(trace)
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
-                              release.PLATFORM, full=full, result=result, scanout=keep_frame, profile=profile)
+                              release.PLATFORM, full=full, result=result, scanout=keep_frame, profile=profile,
+                              retry=model is not None and model.name == "read-error")
         if fullscreen:
             output = tmp / "out.dtb"
             if keep_frame:

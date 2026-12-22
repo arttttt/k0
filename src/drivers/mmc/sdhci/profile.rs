@@ -8,6 +8,8 @@ pub struct Counters {
     pub sectors: u32,
     /// Exact 8, 32, 128 and all other multi-block sizes.
     pub batches: [u32; 4],
+    pub errors: u8,
+    pub status_us: u32,
     pub command_us: u32,
     pub count_us: u32,
     pub wait_us: u32,
@@ -42,11 +44,31 @@ impl Counters {
         for (sum, n) in self.batches.iter_mut().zip(other.batches) {
             *sum += n;
         }
+        self.errors = self.errors.saturating_add(other.errors);
+        self.status_us += other.status_us;
         self.command_us += other.command_us;
         self.count_us += other.count_us;
         self.wait_us += other.wait_us;
         self.fifo_us += other.fifo_us;
         self.finish_us += other.finish_us;
         self.tuning += other.tuning;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn issued_sizes_survive_retries() {
+        let mut a = Counters::default();
+        a.issued(Command::Read, 1);
+        a.issued(Command::ExtCsd, 1);
+        let mut b = Counters::default();
+        for n in [8, 32, 128, 7] {
+            b.issued(Command::ReadMultiple, n);
+        }
+        a.accumulate(b);
+        assert_eq!((a.single, a.multi, a.sectors), (1, 4, 175));
+        assert_eq!(a.batches, [1; 4]);
     }
 }

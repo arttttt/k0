@@ -3,11 +3,10 @@
 use super::{TRACE_BYTES, Trace};
 use crate::{
     drivers::mmc::{
-        emmc::{Setting, Timing, Width},
-        sdhci::{Status, profile::Counters},
+        emmc::{Rejection, Setting, Timing, Width},
+        sdhci::{Transfer, profile::Counters},
     },
     formats::fdt::{self, Item},
-    loader::release::split::Step,
 };
 use core::cell::Cell;
 
@@ -63,21 +62,18 @@ pub enum Phase {
 }
 const PHASES: usize = Phase::Close as usize + 1;
 
-impl From<Step> for Phase {
-    fn from(step: Step) -> Self {
-        match step {
-            Step::Partition => Self::Partition,
-            Step::PlanFile => Self::PlanFile,
-            Step::PlanCheck => Self::PlanCheck,
-            Step::ManifestFile => Self::ManifestFile,
-            Step::ManifestCheck => Self::ManifestCheck,
-            Step::Reserve => Self::Reserve,
-            Step::Components => Self::Components,
-        }
+fn mode(timing: Timing) -> u8 {
+    match timing {
+        Timing::Legacy => 1,
+        Timing::HighSpeed => 2,
+        Timing::Ddr52 => 3,
+        Timing::Hs200 => 4,
     }
 }
 
 pub struct Profile {
+    #[cfg(feature = "ram-bench")]
+    pub ram: Cell<super::ram::Sample>,
     start: u32,
     last: Cell<u32>,
     current: Cell<Phase>,
@@ -85,12 +81,15 @@ pub struct Profile {
     counters: Cell<Counters>,
     setting: Cell<Option<Setting>>,
     sessions: Cell<u32>,
-    rejected: Cell<u32>,
+    rejected: Cell<Option<(Timing, Rejection)>>,
+    failed: Cell<Option<Setting>>,
 }
 
 impl Profile {
     pub fn new(start: u32) -> Self {
         Self {
+            #[cfg(feature = "ram-bench")]
+            ram: Cell::default(),
             start,
             last: Cell::new(start),
             current: Cell::new(Phase::Display),
@@ -99,6 +98,7 @@ impl Profile {
             setting: Cell::default(),
             sessions: Cell::default(),
             rejected: Cell::default(),
+            failed: Cell::default(),
         }
     }
 
@@ -108,46 +108,59 @@ impl Profile {
         total.set(total.get().wrapping_add(elapsed));
     }
 
-    pub fn session(&self, status: Status) {
+    pub fn session(&self, transfer: &Transfer) {
+        let status = &transfer.status;
         let mut counters = self.counters.get();
         counters.accumulate(status.profile);
         self.counters.set(counters);
         self.setting.set(status.setting);
         self.sessions.set(self.sessions.get() + 1);
-        self.rejected
-            .set(self.rejected.get() + u32::from(status.rejected.is_some()));
+        if status.rejected.is_some() {
+            self.rejected.set(status.rejected);
+        }
+        if transfer.result.is_err() {
+            self.failed.set(status.setting);
+        }
     }
 
     pub fn write(&self, bytes: &mut [u8], now: u32, sctlr: u32, stack: u32) {
         let Ok(buffer) = bytes.try_into() else { return };
         let mut trace = Trace(buffer);
         self.begin(Phase::Close, now);
-        let (mode, lanes, hz) = self.setting.get().map_or((0, 0, 0), |s| {
-            let mode = match s.timing {
-                Timing::Legacy => 1,
-                Timing::HighSpeed => 2,
-                Timing::Ddr52 => 3,
-                Timing::Hs200 => 4,
-            };
+        let (selected, lanes, hz) = self.setting.get().map_or((0, 0, 0), |s| {
             let lanes = match s.width {
                 Width::One => 1,
                 Width::Four => 4,
                 Width::Eight => 8,
             };
-            (mode, lanes, s.hz)
+            (mode(s.timing), lanes, s.hz)
         });
+        let (failed, previous_hz) = self.failed.get().map_or((0, 0), |s| (mode(s.timing), s.hz));
+        let (rejected, reason) = self
+            .rejected
+            .get()
+            .map_or((0, 0), |(timing, r)| (mode(timing), r as u8));
         let io = self.counters.get();
-        let [eight, thirty_two, full, other] = io.batches;
+        let [eight, thirty_two, full, _] = io.batches;
         trace.record_many(0, [MAGIC, now.wrapping_sub(self.start)]);
         trace.record_many(2, self.times.each_ref().map(Cell::get));
         trace.record_many(
             2 + PHASES,
             [
-                mode,
-                lanes,
+                u32::from_be_bytes([selected, lanes, rejected, reason]),
+                u32::from_be_bytes([
+                    failed,
+                    if failed != 0 {
+                        Rejection::Read as u8
+                    } else {
+                        0
+                    },
+                    0,
+                    io.errors,
+                ]),
                 hz,
                 self.sessions.get(),
-                self.rejected.get(),
+                previous_hz,
                 io.tuning,
                 io.single,
                 io.multi,
@@ -155,7 +168,7 @@ impl Profile {
                 eight,
                 thirty_two,
                 full,
-                other,
+                io.status_us,
                 io.command_us,
                 io.count_us,
                 io.wait_us,
@@ -163,14 +176,14 @@ impl Profile {
                 io.finish_us,
                 sctlr,
                 stack,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
             ],
         );
+        const RAM_START: usize = 2 + PHASES + 20;
+        #[cfg(feature = "ram-bench")]
+        let words = self.ram.get().words();
+        #[cfg(not(feature = "ram-bench"))]
+        let words = [0; 6];
+        trace.record_many(RAM_START, words);
     }
 }
 

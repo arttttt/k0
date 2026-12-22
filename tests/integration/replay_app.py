@@ -77,6 +77,11 @@ def replay(fixture, binary, output, profile=False):
 
         disk = release.make_volume(tmp)
         check(disk, "valid", expected)
+        if profile:
+            from emmc_modes import FastCard, HS, WIDTH8
+            retry = FastCard(disk, "read-error", (WIDTH8, 2, HS))
+            normal_boot.exercise(tmp, pair, direct, disk, "valid", None, split=True,
+                                 full=True, result=expected, profile=True, model=retry)
         disk[SUPERBLOCK + FEATURE_INCOMPAT] |= RECOVER
         check(disk, "dirty", boot_result(None, EMBEDDED, NEEDS_RECOVERY, kernel, dev=True))
         staged_plan.unlink()
