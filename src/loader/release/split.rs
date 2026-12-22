@@ -1,7 +1,7 @@
 //! Signed, fixed-layout kit. Read each section directly into its final grant.
 use super::{Policy, Prepared, digest, manifest};
 use crate::{
-    boot::buffers::Buffers,
+    boot::buffers::{Buffers, Pending},
     config::source::BootSource,
     fs,
     loader::stage,
@@ -9,7 +9,11 @@ use crate::{
 };
 use ed25519_dalek::{Signature, VerifyingKey};
 
-const KERNEL: &str = "/zImage";
+// The edited tree must still fit the FDT reader's limit.
+const MAX_INPUT_TREE: usize =
+    crate::formats::fdt::MAX_TREE - crate::boot::placement::TREE_EDIT_BYTES as usize;
+
+pub(super) const KERNEL: &str = "/zImage";
 pub(super) const MANIFEST: &str = "/kernel-manifest.bin";
 pub(super) const LEGACY_MANIFEST: &str = "/kit.bin";
 
@@ -23,7 +27,7 @@ struct Header<'a> {
 /// The header has been authenticated. The section data is still untrusted.
 pub struct Download<'a> {
     header: Header<'a>,
-    buffers: Buffers<'a>,
+    pending: Pending<'a>,
 }
 
 pub(super) fn string(field: &[u8]) -> Option<&str> {
@@ -58,13 +62,13 @@ fn parse<'a>(data: &'a [u8; 448], policy: &Policy<'_>) -> Option<Header<'a>> {
     }
     let mut sizes = [0; 3];
     let mut hashes = [[0; 32]; 3];
-    let mut remaining = stage::LIMIT;
+    let mut remaining = crate::boot::MAX_PAYLOAD;
     for (i, section) in data[340..].as_chunks::<36>().0.iter().enumerate() {
         sizes[i] = u32::from_le_bytes(section[..4].try_into().ok()?);
         remaining = remaining.checked_sub(sizes[i])?;
         hashes[i].copy_from_slice(&section[4..]);
     }
-    if sizes.contains(&0) || sizes[2] > 2 * 1024 * 1024 {
+    if sizes.contains(&0) || sizes[2] as usize > MAX_INPUT_TREE {
         return None;
     }
     Some(Header {
@@ -91,7 +95,7 @@ fn read_parts<D: ReadBlocks>(
     sizes: [u32; 3],
     buffers: &mut Buffers<'_>,
 ) -> Result<(), fs::Error<D::Error>> {
-    let mut path = [0; 255];
+    let mut path = [0; fs::MAX_PATH];
     path[..dir.len()].copy_from_slice(dir.as_bytes());
     // This image is loaded at an arbitrary address without relocations.
     // Keep the names PC-relative instead of storing a table of pointers.
@@ -163,22 +167,25 @@ pub fn fetch<'a, D: ReadBlocks>(
         }
         return Ok(None);
     }
-    Ok(Some(Download { header, buffers }))
+    Ok(Some(Download {
+        header,
+        pending: Pending::new(buffers),
+    }))
 }
 
 impl<'a> Download<'a> {
     /// Never hash the extra DTB edit space.
-    pub fn prepare(mut self, expired: impl Fn() -> bool) -> Option<Prepared<'a>> {
-        let header = self.header;
-        let valid = self.buffers.parts.iter().enumerate().all(|(i, part)| {
+    pub fn prepare(self, expired: impl Fn() -> bool) -> Option<Prepared<'a>> {
+        let header = &self.header;
+        let buffers = self.pending.buffers()?;
+        let valid = buffers.parts.iter().enumerate().all(|(i, part)| {
             digest(&part[..header.sizes[i] as usize], &expired) == Some(header.hashes[i])
         });
-        if !valid || !stage::valid(&self.buffers.parts, header.sizes[2]) {
-            self.buffers.clear();
+        if !valid || !stage::valid(&buffers.parts, header.sizes[2]) {
             return None;
         }
         Some(Prepared {
-            buffers: self.buffers,
+            buffers: self.pending.accept()?,
             command: header.command,
             digest: header.archive,
         })
@@ -251,13 +258,26 @@ mod tests {
     }
 
     #[test]
+    fn exact_section_and_tree_limits_are_inclusive() {
+        let mut data = header();
+        let mib = 1024_u32 * 1024;
+        let edit = 16 * 1024;
+        for (offset, size) in [(340, 17 * mib), (376, mib + edit), (412, 2 * mib - edit)] {
+            data[offset..offset + 4].copy_from_slice(&size.to_le_bytes());
+        }
+        assert!(parse(&data, &policy()).is_some());
+        data[340] += 1;
+        assert!(parse(&data, &policy()).is_none());
+    }
+
+    #[test]
     fn lengths_are_bounded_before_reservation() {
         for (offset, number) in [
             (8, 0),
             (8, i32::MAX as u32 + 1),
-            (340, stage::LIMIT),
+            (340, crate::boot::MAX_PAYLOAD),
             (376, u32::MAX),
-            (412, 2 * 1024 * 1024 + 1),
+            (412, 2 * 1024 * 1024 - 16 * 1024 + 1),
             (340, 0),
             (376, 0),
             (412, 0),
@@ -266,6 +286,24 @@ mod tests {
             bad[offset..offset + 4].copy_from_slice(&number.to_le_bytes());
             assert!(parse(&bad, &policy()).is_none());
         }
+    }
+
+    #[test]
+    fn losing_the_download_before_prepare_clears_the_entire_grant() {
+        let data = header();
+        let mut kernel = [1; 64];
+        let mut ramdisk = [2; 64];
+        let mut tree = [3; 96];
+        drop(Download {
+            header: parse(&data, &policy()).unwrap(),
+            pending: Pending::new(Buffers {
+                starts: [0; 3],
+                parts: [&mut kernel, &mut ramdisk, &mut tree],
+            }),
+        });
+        assert_eq!(kernel, [0; 64]);
+        assert_eq!(ramdisk, [0; 64]);
+        assert_eq!(tree, [0; 96]);
     }
 
     #[test]
@@ -280,7 +318,10 @@ mod tests {
             starts: [0; 3],
             parts: [&mut kernel, &mut ramdisk, &mut tree],
         };
-        let download = Download { header, buffers };
+        let download = Download {
+            header,
+            pending: Pending::new(buffers),
+        };
         let calls = core::cell::Cell::new(0);
         let result = download.prepare(|| {
             calls.set(calls.get() + 1);

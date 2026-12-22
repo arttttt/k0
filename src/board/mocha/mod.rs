@@ -118,6 +118,17 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                     frame: held.as_ref().and_then(|live| live.framebuffer()),
                 };
                 let destination = (|| {
+                    #[cfg(feature = "split")]
+                    if inputs.verification.as_ref().is_some_and(|v| v.signed_plan)
+                        && (!boot.ram.staging_available()
+                            || inputs.initrd.as_ref().is_none_or(|rd| {
+                                memory::live_ranges(boot.ram.image(), boot.ram.tree(), rd.clone())
+                                    .is_err()
+                            }))
+                    {
+                        report.reason(k0::loader::release::report::Reason::Plan);
+                        return Destination::Embedded;
+                    }
                     #[cfg(feature = "sd")]
                     if inputs.device == k0::config::request::BootDevice::Sd {
                         let Some(host) = _hosts.sd else {

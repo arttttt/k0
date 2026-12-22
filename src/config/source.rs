@@ -1,6 +1,10 @@
 //! Validated location of a boot input. Selecting bytes grants no right
 //! to execute them. The firmware transport and probe buffers live elsewhere.
 
+/// The local working override is a sibling of the signed plan.
+#[cfg(feature = "split")]
+pub(crate) const WORKING_SUFFIX: &str = ".working";
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct BootSource<'a> {
     partition: &'a str,
@@ -10,7 +14,7 @@ pub struct BootSource<'a> {
 
 #[cfg(feature = "storage")]
 pub(crate) fn valid_label(name: &[u8]) -> bool {
-    (1..=36).contains(&name.len())
+    (1..=crate::storage::gpt::LABEL_UNITS).contains(&name.len())
         && name
             .iter()
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))

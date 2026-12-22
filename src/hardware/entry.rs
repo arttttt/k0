@@ -60,6 +60,12 @@ impl<'a> EntryMemory<'a> {
 
 #[cfg(feature = "stage")]
 impl<'a> EntryMemory<'a> {
+    /// Firmware reservations or an overlap can exclude the entire window.
+    #[cfg(feature = "split")]
+    pub fn staging_available(&self) -> bool {
+        self.free.is_some()
+    }
+
     /// Reuse staging only once the previous borrow and all its slices ended.
     #[cfg(feature = "verify")]
     pub fn lend(&mut self) -> EntryMemory<'_> {
@@ -90,6 +96,18 @@ impl<'a> EntryMemory<'a> {
         Some(unsafe { initialized(start, size) })
     }
 
+    /// Zero the exact destinations before returning a rejected lease.
+    /// The same exclusive grant and bounds checks apply as on first use.
+    #[cfg(feature = "verify")]
+    pub fn reclaim(&mut self, regions: &k0::boot::placement::Placement) {
+        let sizes =
+            [&regions.kernel, &regions.ramdisk, &regions.tree].map(|range| range.end - range.start);
+        // The outstanding lease prevents changes to this grant. A broken
+        // invariant here must stop the entry before any further use of RAM.
+        assert!(self.lend().reserve(regions.clone(), sizes).is_some());
+    }
+
+    /// Initialize all granted bytes to zero, including any edit allowance.
     /// The caller can request smaller slices but cannot enlarge the grant.
     pub fn reserve(
         self,

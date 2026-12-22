@@ -4,6 +4,10 @@
 use super::{Block, ReadBlocks, crc32};
 
 const MAX_ENTRIES: usize = 128;
+const ENTRY_SIZE: usize = 128;
+const NAME_OFFSET: usize = 56;
+/// UTF-16 code units in the partition name of a 128-byte GPT entry.
+pub(crate) const LABEL_UNITS: usize = (ENTRY_SIZE - NAME_OFFSET) / size_of::<u16>();
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
@@ -129,7 +133,7 @@ pub fn open<'a, D: ReadBlocks>(
         || first > last
         || last >= mirror
         || !(1..=MAX_ENTRIES).contains(&count)
-        || word(&block, 84) != 128
+        || word(&block, 84) != ENTRY_SIZE as u32
         || first.saturating_sub(table) < count.div_ceil(4) as u32
         || other.saturating_sub(mirror) < count.div_ceil(4) as u32
     {
@@ -145,13 +149,13 @@ pub fn open<'a, D: ReadBlocks>(
             .map_err(Error::Io)?;
         disk.read(mirror + (i / 4) as u32, &mut backup)
             .map_err(Error::Io)?;
-        let bytes = &block[..(count - i).min(4) * 128];
+        let bytes = &block[..(count - i).min(4) * ENTRY_SIZE];
         if bytes != &backup[..bytes.len()] {
             return Err(Error::Mismatch);
         }
         // The matched arrays have identical CRCs and the headers agree on it.
         crc = crc32(crc, bytes);
-        for entry in bytes.as_chunks::<128>().0 {
+        for entry in bytes.as_chunks::<ENTRY_SIZE>().0 {
             if entry[..16] == [0; 16] {
                 continue;
             }
@@ -165,7 +169,7 @@ pub fn open<'a, D: ReadBlocks>(
             }
             ranges[used] = (start, end);
             used += 1;
-            if matches_name(&entry[56..], name) && found.replace((start, end)).is_some() {
+            if matches_name(&entry[NAME_OFFSET..], name) && found.replace((start, end)).is_some() {
                 return Err(Error::Duplicate);
             }
         }

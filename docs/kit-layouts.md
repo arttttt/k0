@@ -102,7 +102,9 @@ The model exercises the split reader with a locally generated record.
 | 448 | 64 | Ed25519 signature over bytes [0, 448) |
 
 All digests are raw bytes. The three files must be nonempty and total
-at most 20 MiB, including at most 2 MiB of DTB. The trusted request pins
+at most 20 MiB. A split DTB is limited to 2032 KiB on disk so the full
+16 KiB edit allowance fits inside the 2 MiB limit on the final tree.
+The trusted request pins
 the SHA-256 of the entire 512-byte file, including its signature. k0
 checks this digest, the signature, board, system and ZIP pin before
 reserving RAM. It verifies all three section hashes in their destinations

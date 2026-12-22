@@ -108,6 +108,36 @@ class BootDisplay(logo.Head):
         return super().read(cpu, off, size, base)
 
 
+INVALID_INITRD = ("missing-initrd", "only-start", "only-end", "duplicate-boundary",
+                  "empty-initrd", "reversed-initrd", "staging-overlap", "tree-overlap", "outside-ram")
+
+
+def invalid_initrd(tree, case):
+    start, end = b"linux,initrd-start\0", b"linux,initrd-end\0"
+    assert tree.count(start) == tree.count(end) == 1
+    if case == "duplicate-boundary":
+        return tree.replace(start, end.ljust(len(start), b"\0"))
+    for name, keep in ((start, "only-end"), (end, "only-start")):
+        if case in ("missing-initrd", keep):
+            tree = tree.replace(name, b"other" + name[len("linux"):])
+    bounds = {
+        "empty-initrd": (USB_INITRD, USB_INITRD),
+        "reversed-initrd": (USB_INITRD + 1, USB_INITRD),
+        "staging-overlap": (KERNEL, KERNEL + 1),
+        "tree-overlap": (IN_TREE, IN_TREE + 1),
+        "outside-ram": (1, 2),
+    }
+    if case in bounds:
+        strings = struct.unpack_from(">I", tree, 12)[0]
+        for name, value in zip((start, end), bounds[case]):
+            offset = tree.index(name, strings) - strings
+            header = struct.pack(">III", 3, 4, offset)
+            assert tree.count(header) == 1
+            pos = tree.index(header) + len(header)
+            tree = tree[:pos] + struct.pack(">I", value) + tree[pos+4:]
+    return tree
+
+
 def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
              result=None, fault_block=None, label="APP", display_case="live", model=None, keep_frame=False):
     kernel, initrd, tree = sections(pair / "control.img")
@@ -122,6 +152,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     for name in (b"k0,probe", b"k0,trace", b"k0,verify"):
         assert (name + b"\0" in tree) == marked
     tree = release.chosen_overlay(tmp, tree, initrd, BOOTARGS)
+    if case in INVALID_INITRD:
+        tree = invalid_initrd(tree, case)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     card = model if model is not None else release.Card(disk, case == "io", fault_block, label=label)
@@ -173,6 +205,10 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
             cpu.mem_protect(base, size, UC_PROT_READ)
     _, dt, end = release.destinations(image)
     cpu.mem_map(KERNEL, end - KERNEL)
+    rejected = case in ("late-timeout", "failed-close")
+    if rejected:
+        assert split
+        cpu.mem_write(KERNEL, b"\xa5" * (end - KERNEL))
     if not split:
         cpu.mem_map(SCRATCH, logo.STAGING_END - SCRATCH)
     elif frame is not None:
@@ -244,7 +280,11 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
     final_tree = cpu.reg_read(UC_ARM_REG_R2)
     assert final_tree == (dt if direct else IN_TREE), hex(final_tree)
-    if case == "bad-firmware":
+    if rejected:
+        ranges = release.staged_ranges(*map(len, release.unpack(image)))
+        for start, limit in zip(ranges[::2], ranges[1::2]):
+            assert cpu.mem_read(start, limit - start) == bytes(limit - start), (case, hex(start))
+    if case == "bad-firmware" or case in INVALID_INITRD:
         assert not card.commands and not card.reads
         return set()
     reads = card.check(trace)

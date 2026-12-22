@@ -17,12 +17,15 @@ pub enum Error<E> {
     InvalidPath,
 }
 
+pub(crate) const MAX_PATH: usize = 255;
+pub(crate) const MAX_DEPTH: usize = 8;
+
 pub fn valid_path(path: &str) -> bool {
     let Some(relative) = path.strip_prefix('/') else {
         return false;
     };
-    path.len() <= 255
-        && relative.split('/').count() <= 8
+    path.len() <= MAX_PATH
+        && relative.split('/').count() <= MAX_DEPTH
         && relative.split('/').all(|part| {
             !matches!(part, "" | "." | "..")
                 && part

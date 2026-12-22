@@ -741,6 +741,16 @@ policies. It checks the complete embedded K0BR record or the PMC request.
 python3 -B tests/integration/storage_recovery.py "$K0_CONTROL" out/mocha/k0.bin
 ```
 
+For a late timeout or failed controller close, use the same test inputs
+as the split kit model below. This checks both plan and direct requests,
+all three destinations including DT edit space, and the ARM entry registers.
+The display model also checks the active framebuffer across a failed close.
+
+```sh
+python3 -B tests/integration/late_release.py "$K0_CONTROL"
+python3 -B tests/integration/boot_logo.py "$K0_CONTROL"
+```
+
 ### Maximum-size signed handoff
 
 With the signed kernel-1 inputs exported, pass an ordinary control

@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     boot::buffers::Buffers,
-    config::source::BootSource,
+    config::source::{BootSource, WORKING_SUFFIX},
     fs,
     storage::{ReadBlocks, Session, Window, gpt},
 };
@@ -31,7 +31,7 @@ fn slot<'a>(raw: &'a [u8], manifest: &'static str) -> Option<Slot<'a>> {
     let archive = raw[128..160].try_into().ok()?;
     let record = raw[160..192].try_into().ok()?;
     if !fs::valid_path(dir)
-        || dir.matches('/').count() >= 8
+        || dir.matches('/').count() >= fs::MAX_DEPTH
         || !manifest::identifier(version)
         || archive == [0; 32]
         || record == [0; 32]
@@ -152,7 +152,7 @@ fn parse<'a>(bytes: &'a [u8; SIZE], policy: &Policy<'_>, partition: &str) -> Opt
     })
 }
 
-fn path<'a>(out: &'a mut [u8; 255], dir: &str, tail: &str) -> Option<&'a str> {
+fn path<'a>(out: &'a mut [u8; fs::MAX_PATH], dir: &str, tail: &str) -> Option<&'a str> {
     let bytes = out.get_mut(..dir.len().checked_add(tail.len())?)?;
     bytes[..dir.len()].copy_from_slice(dir.as_bytes());
     bytes[dir.len()..].copy_from_slice(tail.as_bytes());
@@ -258,7 +258,7 @@ const COMMIT_FLOOR_US: u32 = 2_000_000;
 fn fits(window: Window, kits: u32, debit: bool) -> bool {
     let extra = kits * VERIFY_FLOOR_US + if debit { COMMIT_FLOOR_US } else { 0 };
     let available = window.remaining_us.saturating_sub(extra);
-    let bytes = u64::from(crate::loader::stage::LIMIT) * u64::from(kits);
+    let bytes = u64::from(crate::boot::MAX_PAYLOAD) * u64::from(kits);
     u64::from(available) * u64::from(window.bits_per_second) >= bytes * 8 * 1_000_000
 }
 
@@ -393,8 +393,8 @@ fn read<'a, D: ReadBlocks>(
         return Ok(PlanRead::Unavailable);
     };
     if !matches!(plan.mode, Mode::Working) {
-        let mut name = [0; 255];
-        let Some(marker) = path(&mut name, source.path(), ".working") else {
+        let mut name = [0; fs::MAX_PATH];
+        let Some(marker) = path(&mut name, source.path(), WORKING_SUFFIX) else {
             return Ok(PlanRead::Unavailable);
         };
         let mut command = [0; 8];
@@ -417,9 +417,9 @@ pub fn fetch<'a, D: ReadBlocks>(
     record: &'a mut [u8; 512],
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
 ) -> Result<Option<split::Download<'a>>, D::Error> {
-    let mut kernel = [0; 255];
-    let mut manifest = [0; 255];
-    let Some(kit) = path(&mut kernel, choice.dir, "/zImage")
+    let mut kernel = [0; fs::MAX_PATH];
+    let mut manifest = [0; fs::MAX_PATH];
+    let Some(kit) = path(&mut kernel, choice.dir, split::KERNEL)
         .and_then(|p| BootSource::new(source.partition(), p, None))
     else {
         return Ok(None);

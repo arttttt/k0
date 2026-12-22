@@ -250,3 +250,24 @@ fn binary_property_is_independent_of_the_loader() {
         assert!(copy[..n].windows(size).any(|bytes| bytes == data));
     }
 }
+
+#[test]
+fn edited_tree_limit_includes_inserted_properties() {
+    let mut sample = tree(1, &[]);
+    let size = sample.len();
+    sample.resize(size + 1024, 0);
+    let growth = populate(&mut sample).unwrap() - size;
+    let limit = 2 * 1024 * 1024;
+    for (input, expected) in [
+        (limit - 16 * 1024, Ok(limit - 16 * 1024 + growth)),
+        (limit - growth, Ok(limit)),
+        (limit - growth + 1, Err(Error::Space)),
+    ] {
+        let mut blob = tree(1, &[]);
+        let strings = u32::from_be_bytes(blob[12..16].try_into().unwrap());
+        blob[4..8].copy_from_slice(&(input as u32).to_be_bytes());
+        blob[32..36].copy_from_slice(&(input as u32 - strings).to_be_bytes());
+        blob.resize(input + 16 * 1024, 0);
+        assert_eq!(populate(&mut blob), expected);
+    }
+}

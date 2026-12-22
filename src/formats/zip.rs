@@ -44,8 +44,10 @@ impl<R: ReadAt> ReadAt for Member<'_, R> {
     }
 }
 
+const MAX_NAME: usize = 64;
+
 pub fn valid_name(name: &[u8]) -> bool {
-    (1..=64).contains(&name.len())
+    (1..=MAX_NAME).contains(&name.len())
         && !matches!(name, b"." | b"..")
         && name
             .iter()
@@ -110,7 +112,8 @@ pub fn open<'a, R: ReadAt>(
         }
         let len = short(&entry, 28);
         // No flags, compression, extra fields, comments or split volumes.
-        if word(&entry, 8) != 0 || entry[30..36] != [0; 6] || !(1..=64).contains(&len) {
+        let supported = (1..=MAX_NAME).contains(&usize::from(len));
+        if word(&entry, 8) != 0 || entry[30..36] != [0; 6] || !supported {
             return Err(Unsupported);
         }
         let size = word(&entry, 24);
@@ -124,8 +127,8 @@ pub fn open<'a, R: ReadAt>(
         if &header[..4] != b"PK\x03\x04" || header[4..] != entry[6..32] {
             return Err(Corrupt);
         }
-        let mut central_name = [0; 64];
-        let mut local_name = [0; 64];
+        let mut central_name = [0; MAX_NAME];
+        let mut local_name = [0; MAX_NAME];
         let central_name = &mut central_name[..len as usize];
         let local_name = &mut local_name[..len as usize];
         source

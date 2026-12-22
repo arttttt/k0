@@ -282,7 +282,7 @@ class Card:
         self.index = 0
         self.irq |= 32
 
-    def check(self, trace=None):
+    def check(self, trace=None, *, timed_out=False):
         reads = self.reads
         if trace is not None:
             assert int(trace[32], 16) == reads
@@ -301,7 +301,7 @@ class Card:
             assert self.commands.count(12) == int(self.fault and self.commands[-10] == 12)
             identify = [0, 0x4001, 0x4005]
             assert self.clocks == identify + [0, 0x0101, 0x0105] + identify + [0, 0x0101]
-        assert self.resets == ([6] if self.fault else [])
+        assert self.resets == ([6] if self.fault or timed_out else [])
         assert not self.irq and not self.fifo
         assert self.word(0x28) == 0xf20 and self.word(0x3c) == 4 << 16
         assert self.word(0x2c) & 0xffff == 0x103

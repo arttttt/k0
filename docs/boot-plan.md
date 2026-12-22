@@ -46,8 +46,13 @@ The report version is independent of the plan version.
 
 Prepare split kits in distinct immutable directories on the release
 host. Keep the signing key there. For a first installation omit `--trial`.
-The release signer verifies both descriptors and their three files before
-publishing. The installer copies the resulting file without the key.
+Run the signer from the checkout with its sibling `kit_format.py`.
+Before publishing it verifies both signed descriptors, their canonical
+fields and the three files for each role. The combined limit is 20 MiB
+per kit. The input DTB may occupy up to 2032 KiB, leaving 16 KiB for
+handoff edits within the 2 MiB tree limit. A rejected input leaves the
+installed plan untouched. Board compatibility and Linux image checks
+remain the responsibility of k0. The installer copies the resulting file without the key.
 
 ```sh
 python3 tools/boot_plan.py staging staging/kernels/boot-plan.bin \
@@ -198,7 +203,7 @@ manifest on fallback. Embedded handoff identifies the embedded kernel.
 | --- | --- | --- | --- | --- |
 | 0 | Working or trial | As signed | Requested | Successful selection |
 | 1 | Trial | As signed | Working | Local override |
-| 2 | Unknown | 0 | Embedded | Invalid firmware arguments, unavailable plan or rejected filesystem |
+| 2 | Unknown | 0 | Embedded | Invalid firmware arguments, missing or unusable initrd range, unavailable staging RAM, unavailable plan or rejected filesystem |
 | 3 | Any, including unknown | As signed or 0 | Embedded | Media, controller, cleanup or session budget failure |
 | 4 | Trial | As signed | Working | Trial missing, corrupt, incompatible or over budget |
 | 5 | Working or trial | As signed | Embedded | Working missing, corrupt or incompatible |

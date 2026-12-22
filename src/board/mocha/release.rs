@@ -29,14 +29,27 @@ impl Target {
 
 /// A successful inspection need not authorize transfer of control.
 pub(super) struct Checked<'a, 'b> {
-    lease: Lease<'a, EntryMemory<'b>>,
+    lease: Option<Lease<'a, EntryMemory<'b>>>,
     pub info: Details,
 }
 
+impl Drop for Checked<'_, '_> {
+    fn drop(&mut self) {
+        // A session deadline or failed restoration can discard this value
+        // after Linux preparation. No section borrow outlives that step.
+        if let Some(lease) = &mut self.lease
+            && let Some(grant) = lease.grant()
+        {
+            grant.reclaim(&self.info.regions);
+        }
+    }
+}
+
 impl Checked<'_, '_> {
-    pub fn into_target(self) -> Option<Target> {
+    pub fn into_target(mut self) -> Option<Target> {
+        // A completed inspection also retains the bytes for diagnostics.
+        let _consumed = self.lease.take()?.seal()?;
         let kernel = self.info.kernel?;
-        let _consumed = self.lease.seal()?;
         Some(Target {
             kernel,
             tree: self.info.tree,
@@ -47,6 +60,7 @@ impl Checked<'_, '_> {
 }
 
 pub(super) struct Details {
+    regions: k0::boot::placement::Placement,
     kernel: Option<u32>,
     pub digest: [u8; 32],
     pub tree: u32,
@@ -157,12 +171,14 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                                     .prepare(prepared, result.as_deref(), || disk.expired())
                                     .ok()
                             });
+                            let checked = target.map(|info| Checked {
+                                lease: Some(lease),
+                                info,
+                            });
                             if disk.expired() {
                                 return Err(k0::drivers::mmc::Error::Timeout);
                             }
-                            Ok(target
-                                .filter(|info| info.kernel.is_some())
-                                .map(|info| Checked { lease, info }))
+                            Ok(checked.filter(|candidate| candidate.info.kernel.is_some()))
                         },
                     )
                 })
@@ -225,7 +241,10 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
                 .ok_or(Failure::Verify)?
         };
         let info = linux.prepare(prepared, None, || expired(start))?;
-        Ok(Checked { lease, info })
+        Ok(Checked {
+            lease: Some(lease),
+            info,
+        })
     }
 }
 
@@ -246,6 +265,10 @@ impl Linux<'_> {
         expired: impl FnOnce() -> bool,
     ) -> Result<Details, Failure> {
         let buffers = &mut prepared.buffers;
+        let Some(regions) = buffers.placement() else {
+            buffers.clear();
+            return Err(Failure::PrepareTree);
+        };
         let [kernel, _, dt] = buffers.starts;
         let initrd = match self.request.mode {
             ReleaseMode::Inspect | ReleaseMode::Kit => buffers.ramdisk(),
@@ -290,6 +313,7 @@ impl Linux<'_> {
         #[cfg(all(feature = "logo", feature = "split"))]
         let len = published.unwrap_or(len);
         Ok(Details {
+            regions,
             #[cfg(all(feature = "logo", feature = "split"))]
             keeps_frame: published.is_some(),
             kernel: (self.request.mode != ReleaseMode::Inspect).then_some(kernel),

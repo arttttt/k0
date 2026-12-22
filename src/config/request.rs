@@ -282,7 +282,7 @@ impl Fields {
                 }
             }
             b"k0,boot-source" => {
-                if self.source.is_some() || data.is_empty() || data.len() > 358 {
+                if self.source.is_some() || data.is_empty() {
                     return None;
                 }
                 self.source = Some(offset..offset + data.len());
@@ -340,6 +340,7 @@ impl Fields {
             #[cfg(feature = "ext4")]
             b"k0,member" => {
                 let name = data.strip_suffix(&[0])?;
+                // An unsupported diagnostic member is reported by the probe.
                 if self.member.is_some() || name.is_empty() || name.contains(&0) {
                     return None;
                 }
@@ -536,10 +537,12 @@ pub fn parse(blob: &mut [u8]) -> Result<Handoff<'_>, Error> {
     };
     // A verified standalone source requires both pins. Archive requests
     // and ordinary file probes cannot consume a kernel-manifest.bin digest.
+    #[cfg(feature = "split")]
     if fields.signed_plan
-        && source
-            .as_ref()
-            .is_none_or(|s| s.member().is_some() || s.path().len() > 247)
+        && source.as_ref().is_none_or(|s| {
+            s.member().is_some()
+                || s.path().len() > crate::fs::MAX_PATH - super::source::WORKING_SUFFIX.len()
+        })
     {
         return Err(Error::Tree);
     }

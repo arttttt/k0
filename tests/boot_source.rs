@@ -517,6 +517,58 @@ fn reset_policy_is_confined_to_an_explicit_full_handoff() {
     assert!(parse(&mut tree(&[policy])).is_err());
 }
 
+#[cfg(feature = "ext4")]
+#[test]
+fn diagnostic_member_errors_are_reported_by_the_probe() {
+    for name in [b"boot.img\0".as_slice(), b"../bad\0"] {
+        let mut blob = tree(&[
+            MARKER,
+            ("k0,trace", &[0; 361]),
+            ("k0,partition", b"APP\0"),
+            ("k0,app", &[0; 512]),
+            ("k0,file", b"/file.zip\0"),
+            ("k0,member", name),
+            ("k0,file-data", &[0; 4100]),
+        ]);
+        let partition = parse(&mut blob).unwrap().probe.partition.unwrap();
+        assert!(partition.file.unwrap().member.is_some());
+    }
+}
+
+#[test]
+fn source_boundaries_leave_room_for_the_working_override_only_on_plans() {
+    for extra in [0, 1] {
+        let label = "p".repeat(36 + extra);
+        let path = "p".repeat(254 + extra);
+        let member = "m".repeat(64 + extra);
+        for (location, enabled) in [
+            (
+                format!("{label}\0/{path}\0{member}\0"),
+                cfg!(all(feature = "ext4", feature = "zip")),
+            ),
+            (format!("{label}\0/a\0"), cfg!(feature = "ext4")),
+            (format!("APP\0/{path}\0"), cfg!(feature = "ext4")),
+            (
+                format!("APP\0/a\0{member}\0"),
+                cfg!(all(feature = "ext4", feature = "zip")),
+            ),
+        ] {
+            let mut blob = tree(&[MARKER, (SOURCE, location.as_bytes())]);
+            assert_eq!(parse(&mut blob).is_ok(), enabled && extra == 0);
+        }
+        let plan = format!("APP\0/{}\0", "p".repeat(246 + extra));
+        let mut blob = tree(&[
+            (SOURCE, plan.as_bytes()),
+            ("k0,handoff", &[0, 0, 0, 2]),
+            ("k0,signed-plan", &[]),
+        ]);
+        assert_eq!(
+            parse(&mut blob).is_ok(),
+            cfg!(all(feature = "split", feature = "handoff")) && extra == 0
+        );
+    }
+}
+
 #[test]
 fn signed_plan_excludes_per_kit_and_diagnostic_overrides() {
     let source = (SOURCE, b"APP\0/kernels/plan.bin\0".as_slice());

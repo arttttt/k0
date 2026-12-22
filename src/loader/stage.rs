@@ -1,19 +1,20 @@
 //! Copy one selected image into caller-owned memory. No execution decision.
 use crate::{
-    boot::buffers::Buffers,
+    boot::{
+        MAX_PAYLOAD,
+        buffers::{Buffers, Pending},
+    },
     config::source::BootSource,
     formats::{GZIP_DEFLATE, android, fdt, zimage, zip},
     fs,
     storage::{ReadAt, ReadBlocks, gpt},
 };
 
-pub(super) const LIMIT: u32 = 20 * 1024 * 1024;
-
 pub(super) fn copy<'a, R: ReadAt>(
     image: &mut R,
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
 ) -> Result<Option<Buffers<'a>>, R::Error> {
-    if image.size() > LIMIT {
+    if image.size() > MAX_PAYLOAD {
         return Ok(None);
     }
     let layout = match android::Layout::read(image) {
@@ -55,7 +56,7 @@ pub fn read<'a, D: ReadBlocks>(
     disk: &mut D,
     source: &BootSource<'_>,
     reserve: impl FnOnce([u32; 3]) -> Option<Buffers<'a>>,
-) -> Result<Option<Buffers<'a>>, D::Error> {
+) -> Result<Option<Pending<'a>>, D::Error> {
     let mut partition = match gpt::open(disk, source.partition()) {
         Ok(partition) => partition,
         Err(gpt::Error::Io(e)) => return Err(e),
@@ -66,7 +67,7 @@ pub fn read<'a, D: ReadBlocks>(
         &mut partition,
         source.path(),
         &mut scratch,
-        LIMIT / 512 + 256,
+        MAX_PAYLOAD / 512 + 256,
     )
     .and_then(|mut file| {
         if let Some(name) = source.member() {
@@ -83,6 +84,6 @@ pub fn read<'a, D: ReadBlocks>(
     match result {
         Err(fs::Error::Io(gpt::Error::Io(e))) => Err(e),
         Err(_) => Ok(None),
-        Ok(data) => Ok(data),
+        Ok(data) => Ok(data.map(Pending::new)),
     }
 }

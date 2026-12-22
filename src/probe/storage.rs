@@ -86,14 +86,15 @@ fn read_member<D: ReadBlocks>(
     }
 
     let mut scratch = [0; 512];
-    const MAX_BYTES: u32 = 20 * 1024 * 1024;
+    use crate::boot::MAX_PAYLOAD;
     if stream {
         // At most 16 pairs of local and central records, then a single
         // forward pass. An unaligned member can touch one extra sector.
-        let mut source = fs::open_with_budget(part, path, &mut scratch, 256 + MAX_BYTES / 512 + 1)?;
+        let mut source =
+            fs::open_with_budget(part, path, &mut scratch, 256 + MAX_PAYLOAD / 512 + 1)?;
         let mut member = zip::open(&mut source, name).map_err(translate)?;
         let size = member.size();
-        if !(1..=MAX_BYTES).contains(&size) || out.len() < 8 {
+        if !(1..=MAX_PAYLOAD).contains(&size) || out.len() < 8 {
             return Err(fs::Error::TooLarge);
         }
         let mut offset = 0;

@@ -11,6 +11,10 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import kit_format as kit
+from kit_format import valid_path
+
 
 def checked(data, expected):
     if hashlib.sha256(data).hexdigest() != expected:
@@ -255,13 +259,6 @@ def pack(args, bootimg, work, output, name, program, initrd, dtb, cmdline):
     print(hashlib.sha256(data).hexdigest(), image)
 
 
-def valid_path(path):
-    parts = path.split("/")
-    return (len(path) <= 255 and 2 <= len(parts) <= 9 and not parts[0]
-            and all(c not in (".", "..") and re.fullmatch(r"[a-zA-Z0-9._-]+", c)
-                    for c in parts[1:]))
-
-
 def select_kit(path, role, split=False, legacy=False):
     if sys.version_info < (3, 11):
         raise ValueError("--kits requires Python 3.11 or later")
@@ -272,15 +269,15 @@ def select_kit(path, role, split=False, legacy=False):
     roles = ("working", "trial")
     if set(config) != {"partition", *roles} or not isinstance(config["partition"], str):
         raise ValueError("expected partition and both working and trial tables")
-    manifest = "/kit.bin" if legacy else "/kernel-manifest.bin"
-    longest = max(manifest, "/initramfs.cpio.gz", key=len) if split else "/latest.json"
+    manifest = "/" + (kit.LEGACY_MANIFEST if legacy else kit.MANIFEST)
+    longest = max(manifest, "/" + kit.RAMDISK, key=len) if split else "/latest.json"
     hashes = ("sha256", "kit_sha256") if split else ("sha256",)
     for name in roles:
         entry = config[name]
         if not isinstance(entry, dict) or set(entry) != {"directory", *hashes}:
             raise ValueError(f"{name} requires exactly directory, {', '.join(hashes)}")
         directory = entry["directory"]
-        if not isinstance(directory, str) or not valid_path(directory + longest):
+        if not isinstance(directory, str) or not directory or not valid_path(directory + longest):
             raise ValueError(f"invalid {name} directory")
         for field in hashes:
             digest = entry[field]
@@ -293,7 +290,7 @@ def select_kit(path, role, split=False, legacy=False):
     base = selected["directory"]
     archive = bytes.fromhex(selected["sha256"])
     if split:
-        source = [config["partition"], base + "/zImage"]
+        source = [config["partition"], base + "/" + kit.KERNEL]
         return source, base + manifest, archive, bytes.fromhex(selected["kit_sha256"])
     source = [config["partition"], base + "/kernel.zip", "boot.img"]
     return source, base + "/latest.json", archive, None
@@ -392,7 +389,7 @@ def main():
         member = members[0] if members else None
     else:
         label, path, member = args.partition, args.file, args.member
-    if label is not None and not re.fullmatch(r"[a-zA-Z0-9._-]{1,36}", label):
+    if label is not None and not kit.valid_label(label):
         parser.error("invalid GPT partition name")
     if path is not None:
         if not label or not valid_path(path):
@@ -403,8 +400,7 @@ def main():
         parser.error("--plan requires --sections")
     if args.sections and not args.file:
         parser.error("--sections requires --file")
-    if member is not None and (not path or member in (".", "..")
-                               or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", member)):
+    if member is not None and (not path or not kit.valid_member(member)):
         parser.error("expected a file and a flat archive name")
     try:
         payload = load_payload(Path("out/mocha"), args)

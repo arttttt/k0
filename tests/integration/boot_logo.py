@@ -11,6 +11,7 @@ import framebuffer
 import logo
 import normal_boot
 from kit_choice import ROOT
+from late_release import LateFailure
 from plan_boot import REQUEST, boot_result, encode
 from probe_image import unpack
 from ram_pair import kit_pair, overlay, repack
@@ -65,6 +66,10 @@ def run(tmp, control, trees=None):
     plan = encode(root, key, 1, "APP", working.path)
     path = root / "kernels/boot-plan.bin"
     path.write_bytes(plan)
+    disk = release.make_volume(tmp, sectors=131072)
+    normal_boot.exercise(tmp, pair, working.image, disk, "failed-close", frame,
+                         split=True, full=True, result=boot_result(plan, 0, 3, kernel),
+                         model=LateFailure(disk, working.image, True, 0))
     for case, signed, role, reason in (("valid", plan, 1, 0), ("bad-plan", None, 0, 2)):
         if signed is None:
             path.unlink()
@@ -78,6 +83,9 @@ def run(tmp, control, trees=None):
     selected = encode(root, key, 2, "APP", working.path, trial.path)
     path.write_bytes(selected)
     disk = release.make_volume(tmp, sectors=131072)
+    normal_boot.exercise(tmp, pair, candidate, disk, "failed-close", frame,
+                         split=True, full=True, result=boot_result(selected, 0, 3, kernel),
+                         model=LateFailure(disk, candidate, True, 0))
     result = boot_result(selected, 2, 0, kernel)
     for display in ("live", "inactive", "unconfirmed"):
         normal_boot.exercise(tmp, pair, candidate, disk, "valid", frame, split=True,

@@ -1,6 +1,10 @@
 //! Physical ranges use an exclusive upper bound.
 use core::ops::Range;
 
+/// Maximum bytes in an archive, streamed member or complete split kit.
+/// The device tree's extra edit space is outside this input budget.
+pub const MAX_PAYLOAD: u32 = 20 * 1024 * 1024;
+
 #[cfg(feature = "stage")]
 pub mod buffers;
 #[cfg(feature = "display")]

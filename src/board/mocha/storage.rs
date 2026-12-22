@@ -134,7 +134,9 @@ pub(super) fn run<R: Port, T: Timer>(
             })
         });
         trace.storage(observation.host, observation.sectors);
-        if let Ok(Some(parts)) = staged {
+        if let Ok(Some(pending)) = staged
+            && let Some(parts) = pending.accept()
+        {
             let start = _timer.now();
             k0::probe::stage::report(parts, out, || {
                 _timer.now().wrapping_sub(start) >= super::memory::VERIFY_TIMEOUT_US

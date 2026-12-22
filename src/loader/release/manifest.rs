@@ -73,7 +73,7 @@ fn payload(
         return None;
     }
     let size = size.parse::<u32>().ok()?;
-    if size > 20 * 1024 * 1024
+    if size > crate::boot::MAX_PAYLOAD
         || hash.len() != 64
         || hash
             .bytes()

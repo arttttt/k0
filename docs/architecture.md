@@ -25,7 +25,7 @@ binary
   hardware/soc      → hardware/entry, driver interfaces, formats::fdt
 
 library
-  probe             → drivers, storage, fs, formats::{zip, android, fdt, zimage}, config::{request, firmware}
+  probe             → boot, drivers, storage, fs, formats::{zip, android, fdt, zimage}, config::{request, firmware}
   probe::stage      → boot::buffers, sha2
   drivers/clock     → drivers::Registers
   drivers/watchdog  → drivers::Registers (trial model only)
@@ -39,18 +39,19 @@ library
   linux::chosen     → formats::fdt
   linux::handoff    → formats::fdt, boot::framebuffer (display)
   config::firmware  → formats::fdt
-  config::request   → boot, config::{firmware, source}, formats::{fdt, k0br}, fs::valid_path (ext4)
-  loader::stage     → boot::buffers, storage, config::source, fs, formats::{zip, android, fdt, zimage}
+  config::request   → boot, config::{firmware, source}, formats::{fdt, k0br}, fs (ext4)
+  loader::stage     → boot, boot::buffers, storage, config::source, fs,
+                      formats::{zip, android, fdt, zimage}
   loader::release   → boot::buffers, loader::stage, config::source, storage, fs, sha2,
                       formats::{zip, android}, loader::release::manifest
-    manifest        → ed25519-dalek, base64ct
-    split           → loader::release, loader::release::manifest, loader::stage,
+    manifest        → boot, ed25519-dalek, base64ct
+    split           → boot, formats::fdt, loader::release, loader::release::manifest, loader::stage,
                       boot::buffers, storage, config::source, fs, ed25519-dalek
-    plan            → split, manifest, report, config::source, storage, fs,
+    plan            → boot, split, manifest, report, config::source, storage, fs,
                       boot::buffers, ed25519-dalek
     report          → config::{request, source}, formats::k0br, sha2
     trial (model)   → plan, report, config::{request, source}, storage, fs
-  config::source    → fs::valid_path, formats::zip::valid_name (when enabled)
+  config::source    → storage::gpt (storage), fs::valid_path, formats::zip::valid_name (when enabled)
   fs                → storage::{ReadBlocks, ReadAt}
   formats::{zip, android} → storage::ReadAt
   formats::fdt      → boot::Error
@@ -433,8 +434,9 @@ can reserve three disjoint buffers once. The port picks the memory
 window and the hardware adapter enforces its bounds. The reader has
 no raw pointers or platform addresses.
 
-A failed transfer clears the three destinations. On success, the
-controller is released before hashing the bytes in RAM. The
+A pending transfer owns the three destinations until the controller
+closes. A transfer error, timeout or failed close clears them before
+reuse. Only a successful close releases the buffers for hashing in RAM. The
 [stage reporter](../src/probe/stage.rs) publishes all three ranges and
 hashes together in a 120-byte record. The board then selects the
 embedded kernel. The hashes describe the observed data. Authorization
@@ -524,7 +526,10 @@ the next slot can reuse it. Cleanup failure discards the checked target.
 Only the signed lengths
 participate in SHA-256, leaving the DTB edit allowance outside the hash.
 A failed read, timeout or mismatch clears all three grants, including
-the allowance. This path never retries through the archive reader.
+the allowance. A pending split download owns the slices until verification.
+A prepared candidate retains the exclusive lease and exact ranges until
+the session closes. Dropping either on timeout or failed restoration
+clears the destinations before another attempt can acquire them. This path never retries through the archive reader.
 
 Both paths return `loader::release::Prepared` to the port. It contains validated
 sections, the command line and the original ZIP identity. Board policy

@@ -24,15 +24,11 @@ pub(super) const ZIMAGE_WORKSPACE: u32 = 128 * 1024;
 /// The incoming image covers k0, its stack and the embedded kernel.
 /// All firmware inputs remain live until the external boot is ready.
 #[cfg(any(test, all(feature = "ext4", feature = "android")))]
-pub(super) fn plan(
+pub(super) fn live_ranges(
     image: Range<u32>,
     tree: Range<u32>,
     initrd: Range<u32>,
-    sizes: [u32; 3],
-) -> Result<Placement, Error> {
-    // ARM zImage writes BSS, a 4 KiB stack and up to 64 KiB of heap
-    // above its last file byte. See docs/mocha.md for the tested profile.
-    const TREE_EXTRA: u32 = 16 * 1024;
+) -> Result<[Range<u32>; 4], Error> {
     let live = [image, tree, initrd, FRAMEBUFFER];
     for (i, range) in live.iter().enumerate() {
         if range.is_empty() || range.start < RAM.start || range.end > RAM.end {
@@ -44,5 +40,24 @@ pub(super) fn plan(
             }
         }
     }
-    placement::plan(MEMORY.staging, sizes, &live, ZIMAGE_WORKSPACE, TREE_EXTRA)
+    Ok(live)
+}
+
+#[cfg(any(test, all(feature = "ext4", feature = "android")))]
+pub(super) fn plan(
+    image: Range<u32>,
+    tree: Range<u32>,
+    initrd: Range<u32>,
+    sizes: [u32; 3],
+) -> Result<Placement, Error> {
+    let live = live_ranges(image, tree, initrd)?;
+    // ARM zImage writes BSS, a 4 KiB stack and up to 64 KiB of heap
+    // above its last file byte. See docs/mocha.md for the tested profile.
+    placement::plan(
+        MEMORY.staging,
+        sizes,
+        &live,
+        ZIMAGE_WORKSPACE,
+        placement::TREE_EDIT_BYTES,
+    )
 }

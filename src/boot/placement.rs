@@ -1,6 +1,9 @@
 //! Compute physical destinations without accessing memory.
 use core::ops::Range;
 
+/// Space reserved for handoff properties and framebuffer publication.
+pub const TREE_EDIT_BYTES: u32 = 16 * 1024;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidRange,
@@ -10,7 +13,7 @@ pub enum Error {
     Overlap,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placement {
     pub kernel: Range<u32>,
     pub ramdisk: Range<u32>,

@@ -44,7 +44,7 @@ sha256 = "{'bb' * 32}"
     for option in (["--verify", "/other.json"], ["--boot-source", "APP", "/kernel.zip"],
                    ["--release-control", "anything"]):
         check(work, [*request, *option], "--kits conflicts")
-    for old, new in (("/next", "/stable"), ("/next", "/../bad"), ("/next", "relative"),
+    for old, new in (("/next", ""), ("/next", "/stable"), ("/next", "/../bad"), ("/next", "relative"),
                      ("/next", "/x/" + "y" * 241), ("bb" * 32, "aa" * 32),
                      ("bb" * 32, "B" * 64), ("bb" * 32, "b" * 63),
                      ("[trial]", "[other]"), ("[working]", "extra = 1\n[working]")):

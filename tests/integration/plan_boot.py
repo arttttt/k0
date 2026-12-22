@@ -81,6 +81,11 @@ def check_plans(tmp, control, key, working, trial):
             for item in ("", "/zImage", "/kernel-manifest.bin", "/initramfs.cpio.gz", "/board.dtb"):
                 assert reads.isdisjoint(extents(tmp, other.path + item))
 
+    disk = release.make_volume(tmp, sectors=131072)
+    for case in normal_boot.INVALID_INITRD:
+        normal_boot.exercise(tmp, pair, working.image, disk, case, None, split=True,
+                             full=True, result=boot_result(None, 0, 2, kernel))
+    print("Invalid firmware initrd ranges rejected before card commands", flush=True)
     publish(plan, both)
     boot(trial)
     marker.write_bytes(b"working\n")

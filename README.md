@@ -90,6 +90,8 @@ Mocha firmware entry does not power-cycle the panel.
 
 The optional `ext4` reader pulls in `storage`. Its tests require
 `mkfs.ext4` on a Linux host. Run `make MODULES=ext4 host-test`.
+The `split` and `trial-model` host tests also need OpenSSL with Ed25519
+support for temporary signed plan fixtures.
 See [file verification](tools/mocha/README.md#file-verification)
 for the supported subset and how to select a path. Add the separate
 [ZIP module](tools/mocha/README.md#archive-member-verification) to
