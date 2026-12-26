@@ -19,7 +19,7 @@ import logo
 from probe_image import sections
 import recovery
 import release
-from release import BASE, BOOTARGS, IN_TREE, KERNEL, SCRATCH, USB_INITRD
+from release import BASE, IN_TREE, KERNEL, SCRATCH, USB_INITRD
 
 
 WATCHDOG_STOP = 8  # boot::Error::Watchdog in the ARM return ABI
@@ -81,8 +81,9 @@ def full_screen(frame):
 class BootDisplay(logo.Head):
     """Keep the logo across storage and check the final ownership decision."""
 
-    def __init__(self, case, frame):
+    def __init__(self, case, frame, memory):
         super().__init__(case, frame)
+        self.memory = memory
         if len(frame) == PANEL_STRIDE * PANEL_HEIGHT:
             self.logo = self.initial | {(logo.A, LINE_STRIDE): PANEL_STRIDE,
                                         (logo.A, START_ADDR): PANEL_BASE}
@@ -102,6 +103,8 @@ class BootDisplay(logo.Head):
 
     # Use the card's finer timer tick outside a DC commit.
     def read(self, cpu, off, size, base):
+        if base == logo.MC and off == release.EMEM_CFG:
+            return self.memory.read(cpu, off, size, None)
         if self.unconfirmed and self.shown and base == logo.DC and off == 4 * COLOR_DEPTH:
             # One unreadable format register when qualifying the full frame.
             self.unconfirmed = False
@@ -144,7 +147,7 @@ def invalid_initrd(tree, case):
 
 def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, full=False,
              result=None, fault_block=None, label="APP", display_case="live", model=None, keep_frame=False, profile=False,
-             ram_bench=False, entry_cpu=None, caches="off", admitted=False):
+             ram_bench=False, entry_cpu=None, caches="off", admitted=False, ram=release.TWO_GIB, raw=None):
     kernel, initrd, tree = sections(pair / "control.img")
     payload, other_initrd, other_tree = sections(pair / "k0.img")
     if marked or case == "valid":
@@ -156,7 +159,9 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     assert (b"k0,display\0" in tree) == (frame is not None)
     for name in (b"k0,probe", b"k0,trace", b"k0,verify"):
         assert (name + b"\0" in tree) == marked
-    tree = release.chosen_overlay(tmp, tree, initrd, BOOTARGS)
+    raw = ram.bootargs if raw is None else raw
+    memory = release.MemoryController(ram.window)
+    tree = release.chosen_overlay(tmp, tree, initrd, raw)
     if case in INVALID_INITRD:
         tree = invalid_initrd(tree, case)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -184,7 +189,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         sctlr = (15, 0, 0, 1, 0, 0, 0)
         cpu.reg_write(UC_ARM_REG_CP_REG, (*sctlr, cpu.reg_read(UC_ARM_REG_CP_REG, sctlr) & ~5))
         initial = "live" if display_case in ("lost-clock", "unconfirmed") else display_case
-        head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame)
+        head = BootDisplay(case if case in logo.TIMEOUTS else initial, frame, memory)
         head.unconfirmed = display_case == "unconfirmed"
         head.reg[logo.CAR + 0x10] |= 1 << 15
         # The display model supplies a locked PLLP. SDMMC4 now samples
@@ -198,6 +203,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
         if entry_cpu is not None:
             head.reg[logo.PMC + PWRGATE_STATUS] = entry_cpu.partitions
     else:
+        memory.attach(cpu, outside)
         cpu.mmio_map(logo.TIMER, 4096, outside(card.timer), None, None, None)
         cpu.mem_map(logo.CAR, 4096)
         if marked or entry_cpu is not None:
@@ -254,6 +260,8 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
 
         cpu.hook_add(UC_HOOK_MEM_WRITE, observe_store, begin=KERNEL, end=KERNEL+sector_bytes-1)
     cpu.emu_start(BASE, 0, timeout=180_000_000)
+    # One read for every release request with usable arguments.
+    assert memory.reads == int(bool(raw)), (case, memory.reads)
     if watch_fifo:
         # Initialization precedes the FIFO transfer. Only the final writes
         # can supply the signed image bytes.
@@ -338,7 +346,7 @@ def exercise(tmp, pair, image, disk, case, frame, *, marked=False, split=False, 
     reads = card.check(trace)
     if direct:
         release.check_release(cpu, tmp, image, report, nonce, True, initrd, release.SHA256,
-                              release.PLATFORM, full=full, result=result, scanout=keep_frame, profile=profile,
+                              ram.platform, full=full, result=result, scanout=keep_frame, profile=profile,
                               scenario=model.name if profile and model else None,
                               sample_source=len(kernel) if ram_bench else None,
                               processor=entry_cpu.record(caches, admitted) if entry_cpu else None)

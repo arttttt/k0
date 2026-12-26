@@ -24,6 +24,8 @@ use k0::{
 
 #[path = "../../src/board/mocha/args.rs"]
 mod args;
+#[path = "../../src/board/mocha/ram.rs"]
+mod ram;
 #[path = "../../src/board/mocha/tree.rs"]
 mod tree;
 mod watchdog;
@@ -36,6 +38,7 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 const APP: u32 = 2048;
+const TWO_GIB: u32 = 2048; // In MiB.
 const MOCHA_LABEL: &str = "APP";
 const MOCHA_PERIOD_MS: u32 = 30_000;
 const LAST: u32 = 0x0747bfff;
@@ -337,12 +340,12 @@ pub extern "C" fn simulate_trial(
             };
             let stdout = Some(c"serial0:115200n8");
             let mut line = [0; 512];
-            let args = args::compose(
-                Profile::Dev,
-                prepared.command,
+            let args = args::CheckedArguments::new(
                 "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST",
-                &mut line,
+                &ram::layout(TWO_GIB).unwrap(),
             );
+            let platform = args.and_then(|checked| checked.platform()).unwrap();
+            let args = args::compose(Profile::Dev, prepared.command, &platform, &mut line);
             let rd = prepared.buffers.ramdisk().unwrap();
             let tree = &mut *prepared.buffers.parts[2];
             if !tree::compatible(tree, stdout)

@@ -3,8 +3,9 @@
 /// Offset from the base of the memory controller.
 pub const EMEM_CFG: usize = 0x050;
 
-/// The external memory window as read from the register. The boot ROM copies
-/// it from the BCT. It does not measure the installed DRAM.
+/// The external memory window as read from the register. The value comes from
+/// the BCT. nvtboot applies the BCT settings again after it identifies the RAM.
+/// The register does not measure the installed DRAM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Aperture(pub u32);
 

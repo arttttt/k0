@@ -101,8 +101,8 @@ def main(args, tmp):
     def position(kit, name):
         return min(blocks[kit][name]) * 4096
 
-    def exercise(case, chosen=working, *, pair=None, rebind=False, raw=release.BOOTARGS,
-                 fault_block=None):
+    def exercise(case, chosen=working, *, pair=None, rebind=False, raw=None,
+                 ram=release.TWO_GIB, fault_block=None):
         opts, kernel, payload, tree, initrd = pair or direct[chosen]
         other = trial if chosen is working else working
         if case == "wrong-version":
@@ -125,8 +125,12 @@ def main(args, tmp):
         print(f"{chosen.role} {'split' if split else 'ZIP'}, handoff={opts.handoff}, full={opts.full}, "
               f"rebind={rebind}", flush=True)
         reads = release.run(tmp, opts, kernel, payload, tree, chosen.image, initrd, disk,
-                            case, raw, 1, kit=chosen.path, digest=chosen.digest,
+                            case, ram.bootargs if raw is None else raw, 1,
+                            kit=chosen.path, digest=chosen.digest, ram=ram,
                             split=split, fault_block=fault_block)
+        if case == "ram-mismatch":
+            assert not reads
+            return
         accessed = set().union(*reads) if split else reads
         # The two roles share ext4 metadata but no directory or file blocks.
         assert accessed.isdisjoint(set().union(*blocks[other].values())), (case, other.role)
@@ -170,16 +174,20 @@ def main(args, tmp):
     # No archive workspace is mapped for the ordinary split handoff.
     normal_boot.exercise(tmp, ordinary[0].directory, working.image, disk, "valid", None, split=True)
     normal_boot.exercise(tmp, ordinary[0].directory, working.image, disk, "io", None, split=True)
+    normal_boot.exercise(tmp, ordinary[0].directory, working.image, disk, "bad-firmware", None, split=True,
+                         ram=release.MISSING_BANK)
     for pair in plain:
         opts = pair[0]
-        normal_boot.exercise(tmp, opts.directory, working.image, disk, "valid", None,
-                             split=opts.split, full=True)
+        for ram in (release.TWO_GIB, release.THREE_GIB):
+            normal_boot.exercise(tmp, opts.directory, working.image, disk, "valid", None,
+                                 split=opts.split, full=True, ram=ram)
     for pair in (complete_zip, complete[working]):
         exercise("valid", pair=pair)
         # release.check_release compared all three inputs at zImage entry.
         kernel, ramdisk, _ = unpack(working.image)
         command = working.image[64:576].split(b"\0", 1)[0] + b" " + release.PLATFORM.encode()
         early_memory.replay_kit(kernel, ramdisk, (tmp / "out.dtb").read_bytes(), len(command) + 1)
+        exercise("three-gib", pair=pair, ram=release.THREE_GIB)
         exercise("wrong-version", pair=pair)
     exercise("valid", trial, pair=complete[trial])
     # Substitute the working ramdisk under trial's valid signed record. Never
@@ -214,6 +222,8 @@ def main(args, tmp):
     exercise("substitute")
     # Syntactically valid FDT string, rejected by board policy only after hashing.
     exercise("rejected-args", raw=release.BOOTARGS.replace(b"serialno=TEST", b"serialno=---"))
+    for ram in (release.EXTRA_BANK, release.UNREADABLE):
+        exercise("ram-mismatch", ram=ram)
 
     # Rebind corrupted headers so the signature and device checks still run.
     pos = position(working, "kernel-manifest.bin")

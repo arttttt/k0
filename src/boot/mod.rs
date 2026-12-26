@@ -5,6 +5,7 @@ use core::ops::Range;
 /// The device tree's extra edit space is outside this input budget.
 pub const MAX_PAYLOAD: u32 = 20 * 1024 * 1024;
 
+pub mod banks;
 #[cfg(feature = "stage")]
 pub mod buffers;
 #[cfg(feature = "display")]

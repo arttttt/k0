@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 import zlib
 from pathlib import Path
+from typing import NamedTuple
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
@@ -27,11 +28,54 @@ STAGING_END = TREE + 0x19000  # 84,727 bytes plus 16 KiB edit space, page aligne
 SCRATCH = 0x86000000
 APP, SECTORS = 2048, 65536
 STACK = 32 * 1024
-PLATFORM = "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST"
-BOOTARGS = (PLATFORM.encode() + b" root=/ignore tegra_fbmem=25296896@0xad012000"
-            b" tsec=32M@4064M tzram=4M@4058M nvdumper_reserved=0xfd700000\0")
+MC, EMEM_CFG = 0x70019000, 0x050
+
+
+class Ram(NamedTuple):
+    """The window in MC_EMEM_CFG and the banks that the firmware reports."""
+    window: int
+    mem: str
+
+    @property
+    def platform(self):
+        return self.mem + " lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST"
+
+    @property
+    def bootargs(self):
+        return (self.platform.encode() + b" root=/ignore tegra_fbmem=25296896@0xad012000"
+                b" tsec=32M@4064M tzram=4M@4058M nvdumper_reserved=0xfd700000\0")
+
+
+LOW_BANK, HIGH_BANK = "mem=2006M@2048M", "mem=1024M@4096M"
+TWO_GIB = Ram(0x800, LOW_BANK)
+THREE_GIB = Ram(0xc00, f"{LOW_BANK} {HIGH_BANK}")
+# Both sides are plausible but describe different tablets.
+MISSING_BANK, EXTRA_BANK = Ram(0xc00, LOW_BANK), Ram(0x800, THREE_GIB.mem)
+UNREADABLE = Ram(0xffffffff, LOW_BANK)
+REJECTED_RAM = (MISSING_BANK, EXTRA_BANK, UNREADABLE, *(
+    Ram(THREE_GIB.window, " ".join(banks)) for banks in (
+        (HIGH_BANK, LOW_BANK), (LOW_BANK, LOW_BANK), (LOW_BANK, HIGH_BANK, HIGH_BANK))))
+PLATFORM, BOOTARGS = TWO_GIB.platform, TWO_GIB.bootargs
 SHA256 = "c48fd1adc97a6ad92af7e352379b171f0d79a7cbb89aeab96a01a6eb78c24023"
 KIT = "/" + str(Path(FILE).parent)
+
+
+class MemoryController:
+    """Allow reads of MC_EMEM_CFG only and count them."""
+
+    def __init__(self, window=TWO_GIB.window):
+        self.window, self.reads = window, 0
+
+    def attach(self, cpu, outside=lambda access: access):
+        cpu.mmio_map(MC, 4096, outside(self.read), None, self.write, None)
+
+    def read(self, cpu, off, size, data):
+        assert (off, size) == (EMEM_CFG, 4), hex(off)
+        self.reads += 1
+        return self.window
+
+    def write(self, cpu, off, size, value, data):
+        raise AssertionError(f"memory controller write at {off:#x}")
 
 
 def chosen_overlay(tmp, tree, initrd, raw, duplicate=False, *, children=""):
@@ -423,6 +467,24 @@ def check_release(cpu, tmp, image, report, nonce, handoff, initrd, expected_dige
     assert [line.strip() for line in chosen] == expected, (chosen, expected)
 
 
+class IdleCard(Card):
+    """Allow only the two reads that select the bus limits before a session."""
+    EXPECTED = [0x100, 0x2c]  # Vendor clock, then clock and timeout control.
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.idle_reads = []
+
+    def read(self, cpu, off, size, data):
+        reg = off - 0x600
+        self.idle_reads.append(reg)
+        assert size == 4 and self.idle_reads == self.EXPECTED[:len(self.idle_reads)], hex(off)
+        return self.word(reg)
+
+    def write(self, cpu, off, size, value, data):
+        raise AssertionError(f"SDMMC write at {off:#x} for a refused request")
+
+
 def check_firmware(tree, incoming, nonce, embedded, payload_size):
     """Only the marker and diagnostic outputs may change in the EBT tree."""
     expected = bytearray(tree)
@@ -442,14 +504,17 @@ def check_firmware(tree, incoming, nonce, embedded, payload_size):
 
 
 def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status,
-        *, kit=KIT, digest=SHA256, platform=PLATFORM, split=False, fault_block=None):
+        *, kit=KIT, digest=SHA256, ram=TWO_GIB, platform=None, split=False, fault_block=None):
     tree = firmware(tmp, tree, initrd, raw, status == 2, kit, split=split)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     sd = getattr(args, "sd", False)
-    card = Card(disk, case == "io", fault_block, sd=sd)
+    refused = status != 1 or case == "ram-mismatch"
+    card = (IdleCard if refused else Card)(disk, case == "io", fault_block, sd=sd)
+    cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
+    memory = MemoryController(ram.window)
     if status == 1:
-        # Leave SDMMC unmapped for bootargs rejected before controller access.
-        cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
+        # Leave it unmapped for malformed bootargs.
+        memory.attach(cpu)
     cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
     for addr, length in ((BASE, len(payload)), (IN_TREE, len(tree)), (0x60006000, 4096),
                          (0x7000e000, 4096), (KERNEL, STAGING_END - KERNEL)):
@@ -485,7 +550,8 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
     cpu.emu_start(BASE, 0, timeout=180_000_000)
     incoming = cpu.mem_read(IN_TREE, len(tree))
     trace, report = check_firmware(tree, incoming, args.directory.name, embedded, len(payload))
-    success = case in ("valid", "zero-padding", "ebt-length")
+    assert memory.reads == int(status == 1), (case, memory.reads)
+    success = case in ("valid", "zero-padding", "ebt-length", "three-gib")
     direct = success and args.handoff
     pc = cpu.reg_read(UC_ARM_REG_PC)
     assert pc == (KERNEL if direct else embedded), (case, hex(pc), trace, report.hex())
@@ -503,14 +569,16 @@ def run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status
         phase = 3
     assert int(trace[39], 16) == phase, (case, trace)
     if success:
-        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd, digest, platform,
+        check_release(cpu, tmp, image, report, args.directory.name, direct, initrd, digest,
+                      platform or ram.platform,
                       full=getattr(args, "full", False))
     else:
         assert report == bytes(40)
-    if status != 1:
+    if refused:
+        assert card.idle_reads == IdleCard.EXPECTED, (case, card.idle_reads)
         assert trace[21:35] == [b"--------"] * 14
-        print(f"{case}: PC {pc:#x}, bootargs status {status}, no SDMMC access", flush=True)
-        return
+        print(f"{case}: PC {pc:#x}, bootargs status {status}, no card session", flush=True)
+        return set()
     reads = card.check(trace)
     early = case in ("wrong-version", "missing-manifest", "signature", "incompatible", "substitute",
                      "kit-mismatch", "unpinned", "missing-kit", "empty-kit", "short-kit", "long-kit")
@@ -551,8 +619,8 @@ def main(args):
     with tempfile.TemporaryDirectory() as work:
         tmp = Path(work)
 
-        def exercise(case, disk, raw=BOOTARGS, status=1):
-            run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status)
+        def exercise(case, disk, raw=BOOTARGS, status=1, ram=TWO_GIB):
+            run(tmp, args, kernel, payload, tree, image, initrd, disk, case, raw, status, ram=ram)
 
         if args.sd:
             from ram_pair import overlay
@@ -575,6 +643,9 @@ def main(args):
             ("zero-padding", BOOTARGS.ljust(1024, b"\0"), 1),
         ):
             exercise(case, disk, raw, status)
+        for case, ram in (("three-gib", THREE_GIB), ("ram-mismatch", MISSING_BANK),
+                          ("ram-mismatch", EXTRA_BANK), ("ram-mismatch", UNREADABLE)):
+            exercise(case, disk, ram.bootargs, ram=ram)
         for case in ("io", "valid", "archive", "signature"):
             if case == "archive":
                 # Keep the header and first image intact, change the package.

@@ -3,10 +3,13 @@
 
 use core::num::NonZeroU8;
 use k0::{
-    config::memory::{Bank, Fault, MemoryArguments},
+    boot::banks::Bank,
+    config::memory::{Fault, MemoryArguments},
     drivers::{display::text::Page, memory::tegra124::Aperture},
 };
 
+#[path = "../src/board/mocha/ram.rs"]
+mod ram;
 #[path = "../src/board/mocha/ram_info/report.rs"]
 mod report;
 
@@ -57,7 +60,7 @@ fn tree(values: &[&[u8]]) -> Vec<u8> {
 }
 
 fn read_tree(tree: &[u8]) -> MemoryArguments {
-    MemoryArguments::read(tree, report::COMMAND_LINE_BYTES)
+    MemoryArguments::read(tree, ram::COMMAND_LINE_BYTES)
 }
 
 fn read(line: &str) -> MemoryArguments {

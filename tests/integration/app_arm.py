@@ -11,8 +11,8 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_READ
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
                                UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR)
 
+import early_memory
 import normal_boot
-from unittest.mock import patch
 import watchdog
 from pack_split import field, public_key
 from plan_boot import REPORT_BYTES, REQUEST, boot_result, encode
@@ -98,15 +98,25 @@ def check_profiles(tmp, control, payload, image, plan, disk, dev_kit):
         (tmp / "k0.img").write_bytes(repack(control, payload, chosen))
         if dev and dev_kit:
             for args in (b"", b"mem=bad\0"):
-                with patch.object(normal_boot, "BOOTARGS", args):
-                    normal_boot.exercise(tmp, tmp, image, disk, "bad-firmware", None, split=True,
-                                         full=True, result=boot_result(None, 0, 2, kernel, dev))
+                normal_boot.exercise(tmp, tmp, image, disk, "bad-firmware", None, split=True,
+                                     full=True, result=boot_result(None, 0, 2, kernel, dev), raw=args)
         valid = dev == dev_kit
+        for ram in release.REJECTED_RAM if valid else ():
+            normal_boot.exercise(tmp, tmp, image, disk, "bad-firmware", None, split=True, full=True,
+                                 result=boot_result(None, 0, 2, kernel, dev), ram=ram)
         # The physical port always uses the read-only policy.
         reason = (6 if dev else 0) if valid else 5
-        normal_boot.exercise(tmp, tmp, image, disk, "valid" if valid else "mismatch",
-                             None, split=True, full=True,
-                             result=boot_result(plan, int(valid), reason, kernel, dev))
+        for ram, banks in ((release.TWO_GIB, early_memory.LOW_ONLY),
+                           (release.THREE_GIB, early_memory.BOTH_BANKS)):
+            normal_boot.exercise(tmp, tmp, image, disk, "valid" if valid else "mismatch",
+                                 None, split=True, full=True, ram=ram,
+                                 result=boot_result(plan, int(valid), reason, kernel, dev))
+            if valid and not dev:
+                # Continue in Linux with the tree that k0 passed in r2.
+                zimage, ramdisk, _ = unpack(image)
+                command = image[64:576].split(b"\0", 1)[0] + b" " + ram.platform.encode()
+                early_memory.replay_kit(zimage, ramdisk, (tmp / "out.dtb").read_bytes(),
+                                        len(command) + 1, banks=banks)
 
 
 def run(tmp, control):

@@ -125,6 +125,7 @@ impl From<k0::drivers::mmc::sdhci::SessionError> for Failure {
 
 pub(super) struct Job<'a, 'b, 'ram> {
     pub request: &'b Verification<'a>,
+    pub arguments: Option<args::CheckedArguments<'a>>,
     #[cfg(all(feature = "logo", feature = "split"))]
     pub frame: Option<k0::boot::framebuffer::Framebuffer>,
     pub marker: Option<&'a str>,
@@ -148,12 +149,16 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
         #[cfg(feature = "split")] report: &mut k0::loader::release::report::Report,
         #[cfg(feature = "app-profile")] measurement: Option<&profile::Profile>,
     ) -> Result<Checked<'b, 'ram>, Failure> {
+        let platform = self.arguments.and_then(|checked| checked.platform());
         #[cfg(feature = "split")]
-        if self.request.signed_plan && self.request.bootargs.and_then(args::platform).is_none() {
+        if self.request.signed_plan && platform.is_none() {
             report.reason(k0::loader::release::report::Reason::Plan);
             return Err(Failure::Fetch);
         }
-        let firmware = self.request.bootargs.ok_or(Failure::Fetch)?;
+        // A direct request reports other bad arguments after verification.
+        if self.arguments.is_none() {
+            return Err(Failure::Fetch);
+        }
         let policy = Policy {
             key: include_bytes!(env!("K0_PUBLIC_KEY")),
             device: "mocha",
@@ -166,7 +171,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
         #[cfg(feature = "split")]
         let mut record = [0; 512];
         let linux = Linux {
-            firmware,
+            platform,
             request: self.request,
             #[cfg(all(feature = "logo", feature = "split"))]
             frame: self.frame,
@@ -331,7 +336,7 @@ impl<'b, 'ram> Job<'_, 'b, 'ram> {
 struct Linux<'a> {
     #[cfg(all(feature = "logo", feature = "split"))]
     frame: Option<k0::boot::framebuffer::Framebuffer>,
-    firmware: &'a str,
+    platform: Option<args::Platform<'a>>,
     request: &'a Verification<'a>,
     initrd: Range<u32>,
     marker: Option<&'a str>,
@@ -361,32 +366,35 @@ impl Linux<'_> {
             Profile::Public => None,
             Profile::Dev => Some(c"serial0:115200n8"),
         };
-        let edited = args::compose(
-            self.request.profile,
-            prepared.command,
-            self.firmware,
-            &mut command,
-        )
-        .filter(|_| tree::compatible(buffers.parts[2], stdout))
-        .and_then(|line| {
-            let extra = self.marker.map(|value| (MARKER, value));
-            #[cfg(feature = "app-profile")]
-            let extra = if self.request.signed_plan && self.request.profile == Profile::Dev {
-                Some((profile::PROPERTY, profile::EMPTY))
-            } else {
-                extra
-            };
-            chosen::prepare_with(
-                buffers.parts[2],
-                line,
-                initrd?,
-                extra,
-                stdout,
-                report.map(|bytes| (k0::formats::k0br::PROPERTY, bytes)),
+        let line = self.platform.as_ref().and_then(|platform| {
+            args::compose(
+                self.request.profile,
+                prepared.command,
+                platform,
+                &mut command,
             )
-            .ok()
-        })
-        .filter(|_| !expired());
+        });
+        let edited = line
+            .filter(|_| tree::compatible(buffers.parts[2], stdout))
+            .and_then(|line| {
+                let extra = self.marker.map(|value| (MARKER, value));
+                #[cfg(feature = "app-profile")]
+                let extra = if self.request.signed_plan && self.request.profile == Profile::Dev {
+                    Some((profile::PROPERTY, profile::EMPTY))
+                } else {
+                    extra
+                };
+                chosen::prepare_with(
+                    buffers.parts[2],
+                    line,
+                    initrd?,
+                    extra,
+                    stdout,
+                    report.map(|bytes| (k0::formats::k0br::PROPERTY, bytes)),
+                )
+                .ok()
+            })
+            .filter(|_| !expired());
         let Some(len) = edited else {
             buffers.clear();
             return Err(Failure::PrepareTree);

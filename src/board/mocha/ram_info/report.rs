@@ -1,29 +1,13 @@
 //! Compare the two sources of the RAM size and describe the result.
+use super::ram;
 use core::num::NonZeroU8;
 use k0::{
-    config::memory::{Bank, Fault, MemoryArguments},
+    config::memory::{Fault, MemoryArguments},
     drivers::{display::text::Page, memory::tegra124::Aperture},
 };
 
 /// 42 columns and 34 rows on the 1536 x 2048 panel.
 pub const SCALE: NonZeroU8 = NonZeroU8::new(6).unwrap();
-
-/// EBT V9.2.4.0 builds the command line in a buffer of this size.
-pub const COMMAND_LINE_BYTES: usize = 1024;
-
-const TWO_GIB: u32 = 2048;
-const THREE_GIB: u32 = 3072;
-/// The firmware keeps the top of the low bank for itself.
-const RESERVED_MIB: u32 = 42;
-const LOW: Bank = Bank {
-    size_mib: TWO_GIB - RESERVED_MIB,
-    start_mib: 2048,
-};
-/// The last GiB continues above the 32-bit address space.
-const HIGH: Bank = Bank {
-    size_mib: THREE_GIB - TWO_GIB,
-    start_mib: 4096,
-};
 
 // Texts in the order of the enum variants. The compiler can turn a match that
 // selects strings into a table of absolute pointers. The relocatable image
@@ -55,19 +39,14 @@ pub fn describe(fault: Fault) -> &'static str {
 pub fn window(aperture: Aperture) -> Option<u32> {
     aperture
         .size_mib()
-        .filter(|&size| size == TWO_GIB || size == THREE_GIB)
+        .filter(|&size| ram::layout(size).is_some())
 }
 
 /// The RAM size behind a known list of banks. The banks add up to less.
 pub fn layout(arguments: &MemoryArguments) -> Option<u32> {
-    if arguments.fault().is_some() {
-        return None;
-    }
-    match arguments.banks() {
-        [LOW] => Some(TWO_GIB),
-        [LOW, HIGH] => Some(THREE_GIB),
-        _ => None,
-    }
+    ram::WINDOWS_MIB
+        .into_iter()
+        .find(|&size| ram::layout(size).is_some_and(|banks| arguments.matches(&banks)))
 }
 
 pub fn compare(aperture: Aperture, arguments: &MemoryArguments) -> Verdict {

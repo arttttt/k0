@@ -10,7 +10,7 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 from emmc_tree import variants
 from probe_image import sections
-from release import BASE, BOOTARGS, IN_TREE, SCRATCH, Card, check_firmware, firmware, volume
+from release import BASE, BOOTARGS, IN_TREE, SCRATCH, Card, MemoryController, check_firmware, firmware, volume
 
 
 CARD_FAILURE, CONTROLLER_FAILURE = 2, 3
@@ -141,6 +141,8 @@ def run(directory, tmp):
         cpu.mem_map(SCRATCH, 0x88000000 - SCRATCH)
         cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
         cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
+        memory = MemoryController()
+        memory.attach(cpu)
         cpu.mem_map(0x60006000, 4096)
         cpu.mem_map(0x7000e000, 4096)
         cpu.mem_write(0x60006010, struct.pack("<I", 1 << 15))
@@ -153,6 +155,7 @@ def run(directory, tmp):
         embedded = BASE + len(payload) - len(kernel)
         cpu.emu_start(BASE, embedded, timeout=20_000_000)
         assert cpu.reg_read(UC_ARM_REG_PC) == embedded, case
+        assert memory.reads == 1, case
         trace, report = check_firmware(tree, cpu.mem_read(IN_TREE, len(tree)),
                                        directory.name, embedded, len(payload))
         assert report == bytes(40)

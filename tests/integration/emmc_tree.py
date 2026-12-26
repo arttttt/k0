@@ -11,7 +11,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 from probe_image import sections
-from release import BASE, BOOTARGS, IN_TREE, check_firmware, firmware
+from release import BASE, BOOTARGS, IN_TREE, MemoryController, check_firmware, firmware
 
 
 def cells(*values):
@@ -137,6 +137,8 @@ def exercise(case, tree, kernel, payload, nonce):
         raise AssertionError((case, "unexpected SDMMC write", hex(offset)))
 
     cpu.mmio_map(0x700b0000, 4096, read, None, write, None)
+    memory = MemoryController()
+    memory.attach(cpu)
     for addr in (0x60005000, 0x60006000, 0x7000e000):
         cpu.mem_map(addr, 4096)
     for addr, data in ((BASE, payload), (IN_TREE, tree)):
@@ -151,6 +153,7 @@ def exercise(case, tree, kernel, payload, nonce):
     embedded = BASE + len(payload) - len(kernel)
     cpu.emu_start(BASE, embedded, count=10_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == embedded, case
+    assert memory.reads == 1, case
     assert cpu.reg_read(UC_ARM_REG_R0) == 0 and cpu.reg_read(UC_ARM_REG_R1) == 0x1234
     assert cpu.reg_read(UC_ARM_REG_R2) == IN_TREE
     incoming = cpu.mem_read(IN_TREE, len(tree))

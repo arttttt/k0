@@ -571,7 +571,9 @@ command, and run `release.py` with the new pair and `--handoff`. The
 model stops at the first Linux instruction. It checks registers, kernel
 bytes, USB initramfs bounds, tree contents, failure paths and controller
 cleanup. Missing manifest and archive fixtures exercise separate opens.
-Malformed firmware arguments leave SDMMC unmapped in the model. The
+With malformed firmware arguments the memory controller stays unmapped in
+the model. For these and for RAM banks that do not match, the model accepts
+exactly two SDMMC reads, vendor clock and clock control, and no writes. The
 model cannot confirm Linux startup or USB enumeration.
 
 A three-image RAM test on Mocha confirmed the following results with the
@@ -1301,8 +1303,9 @@ the firmware runs during a long stop. Hold Power to switch the tablet off.
 | `0x00000800`, 2048 MiB | `2006M@2048M` |
 | `0x00000c00`, 3072 MiB | `2006M@2048M`, `1024M@4096M` |
 
-- The window comes from `MC_EMEM_CFG`. The boot ROM copies it from the BCT.
-  It is a setting and does not measure the installed DRAM.
+- The window comes from `MC_EMEM_CFG`. The value is taken from the BCT.
+  nvtboot applies the BCT settings again after it identifies the RAM. The
+  register does not measure the installed DRAM.
 - `Not readable` means all ones. Other registers of this controller read
   so on this entry. `Unsupported value` covers zero, a base at 0 GiB,
   reserved bits and every other size. The raw word is always shown.

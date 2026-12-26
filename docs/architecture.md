@@ -44,7 +44,7 @@ library
   probe::stage      → boot::buffers, config::request, sha2
   drivers/clock     → drivers::{Registers, Timer}
   drivers/watchdog  → drivers::Registers (trial model only)
-  drivers/memory    → core (ram-info)
+  drivers/memory    → core (verify or ram-info)
   drivers/mmc       → drivers::{Registers, Timer, WAIT_WINDOW_MS, WAIT_WINDOW_US, clock::SdmmcClock}, storage::{Block, ReadBlocks}
   drivers/display   → drivers::{Registers, Timer, clock}, drivers/power, boot::framebuffer
   drivers/gpio      → drivers::Registers
@@ -55,7 +55,7 @@ library
   linux::chosen     → formats::fdt
   linux::handoff    → formats::fdt, boot::framebuffer (display)
   config::firmware  → formats::fdt
-  config::memory    → config::firmware (ram-info)
+  config::memory    → boot::banks, config::firmware (ram-info)
   config::request   → boot, config::{firmware, source}, formats::{fdt, k0br}, fs (ext4)
   loader::stage     → boot, boot::buffers, storage, config::source, fs,
                       formats::{zip, android, fdt, zimage}

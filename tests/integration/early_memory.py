@@ -13,7 +13,7 @@ import zlib
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_ARM
 from unicorn.arm_const import (
     UC_CPU_ARM_CORTEX_A15, UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,
-    UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+    UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
 )
 
 from probe_image import sections
@@ -24,6 +24,7 @@ import release
 IMAGE_SHA256 = "40bcad1cb014f7d8e0926385dfe31f18584bdb5dff8a0a06c2a6df4deb1f5442"
 SMC = 0xc0126c20 + 12  # SMC instruction in __arm_smccc_smc
 ADD_RANGE = 0xc0324c18
+ADD_MEMORY = 0xc11043e8  # arm_add_memory, called only by early_mem for each mem= argument
 ALLOC_OR_PANIC = 0xc111da20
 CMDLINE_CALLERS = (0xc1100a70, 0xc1100a94)  # return addresses in setup_command_line
 FREE_PAGES = 0xc111cfa8  # __free_pages_core
@@ -32,6 +33,10 @@ PANIC = 0xc01026f8
 PAGE = 4096
 CMA = 64 << 20
 RAM = 2006 << 20
+# Banks that early_mem takes from the command line. The kernel has no LPAE, so
+# it ignores the high bank and keeps the low one.
+LOW_ONLY = [(0x80000000, RAM)]
+BOTH_BANKS = [*LOW_ONLY, (0x100000000, 1024 << 20)]
 BOARD_INFO = """
     board_info {
         id = <0x06f4>;
@@ -57,7 +62,7 @@ def pages(start, length):
     return range(start // PAGE, (start + length + PAGE - 1) // PAGE)
 
 
-def measure(image, initrd, tree, address, arg_size, *, rd_address=release.USB_INITRD):
+def measure(image, initrd, tree, address, arg_size, *, rd_address=release.USB_INITRD, banks=LOW_ONLY):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
     cpu.mem_map(0x80000000, 0x80000000)
@@ -72,17 +77,21 @@ def measure(image, initrd, tree, address, arg_size, *, rd_address=release.USB_IN
     cpu.reg_write(UC_ARM_REG_R1, 0xffffffff)
     cpu.reg_write(UC_ARM_REG_R2, address)
 
-    additions, copies, freed = [], [], []
+    additions, copies, freed, given = [], [], [], []
 
     def observe(uc, at, size, data):
         if at == ADD_RANGE:
             additions.append(tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2)))
+        elif at == ADD_MEMORY:
+            low, high, size, size_high = (uc.reg_read(r) for r in (
+                UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+            given.append((low | high << 32, size | size_high << 32))
         elif at == FREE_PAGES:
             freed.append(1 << uc.reg_read(UC_ARM_REG_R1))
         elif uc.reg_read(UC_ARM_REG_LR) in CMDLINE_CALLERS:
             copies.append(uc.reg_read(UC_ARM_REG_R0))
 
-    for point in (ADD_RANGE, ALLOC_OR_PANIC, FREE_PAGES):
+    for point in (ADD_RANGE, ADD_MEMORY, ALLOC_OR_PANIC, FREE_PAGES):
         cpu.hook_add(UC_HOOK_CODE, observe, begin=point, end=point)
     cpu.ctl_exits_enabled(True)
     cpu.ctl_set_exits([STOP, SMC, PANIC])
@@ -95,6 +104,7 @@ def measure(image, initrd, tree, address, arg_size, *, rd_address=release.USB_IN
     cpu.emu_start(pc, 0, timeout=10_000_000)
     assert cpu.reg_read(UC_ARM_REG_PC) == STOP
     assert copies == [arg_size, arg_size], copies
+    assert given == banks, [tuple(map(hex, bank)) for bank in given]
     # Trace the downstream effect on the per-CPU boundary bitmap and
     # the dentry and inode hash tables in the two measured profiles.
     if arg_size in (146, 937, 943):
@@ -108,9 +118,9 @@ def measure(image, initrd, tree, address, arg_size, *, rd_address=release.USB_IN
 
     # The first addition is the RAM bank. The next memblock_type is reserved.
     memory = additions[0][0] - 0x40000000
-    banks = regions(cpu, memory)
+    memblock = regions(cpu, memory)
     reserved = regions(cpu, memory + 20)
-    assert sum(size for _, size, _ in banks) == RAM
+    assert sum(size for _, size, _ in memblock) == RAM
     # Linux may merge the page-aligned initrd reservation with the adjacent DTB.
     rd_end = (rd_address + len(initrd) + PAGE - 1) & -PAGE
     if rd_end == address:
@@ -120,7 +130,7 @@ def measure(image, initrd, tree, address, arg_size, *, rd_address=release.USB_IN
     assert cpu.mem_read(rd_address, len(initrd)) == initrd
     assert (0xf9400000, CMA, 32) in reserved
     used = set()
-    for start, length, flags in banks:
+    for start, length, flags in memblock:
         if flags & 4:  # MEMBLOCK_NOMAP
             used.update(pages(start, length))
     for start, length, _ in reserved:
@@ -155,10 +165,10 @@ def decompress(zimage, initrd, tree, rd_address, dt_address):
     return image
 
 
-def replay_kit(zimage, initrd, tree, arg_size):
+def replay_kit(zimage, initrd, tree, arg_size, *, banks=LOW_ONLY):
     image = decompress(zimage, initrd, tree, release.RAMDISK, release.TREE)
     assert hashlib.sha256(image).hexdigest() == IMAGE_SHA256
-    measure(image, initrd, tree, release.TREE, arg_size, rd_address=release.RAMDISK)
+    measure(image, initrd, tree, release.TREE, arg_size, rd_address=release.RAMDISK, banks=banks)
 
 
 def compare(tmp, pair):

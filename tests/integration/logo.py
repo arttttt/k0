@@ -13,10 +13,10 @@ from unicorn.arm_const import (
 
 from emmc_tree import node
 from probe_image import sections
-from release import BASE, BOOTARGS, IN_TREE, USB_INITRD, chosen_overlay
+from release import BASE, BOOTARGS, IN_TREE, MC, USB_INITRD, chosen_overlay
 
 
-DC, CAR, MC, PMC, TIMER = 0x54200000, 0x60006000, 0x70019000, 0x7000e000, 0x60005000
+DC, CAR, PMC, TIMER = 0x54200000, 0x60006000, 0x7000e000, 0x60005000
 DISP1, HOST1X = 1 << 27, 1 << 28
 ACCESS, ACTIVATE, HEADER = 0x040, 0x041, 0x042
 A, B, C = 0x10, 0x20, 0x40

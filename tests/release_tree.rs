@@ -4,8 +4,12 @@
 // The normal test suite exercises the writer on synthetic trees.
 #[path = "../src/board/mocha/args.rs"]
 mod args;
+#[path = "../src/board/mocha/ram.rs"]
+mod ram;
 #[path = "../src/board/mocha/tree.rs"]
 mod tree;
+
+const TWO_GIB: u32 = 2048; // In MiB.
 
 #[test]
 #[ignore = "requires a release DTB"]
@@ -26,10 +30,16 @@ fn prepare_mocha_tree() {
     let mut copy = original.clone();
     copy.resize(copy.len() + 16 * 1024, 0);
     let mut buffer = [0; 512];
+    let platform = args::CheckedArguments::new(
+        "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST root=/ignore",
+        &ram::layout(TWO_GIB).unwrap(),
+    )
+    .and_then(|checked| checked.platform())
+    .unwrap();
     let command = args::compose(
         k0::config::request::Profile::Public,
         "rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet",
-        "mem=2006M@2048M lp0_vec=2896@0xfdfff000 androidboot.serialno=TEST root=/ignore",
+        &platform,
         &mut buffer,
     )
     .unwrap();

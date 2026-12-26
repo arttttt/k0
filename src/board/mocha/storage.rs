@@ -18,6 +18,9 @@ pub(super) struct Boot<'a> {
     pub engine: crate::hardware::CachedHash<'a>,
     #[cfg(feature = "app-profile")]
     pub profile: Option<k0::probe::profile::Profile>,
+    /// None if the RAM banks are unknown or differ from the memory window.
+    #[cfg(feature = "verify")]
+    pub arguments: Option<super::args::CheckedArguments<'a>>,
     pub ram: EntryMemory<'a>,
     #[cfg(all(feature = "logo", feature = "split"))]
     pub frame: Option<k0::boot::framebuffer::Framebuffer>,
@@ -62,6 +65,7 @@ pub(super) fn run<R: Monitor, T: Timer>(
         let mut attempt = |modes, measurements: &mut Option<Measurements>| {
             let job = Job {
                 request: &request,
+                arguments: boot.arguments,
                 #[cfg(all(feature = "logo", feature = "split"))]
                 frame: boot.frame,
                 marker: fields.marker,

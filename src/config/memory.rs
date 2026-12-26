@@ -1,14 +1,10 @@
 //! RAM banks that the firmware passes to Linux as `mem=` arguments.
 //! Other arguments can hold private values, so they never leave this module.
+#[cfg(feature = "ram-info")]
 use super::firmware::{BootArgsStatus, scan_chosen};
+use crate::boot::banks::{Bank, Banks};
 
 pub const MAX_BANKS: usize = 4;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Bank {
-    pub size_mib: u32,
-    pub start_mib: u32,
-}
 
 /// The first reason why the list of banks is not complete.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,12 +28,29 @@ pub struct MemoryArguments {
 }
 
 impl MemoryArguments {
+    /// Take the command line from the firmware tree. See `parse` for `buffer`.
+    #[cfg(feature = "ram-info")]
+    pub fn read(tree: &[u8], buffer: usize) -> Self {
+        match bootargs(tree) {
+            Ok(text) => Self::parse(text, buffer),
+            Err(fault) => Self {
+                fault: Some(fault),
+                ..Self::default()
+            },
+        }
+    }
+
     /// `buffer` is the size of the firmware's command line buffer with the NUL.
     /// A line that fills it can have lost its end.
-    pub fn read(tree: &[u8], buffer: usize) -> Self {
+    pub fn parse(text: &[u8], buffer: usize) -> Self {
         let mut found = Self::default();
-        found.fault = found.collect(tree, buffer).err();
+        found.fault = found.collect(text, buffer).err();
         found
+    }
+
+    /// True for a complete list with exactly these banks in this order.
+    pub fn matches(&self, banks: &Banks) -> bool {
+        self.fault.is_none() && banks.matches(self.banks())
     }
 
     /// Banks in the order of the command line, up to the first fault.
@@ -49,8 +62,7 @@ impl MemoryArguments {
         self.fault
     }
 
-    fn collect(&mut self, tree: &[u8], buffer: usize) -> Result<(), Fault> {
-        let text = bootargs(tree)?;
+    fn collect(&mut self, text: &[u8], buffer: usize) -> Result<(), Fault> {
         if text.len().saturating_add(1) >= buffer {
             return Err(Fault::Cut);
         }
@@ -71,8 +83,8 @@ impl MemoryArguments {
             if parts.next() != Some(b"mem".as_slice()) {
                 continue;
             }
-            let bank = parts.next().and_then(Bank::parse).ok_or(Fault::Format)?;
-            *self.banks.get_mut(self.count).ok_or(Fault::TooMany)? = bank;
+            let found = parts.next().and_then(bank).ok_or(Fault::Format)?;
+            *self.banks.get_mut(self.count).ok_or(Fault::TooMany)? = found;
             self.count += 1;
         }
         if quoted {
@@ -85,14 +97,12 @@ impl MemoryArguments {
     }
 }
 
-impl Bank {
-    fn parse(value: &[u8]) -> Option<Self> {
-        let at = value.iter().position(|&byte| byte == b'@')?;
-        Some(Self {
-            size_mib: mebibytes(&value[..at])?,
-            start_mib: mebibytes(&value[at + 1..])?,
-        })
-    }
+fn bank(value: &[u8]) -> Option<Bank> {
+    let at = value.iter().position(|&byte| byte == b'@')?;
+    Some(Bank {
+        size_mib: mebibytes(&value[..at])?,
+        start_mib: mebibytes(&value[at + 1..])?,
+    })
 }
 
 /// Only the firmware's own form, a decimal number with the suffix `M`. It has
@@ -108,6 +118,7 @@ fn mebibytes(text: &[u8]) -> Option<u32> {
     })
 }
 
+#[cfg(feature = "ram-info")]
 fn bootargs(tree: &[u8]) -> Result<&[u8], Fault> {
     let chosen = scan_chosen(tree, |_, _, _| Some(())).ok_or(Fault::Tree)?;
     match chosen.args_info.status {

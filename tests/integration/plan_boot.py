@@ -61,7 +61,7 @@ def check_plans(tmp, control, key, working, trial):
                 raise AssertionError("fault ignored")
         assert plan.read_bytes() == first
 
-    def boot(chosen, case="valid", dirty=False, reason=0, fault=None):
+    def boot(chosen, case="valid", dirty=False, reason=0, fault=None, ram=release.TWO_GIB):
         disk = release.make_volume(tmp, sectors=131072)
         if dirty:
             # needs_recovery in s_feature_incompat
@@ -73,7 +73,7 @@ def check_plans(tmp, control, key, working, trial):
         result = boot_result(raw, role, reason if raw else failure, kernel)
         block = min(extents(tmp, trial.path + fault)) if fault else None
         reads = normal_boot.exercise(tmp, pair, chosen.image, disk, case, None,
-                                     split=True, full=True, result=result, fault_block=block)
+                                     split=True, full=True, result=result, fault_block=block, ram=ram)
         if reason in (4, 5):
             return
         other = working if chosen is trial else trial
@@ -88,6 +88,12 @@ def check_plans(tmp, control, key, working, trial):
     print("Invalid firmware initrd ranges rejected before card commands", flush=True)
     publish(plan, both)
     boot(trial)
+    boot(trial, ram=release.THREE_GIB)
+    disk = release.make_volume(tmp, sectors=131072)
+    for ram in release.REJECTED_RAM:
+        normal_boot.exercise(tmp, pair, trial.image, disk, "bad-firmware", None, split=True,
+                             full=True, result=boot_result(None, 0, 2, kernel), ram=ram)
+    print("RAM banks that differ from the window rejected before card commands", flush=True)
     marker.write_bytes(b"working\n")
     boot(working, reason=1)
     original = trial.folder(tmp)

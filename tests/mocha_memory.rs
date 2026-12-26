@@ -62,6 +62,10 @@ fn protects_the_full_staged_span_and_limits_its_size() {
 
 #[path = "../src/board/mocha/args.rs"]
 mod args;
+#[path = "../src/board/mocha/ram.rs"]
+mod ram;
+
+const TWO_GIB: u32 = 2048; // In MiB.
 
 #[test]
 fn firmware_arguments_and_package_match_the_physical_profile() {
@@ -69,6 +73,7 @@ fn firmware_arguments_and_package_match_the_physical_profile() {
     assert_eq!(memory::VERIFY_TIMEOUT_US, 120_000_000);
     let map = memory::MEMORY;
     let fb = memory::FRAMEBUFFER;
+    let banks = ram::layout(TWO_GIB).unwrap();
     let args = format!(
         "mem=2006M@{}M lp0_vec=2896@0xfdfff000 androidboot.serialno=Test tegra_fbmem={}@{:#x}",
         map.ram_start >> 20,
@@ -76,20 +81,31 @@ fn firmware_arguments_and_package_match_the_physical_profile() {
         fb.start
     );
     let command = "rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet";
-    assert!(
-        args::compose(
-            k0::config::request::Profile::Public,
-            command,
-            &args,
-            &mut [0; 512]
-        )
-        .is_some()
-    );
+    let platform = args::CheckedArguments::new(&args, &banks)
+        .and_then(|checked| checked.platform())
+        .unwrap();
+    let profile = k0::config::request::Profile::Public;
+    assert!(args::compose(profile, command, &platform, &mut [0; 512]).is_some());
     let board = include_str!("../src/board/mocha/board.mk");
     assert!(board.contains(&format!("INITRD_BASE := {:#x}", memory::USB_INITRD.start)));
     assert!(board.contains(&format!("PAYLOAD_BASE := {:#x}", IMAGE.start)));
     assert_eq!(memory::USB_INITRD.end, TREE.start);
     assert!(board.contains(&format!("ZIMAGE_WORKSPACE := {}", memory::ZIMAGE_WORKSPACE)));
+}
+
+#[test]
+fn both_ram_layouts_keep_the_staging_window_and_the_firmware_areas() {
+    // nvdumper_reserved, tzram and lp0_vec as the firmware reports them.
+    const FIRMWARE: [u32; 3] = [0xfd70_0000, 4058 << 20, 0xfdff_f000];
+    for size in ram::WINDOWS_MIB {
+        let banks = ram::layout(size).unwrap();
+        let end = (banks.low.start_mib + banks.low.size_mib) << 20;
+        assert_eq!(banks.low.start_mib << 20, memory::MEMORY.ram_start);
+        assert!(end >= memory::MEMORY.firmware_start);
+        assert!(FIRMWARE.iter().all(|&start| end <= start));
+        let high = banks.high.map_or(0, |bank| bank.size_mib);
+        assert_eq!(high, size - TWO_GIB);
+    }
 }
 
 #[test]

@@ -419,7 +419,7 @@ half of the staging window for one archive of at most 20 MiB. The lower
 half holds the sections and up to 16 KiB for DTB growth. The firmware
 inputs must be clear of the entire window. The port currently requires
 an empty FDT reservation map and checks the release's named reservations,
-memory geometry, board compatibility and PSCI method.
+2 GiB memory node, board compatibility and PSCI method.
 
 Verification alone prepares the release ramdisk addresses for inspection.
 USB control (`k0,handoff = <1>`) preserves the temporary initramfs at
@@ -542,9 +542,52 @@ k0 profile and deploying a compatible k0 build before switching kits.
 | public | `rdinit=/init fbcon=font:TER16x32 consoleblank=0 panic=10 console=tty0 quiet` | Empty |
 | dev | `rdinit=/init fbcon=font:TER16x32 console=tty0 console=ttyS0,115200n8 consoleblank=0 panic=10` | Only `stdout-path = "serial0:115200n8";` |
 
-Both profiles append the validated firmware arguments `mem=2006M@2048M`,
+Both profiles append the validated firmware arguments `mem=`,
 `lp0_vec=2896@0xfdfff000` and `androidboot.serialno`. Embedded Linux keeps
 the firmware command line.
+
+### RAM banks
+
+For a release request with valid bootargs, k0 reads `MC_EMEM_CFG` once.
+The [board](../src/board/mocha/ram.rs) accepts a window of 2 or 3 GiB and
+calculates the banks from it. EBT keeps the top 42 MiB below 4 GiB, and RAM
+from 4 GiB on forms a second bank.
+
+| Window | Required `mem=` arguments, in this order |
+| --- | --- |
+| 2048 MiB | `mem=2006M@2048M` |
+| 3072 MiB | `mem=2006M@2048M mem=1024M@4096M` |
+
+The number, order and values of the firmware's banks must match. Linux then
+receives all of them. An unknown window, a different list or a command line
+that fills EBT's 1024-byte buffer disables the external kernel before any
+card command. A signed plan reports reason 2. The trace of a direct request
+has 1 in slot 39. The usual fallback follows.
+The [RAM report](../tools/mocha/README.md#ram-report) uses the same check.
+
+A match means that the firmware's two sources agree. It does not measure or
+test the installed DRAM. k0 itself never uses RAM above 4 GiB. The memory
+node of the release tree must still describe 2 GiB. Linux replaces it with
+the banks from `mem=`. A kernel without LPAE ignores the second bank and
+runs with the first one. Memory timings and suspend on a 3 GiB tablet are
+the kernel's task.
+
+What has been checked so far:
+
+- **3 GiB tablet.** The RAM report read the 3072 MiB window, and both banks
+  from the firmware matched it. The report never starts Linux. External Linux
+  has not been started on this tablet.
+- **2 GiB tablet.** k0 has not read the window yet. The 2048 MiB value is
+  expected from the factory BCT and EBT's code. nvtboot's log on a tablet
+  also shows 2048 MiB, but only the size. The upper bits of the register must
+  be zero too. With any other value the tablet cannot start an external
+  kernel and takes the usual fallback.
+- **ARM model.** The [kernel-1 replay](../tests/integration/early_memory.py)
+  continues from k0's output tree. [app_arm.py](../tests/integration/app_arm.py)
+  runs it for both sizes with the public profile. `arm_add_memory` receives
+  one bank for 2 GiB and both banks for 3 GiB. This kernel has no LPAE and
+  keeps only the low bank, so the replay does not show Linux using RAM above
+  4 GiB.
 
 ### Storage session failure
 
@@ -600,8 +643,8 @@ path remains available. The [ARM stress test](../tests/integration/large_kit.py)
 uses signed synthetic kits and models data clocks. It cannot establish
 a wall-clock bound on a physical board.
 
-The firmware reports 2006 MiB starting at 0x80000000, ending at
-0xfd600000. k0 stops its usable range 6 MiB earlier at 0xfd000000,
+The low bank from the firmware has 2006 MiB. It starts at 0x80000000 and
+ends at 0xfd600000. k0 stops its usable range 6 MiB earlier at 0xfd000000,
 keeping a conservative margin including ramoops and the firmware
 reservations at 0xfd400000 and 0xfd4c0000. The LP0 vector at 0xfdfff000
 lies above both limits.

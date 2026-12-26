@@ -9,6 +9,8 @@ mod logo;
 pub(crate) mod memory;
 #[cfg(feature = "display")]
 mod pins;
+#[cfg(any(feature = "verify", feature = "ram-info"))]
+mod ram;
 #[cfg(feature = "ram-info")]
 pub(crate) mod ram_info;
 
@@ -159,7 +161,19 @@ pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
                         .and_then(|_| clocks.sole_cpu()),
                     &QUALIFIED_ENTRY,
                 );
+                // Read the controller only for a release with usable arguments.
+                #[cfg(feature = "verify")]
+                let arguments = inputs
+                    .verification
+                    .as_ref()
+                    .and_then(|v| v.bootargs)
+                    .and_then(|firmware| {
+                        let banks = ram::layout(clocks.memory_aperture().size_mib()?)?;
+                        args::CheckedArguments::new(firmware, &banks)
+                    });
                 let boot = storage::Boot {
+                    #[cfg(feature = "verify")]
+                    arguments,
                     #[cfg(feature = "icache")]
                     engine,
                     #[cfg(feature = "app-profile")]

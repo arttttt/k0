@@ -9,7 +9,7 @@ pub mod display;
 pub mod gpio;
 #[cfg(any(feature = "panel", feature = "storage"))]
 pub mod i2c;
-#[cfg(feature = "ram-info")]
+#[cfg(any(feature = "verify", feature = "ram-info"))]
 pub mod memory;
 #[cfg(feature = "storage")]
 pub mod mmc;

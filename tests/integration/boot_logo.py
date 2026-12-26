@@ -93,6 +93,10 @@ def run(tmp, control, trees=None, profile_app=False):
         normal_boot.exercise(tmp, pair, candidate, disk, "valid", frame, split=True,
                              full=True, result=result, display_case=display,
                              keep_frame=display == "live")
+    normal_boot.exercise(tmp, pair, candidate, disk, "valid", frame, split=True, full=True,
+                         result=result, keep_frame=True, ram=release.THREE_GIB)
+    normal_boot.exercise(tmp, pair, candidate, disk, "bad-firmware", frame, split=True, full=True,
+                         result=boot_result(None, 0, 2, kernel), ram=release.MISSING_BANK)
     path.unlink()
     disk = release.make_volume(tmp, sectors=131072)
 
@@ -134,10 +138,12 @@ def run(tmp, control, trees=None, profile_app=False):
             dev = framebuffer.opt_in(tmp, key, working, dev)
         dev_plan = encode(root, key, 4, "APP", working.path)
         path.write_bytes(dev_plan)
-        normal_boot.exercise(tmp, dev_pair, dev, release.make_volume(tmp, sectors=131072),
-                             "valid", frame, split=True, full=True, keep_frame=keep, profile=profile_app,
-                             entry_cpu=EntryCpu() if profile_app else None,
-                             result=boot_result(dev_plan, 1, 0, kernel, dev=True))
+        # The saved trees below come from the last run, on 2 GiB.
+        for ram in (release.THREE_GIB, release.TWO_GIB) if keep else (release.TWO_GIB,):
+            normal_boot.exercise(tmp, dev_pair, dev, release.make_volume(tmp, sectors=131072),
+                                 "valid", frame, split=True, full=True, keep_frame=keep,
+                                 profile=profile_app, entry_cpu=EntryCpu() if profile_app else None,
+                                 result=boot_result(dev_plan, 1, 0, kernel, dev=True), ram=ram)
         if trees is not None:
             output = trees / ("handoff" if keep else "control")
             output.mkdir(parents=True, exist_ok=True)

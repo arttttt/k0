@@ -2,7 +2,7 @@
 //! and ends in the wait loop of the entry. It has no way to Linux or storage.
 mod report;
 
-use super::{Destination, RESOLUTION, memory::FRAMEBUFFER};
+use super::{Destination, RESOLUTION, memory::FRAMEBUFFER, ram};
 use crate::hardware::{
     EntryMemory, Firmware,
     soc::tegra124::{Clocks, acquire},
@@ -27,7 +27,7 @@ const FULL_SCREEN: u16 = 0;
 pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
     // The callback has no success value, so the entry can only stop.
     let stopped: Result<Infallible, Error> = entry.prepare(
-        |tree| MemoryArguments::read(tree, report::COMMAND_LINE_BYTES),
+        |tree| MemoryArguments::read(tree, ram::COMMAND_LINE_BYTES),
         |_, access, ram, arguments| {
             let (clocks, timer) = acquire(access);
             Err(show(clocks, &timer, ram, &arguments))

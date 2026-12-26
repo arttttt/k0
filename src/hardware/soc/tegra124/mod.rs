@@ -38,7 +38,7 @@ type ApbMisc = Mmio<0x7000_0000, 0x1000>;
 type DsiA = Mmio<0x5430_0000, 0x1000>;
 #[cfg(feature = "display")]
 type DsiB = Mmio<0x5440_0000, 0x1000>;
-#[cfg(feature = "display")]
+#[cfg(any(feature = "display", feature = "verify"))]
 type Mc = Mmio<0x7001_9000, 0x1000>;
 type Car = Mmio<CAR_BASE, CAR_SIZE>;
 type Pmc = Mmio<0x7000e400, 0x400>;
@@ -234,7 +234,7 @@ impl Clocks {
     }
 
     /// Read the external memory window once. The value can be all ones.
-    #[cfg(feature = "ram-info")]
+    #[cfg(any(feature = "verify", feature = "ram-info"))]
     pub fn memory_aperture(&self) -> k0::drivers::memory::tegra124::Aperture {
         use k0::drivers::memory::tegra124::{Aperture, EMEM_CFG};
         // SAFETY: the Tegra124 memory controller is live while executing

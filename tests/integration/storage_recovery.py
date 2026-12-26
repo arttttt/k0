@@ -11,7 +11,11 @@ from plan_boot import REPORT_BYTES, REQUEST, boot_result
 from probe_image import unpack
 from ram_pair import overlay
 from recovery import BOOTLOADER, PMC
-from release import BASE, BOOTARGS, IN_TREE, Card, chosen_overlay, output_offset, make_volume
+from release import (BASE, IN_TREE, MISSING_BANK, TWO_GIB, Card, MemoryController, chosen_overlay,
+                     output_offset, make_volume)
+
+# K0BR reasons, see docs/boot-plan.md.
+REJECTED_INPUT, STORAGE_FAILED = 2, 3
 
 
 class NarrowCard(Card):
@@ -31,16 +35,19 @@ class NarrowCard(Card):
             self.irq = 0
 
 
-def exercise(tmp, control, payload, bootloader, card, plan=None, *, power_failure=False):
+def exercise(tmp, control, payload, bootloader, card, plan=None, *, power_failure=False,
+             ram=TWO_GIB, rejected=False):
     kernel, initrd, tree = unpack(control)
     assert payload.endswith(kernel)
     request = REQUEST
     if bootloader:
         request = REQUEST.split("k0,boot-result")[0] + 'k0,on-failure = "bootloader";'
-    tree = chosen_overlay(tmp, overlay(tree, request), initrd, BOOTARGS)
+    tree = chosen_overlay(tmp, overlay(tree, request), initrd, ram.bootargs)
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.mmio_map(0x700b0000, 4096, card.read, None, card.write, None)
     cpu.mmio_map(0x60005000, 4096, card.timer, None, None, None)
+    memory = MemoryController(ram.window)
+    memory.attach(cpu)
     if plan:
         cpu.mem_map(0x84000000, 32 * 1024 * 1024)
     cpu.mem_map(0x60006000, 4096)
@@ -59,7 +66,10 @@ def exercise(tmp, control, payload, bootloader, card, plan=None, *, power_failur
     cpu.ctl_exits_enabled(True)
     cpu.ctl_set_exits([embedded, stop])
     cpu.emu_start(BASE, 0, timeout=240_000_000)
-    if power_failure:
+    assert memory.reads == 1
+    if rejected:
+        assert not card.commands
+    elif power_failure:
         assert not card.commands and card.supply.samples
     else:
         assert card.commands.count(0) == 2
@@ -71,7 +81,8 @@ def exercise(tmp, control, payload, bootloader, card, plan=None, *, power_failur
         assert cpu.mem_read(PMC, 4) == struct.pack("<I", 16)
     else:
         pos = output_offset(tree, b"k0,boot-result", REPORT_BYTES)
-        assert cpu.mem_read(IN_TREE + pos, REPORT_BYTES) == boot_result(plan, 0, 3, kernel)
+        reason = REJECTED_INPUT if rejected else STORAGE_FAILED
+        assert cpu.mem_read(IN_TREE + pos, REPORT_BYTES) == boot_result(plan, 0, reason, kernel)
 
 
 def check(tmp, control, payload, bootloader, fail_command, stuck):
@@ -95,6 +106,9 @@ if __name__ == "__main__":
         assert card.reads == 5 and card.reads_by_open == [{0}]
         print("Dirty plan filesystem returned to bootloader after the superblock")
         for mode in (False, True):
+            exercise(tmp, Path(sys.argv[1]).read_bytes(), Path(sys.argv[2]).read_bytes(), mode,
+                     NarrowCard(8, False), ram=MISSING_BANK, rejected=True)
+            print(f"RAM mismatch before any card command, bootloader={mode}", flush=True)
             for cmd in (8, 17):
                 for lost in (False, True):
                     check(Path(work), Path(sys.argv[1]).read_bytes(), Path(sys.argv[2]).read_bytes(),

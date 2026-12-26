@@ -203,7 +203,7 @@ manifest on fallback. Embedded handoff identifies the embedded kernel.
 | --- | --- | --- | --- | --- |
 | 0 | Working or trial | As signed | Requested | Successful selection |
 | 1 | Trial | As signed | Working | Local override |
-| 2 | Unknown | 0 | Embedded | Invalid firmware arguments, missing or unusable initrd range, unavailable staging RAM, unavailable plan or rejected filesystem |
+| 2 | Unknown | 0 | Embedded | Invalid firmware arguments, RAM banks that differ from the memory controller window, missing or unusable initrd range, unavailable staging RAM, unavailable plan or rejected filesystem |
 | 3 | Any, including unknown | As signed or 0 | Embedded | Media, controller, cleanup or session budget failure |
 | 4 | Trial | As signed | Working | Trial missing, corrupt, incompatible or over budget |
 | 5 | Working or trial | As signed | Embedded | Working missing, corrupt or incompatible |
