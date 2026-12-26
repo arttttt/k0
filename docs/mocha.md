@@ -574,14 +574,17 @@ the kernel's task.
 
 What has been checked so far:
 
-- **3 GiB tablet.** The RAM report read the 3072 MiB window, and both banks
-  from the firmware matched it. The report never starts Linux. External Linux
-  has not been started on this tablet.
-- **2 GiB tablet.** k0 has not read the window yet. The 2048 MiB value is
-  expected from the factory BCT and EBT's code. nvtboot's log on a tablet
-  also shows 2048 MiB, but only the size. The upper bits of the register must
-  be zero too. With any other value the tablet cannot start an external
-  kernel and takes the usual fallback.
+- **3 GiB tablet.** The RAM report read `MC_EMEM_CFG = 0x00000c00` and
+  matched both firmware banks to the 3072 MiB window. The diagnostic stops
+  before starting Linux and does not access the high bank. We have yet to
+  boot an external Linux kernel through k0 on this tablet.
+- **2 GiB tablet.** The same report read `MC_EMEM_CFG = 0x00000800` and
+  matched the single firmware bank to the 2048 MiB window. In a separate
+  RAM boot, k0 loaded a signed kit from APP. All 176 bytes of K0BR v2
+  matched the expected result (working, reason 0). Linux received
+  `mem=2006M@2048M` and listed `80000000-fd3fffff` as System RAM in
+  `/proc/iomem`. The two `no-map` regions in the kit's device tree cover
+  the last 2 MiB of that bank (`0xfd400000` through `0xfd5fffff`).
 - **ARM model.** The [kernel-1 replay](../tests/integration/early_memory.py)
   continues from k0's output tree. [app_arm.py](../tests/integration/app_arm.py)
   runs it for both sizes with the public profile. `arm_add_memory` receives
