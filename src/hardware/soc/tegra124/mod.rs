@@ -233,6 +233,17 @@ impl Clocks {
         }
     }
 
+    /// Read the external memory window once. The value can be all ones.
+    #[cfg(feature = "ram-info")]
+    pub fn memory_aperture(&self) -> k0::drivers::memory::tegra124::Aperture {
+        use k0::drivers::memory::tegra124::{Aperture, EMEM_CFG};
+        // SAFETY: the Tegra124 memory controller is live while executing
+        // from DRAM. This is one aligned read of a register without side
+        // effects.
+        let mc = unsafe { Mc::take() };
+        Aperture(mc.read(EMEM_CFG))
+    }
+
     #[cfg(feature = "display")]
     fn check_power(&self, mask: u32) -> Result<(), Skip> {
         let status = self.pmc.read(PWRGATE_STATUS);

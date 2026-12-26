@@ -34,6 +34,8 @@ dcache = ["icache"]
 trial-model = ["split"]
 app-profile = ["handoff", "split"]
 ram-bench = ["app-profile"]
+# A standalone image that shows the RAM configuration and stops.
+ram-info = ["logo"]
 
 [dependencies]
 ed25519-dalek = { version = "3.0", default-features = false, optional = true }

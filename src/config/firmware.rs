@@ -77,7 +77,7 @@ pub(crate) fn scan_chosen(
                     chosen.invalid_initrd |= field.is_some() || value.is_none();
                     *field = value.map(|addr| addr as u32);
                 }
-                #[cfg(feature = "verify")]
+                #[cfg(any(feature = "verify", feature = "ram-info"))]
                 b"bootargs" => {
                     // The embedded kernel owns the original firmware arguments.
                     // A field we cannot import disables only the external path.

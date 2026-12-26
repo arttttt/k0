@@ -64,6 +64,17 @@ impl<'a> Frame<'a> {
         Self::centered(width, height, width, bands, background, output)
     }
 
+    /// Take a surface that the caller has already filled with opaque pixels.
+    #[cfg(feature = "ram-info")]
+    pub(super) fn prepared(width: u16, height: u16, pixels: &'a mut [u32]) -> Option<Self> {
+        let words = usize::from(width).checked_mul(usize::from(height))?;
+        (words != 0 && pixels.len() == words).then_some(Self {
+            pixels,
+            width,
+            height,
+        })
+    }
+
     /// Render a complete opaque frame directly into the caller's storage.
     #[cfg(feature = "panel")]
     pub(super) fn render(

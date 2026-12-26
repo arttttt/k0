@@ -9,6 +9,8 @@ mod logo;
 pub(crate) mod memory;
 #[cfg(feature = "display")]
 mod pins;
+#[cfg(feature = "ram-info")]
+pub(crate) mod ram_info;
 
 #[cfg(feature = "verify")]
 mod args;
@@ -64,6 +66,10 @@ pub(crate) enum Destination {
     Release(release::Target),
 }
 
+#[cfg_attr(
+    feature = "ram-info",
+    expect(dead_code, reason = "The diagnostic replaces the boot path.")
+)]
 pub(crate) fn start(entry: Firmware<'_>) -> Result<Destination, Error> {
     #[cfg(feature = "storage")]
     let describe = |tree: &[u8]| {

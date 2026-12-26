@@ -25,6 +25,9 @@ pub enum Error {
     PowerBus,
     /// A CPU control register differs from its value at entry.
     Processor,
+    /// A standalone diagnostic has finished. It never enters Linux.
+    #[cfg(feature = "ram-info")]
+    Diagnostic = 11,
 }
 
 /// Passed by the architecture entry code.

@@ -44,6 +44,7 @@ library
   probe::stage      → boot::buffers, config::request, sha2
   drivers/clock     → drivers::{Registers, Timer}
   drivers/watchdog  → drivers::Registers (trial model only)
+  drivers/memory    → core (ram-info)
   drivers/mmc       → drivers::{Registers, Timer, WAIT_WINDOW_MS, WAIT_WINDOW_US, clock::SdmmcClock}, storage::{Block, ReadBlocks}
   drivers/display   → drivers::{Registers, Timer, clock}, drivers/power, boot::framebuffer
   drivers/gpio      → drivers::Registers
@@ -54,6 +55,7 @@ library
   linux::chosen     → formats::fdt
   linux::handoff    → formats::fdt, boot::framebuffer (display)
   config::firmware  → formats::fdt
+  config::memory    → config::firmware (ram-info)
   config::request   → boot, config::{firmware, source}, formats::{fdt, k0br}, fs (ext4)
   loader::stage     → boot, boot::buffers, storage, config::source, fs,
                       formats::{zip, android, fdt, zimage}
@@ -898,6 +900,11 @@ The default path starts the embedded standalone zImage with a separate
 DTB. The optional handoff uses a verified standalone zImage and its
 own DTB. Its explicit mode selects either the firmware initramfs or
 the verified kit initramfs. Appended DTBs remain future work.
+
+The `ram-info` module is the exception. It replaces the board's `start`
+with a diagnostic that has no success value, so the entry can only stop.
+It rejects storage modules and an embedded kernel at build time. Its
+package has no kernel packer. See the [RAM report](../tools/mocha/README.md#ram-report).
 
 See the [Mocha port](mocha.md) for the actual entry sequence, physical
 layout and peripheral wiring.

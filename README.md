@@ -82,6 +82,10 @@ The build host needs ImageMagick 7 and DejaVu Sans Mono. Set `K0_LOGO` to
 a local SVG or PNG to replace [the default](assets/k0.svg). Request
 `--logo` when packaging a test image. This requires an active panel.
 
+The [RAM report](tools/mocha/README.md#ram-report) is a separate image
+without Linux. It compares the RAM arguments of the firmware with the
+configured memory window on the screen and stops.
+
 Use [`--panel-state`](tools/mocha/README.md#panel-state) with `display`
 to inspect firmware state without changing the displayed frame. The
 optional [`panel` module](docs/display.md#independent-panel-startup)

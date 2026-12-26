@@ -32,11 +32,16 @@ def export(directory, board, target, nm, base, initrd, workspace):
         raise ValueError("no room for zImage in the board's payload window")
     info.update(board=board, target=target, size=len(template), max_payload=capacity,
                 size_word=layout(directory / "k0.elf", nm, len(template)))
+    # The diagnostic must not carry a kernel. Without the packer the archive
+    # is only an input for tools/mocha/ram_info.py.
+    diagnostic = "ram-info" in info["features"]
     if {"handoff", "split"}.issubset(info["features"]):
         info["boot_report"] = {"version": k0br.VERSION, "bytes": k0br.WIRE.size}
-    files = {
+    packer = {} if diagnostic else {
         "__main__.py": Path("tools/attach_zimage.py").read_bytes(),
         "INTEGRATION.md": Path("docs/integration.md").read_bytes(),
+    }
+    files = packer | {
         "k0.json": (json.dumps(info, indent=2, sort_keys=True) + "\n").encode(),
         "k0.template": template,
     }

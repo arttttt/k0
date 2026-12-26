@@ -10,7 +10,7 @@ pub(crate) mod writer;
 pub use device::{Device, resolve};
 pub use packed::{Item, visit_packed};
 pub(crate) use packed::{MAX_NAME, name_char};
-#[cfg(feature = "verify")]
+#[cfg(any(feature = "verify", feature = "ram-info"))]
 pub(crate) use reader::cstr;
 pub(crate) use reader::{MAX_TREE, word};
 pub use reader::{Node, Packed, empty_reservations, tree_size, visit_nodes};

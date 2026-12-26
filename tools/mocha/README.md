@@ -1237,6 +1237,84 @@ boot ID and trace over USB. The previous firmware frame should return
 before Linux. A missing or unfamiliar display is skipped. An attempted
 restore that cannot be confirmed stops k0 before Linux can reuse the RAM.
 
+## RAM report
+
+This image answers one question about a tablet: does the firmware pass the
+`mem=` arguments that match the memory window it configured? k0 shows both
+on the screen and stops. The image has no Linux and no storage driver. k0
+writes nothing to the memory controller and leaves the caches off.
+
+### Build and check
+
+Run this from the root of k0 on the build host. It needs ImageMagick 7 for
+the `logo` module and Unicorn for the ARM model. Set `CONTROL` to the
+absolute path of an Android v0 image that already boots on Mocha and has
+no `k0,*` requests. Only its device tree is used.
+
+```sh
+export CONTROL=/absolute/path/to/control.img
+tools/scratch.sh make host-test MODULES=ram-info
+tools/scratch.sh make lint MODULES=ram-info
+tools/scratch.sh --keep out/k0-ram-info.img --keep out/k0-ram-info.img.sha256 bash -ec '
+  make integration MODULES=ram-info
+  package=$(echo out/mocha/integration/k0-mocha-*.zip)
+  python3 -B tools/mocha/ram_info.py "$package" "$CONTROL" out/unchecked.img
+  python3 -B tests/integration/ram_report.py "$package" "$CONTROL" out/unchecked.img
+  cd out
+  mv unchecked.img k0-ram-info.img
+  sha256sum k0-ram-info.img > k0-ram-info.img.sha256'
+```
+
+Only the checked image and its SHA-256 stay, in `out/kept/`. To look at the
+screen of the model, add `--capture out/screen.rgba` to the test and keep
+that file too. It holds 1536 x 2048 RGBA pixels.
+
+The intermediate ZIP has no packer for a kernel, so it cannot replace a
+[normal package](../../docs/integration.md). `ram_info.py` adds 64 bytes in
+place of the kernel. They have the zImage header that the entry checks and
+code that only waits. k0 never enters them. The initramfs is an empty
+archive. k0 takes frame memory only if the firmware reports an initramfs.
+
+### Run
+
+Use only `fastboot boot`. Do not flash the image and do not pass `--cmdline`.
+A `mem=` in the image's own command line would change what the firmware passes.
+
+```sh
+(cd out/kept && sha256sum -c k0-ram-info.img.sha256)
+fastboot -s "$SERIAL" boot out/kept/k0-ram-info.img
+```
+
+Take a photo as soon as the text appears. It is not known if a watchdog of
+the firmware runs during a long stop. Hold Power to switch the tablet off.
+
+### Read the result
+
+| Result | Meaning |
+| --- | --- |
+| `Match` | The window and the arguments are one of the two pairs below |
+| `Mismatch` | Both are known, but for different sizes |
+| `Cannot compare` | One of them is missing, damaged or not known. The lines above name it |
+
+| Window | `mem=` arguments, in this order |
+| --- | --- |
+| `0x00000800`, 2048 MiB | `2006M@2048M` |
+| `0x00000c00`, 3072 MiB | `2006M@2048M`, `1024M@4096M` |
+
+- The window comes from `MC_EMEM_CFG`. The boot ROM copies it from the BCT.
+  It is a setting and does not measure the installed DRAM.
+- `Not readable` means all ones. Other registers of this controller read
+  so on this entry. `Unsupported value` covers zero, a base at 0 GiB,
+  reserved bits and every other size. The raw word is always shown.
+- The arguments come from `/chosen/bootargs` of the incoming tree. k0 shows
+  only banks in the form `<number>M@<number>M` and never the rest of the
+  line, which can hold a serial number and keys.
+- `MC_EMEM_CFG reading...` as the last line means that k0 stopped during
+  the register read or could not switch to the second frame. The arguments
+  above it are still valid.
+- The firmware's picture without this text means no result. The display or
+  an input failed a check. It says nothing about the RAM.
+
 ## Check module combinations
 
 With `K0_PUBLIC_KEY` set as above, check packaging from RAM-only through
